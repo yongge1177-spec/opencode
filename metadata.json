@@ -1,6 +1,6 @@
 {
-  "name": "OpenCode Web",
-  "description": "OpenCode web interface accessible directly from the preview pane.",
+  "name": "Horus",
+  "description": "Horus mobile-first AI coding and web building workspace powered by OpenCode.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
