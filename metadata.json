@@ -1,0 +1,6 @@
+{
+  "name": "OpenCode Web",
+  "description": "OpenCode web interface accessible directly from the preview pane.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
