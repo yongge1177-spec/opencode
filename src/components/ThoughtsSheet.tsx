@@ -45,7 +45,6 @@ export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProp
       }
     }
 
-    // Split reasoning into clean scannable paragraphs/bullets
     const thoughtBlocks: string[] = [];
     for (const raw of reasoningTexts) {
       const paragraphs = raw
@@ -57,7 +56,6 @@ export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProp
       }
     }
 
-    // Group tool actions cleanly (e.g., Running/Ran 1 commands, Editing 1 files)
     const toolRows: GroupedToolRow[] = [];
     const buckets: Record<'command' | 'edit' | 'read' | 'other', Extract<Part, { type: 'tool' }>[]> = {
       command: [],

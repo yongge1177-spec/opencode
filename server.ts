@@ -15,6 +15,11 @@ import {
   OPENCODE_AGENTS_DIR,
   sanitizeAgentSlug,
 } from './horus-agents';
+import {
+  ensureHorusBackendPlugin,
+  listHorusCatalogPlugins,
+  setHorusCatalogPluginState,
+} from './horus-plugins';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -756,6 +761,7 @@ export default (async () => {
 async function bootstrap(): Promise<void> {
   ensureHorusBuiltinTools();
   ensureHorusBuiltinAgents();
+  ensureHorusBackendPlugin();
   void startOpencodeServer();
 
   const app = express();
@@ -1597,10 +1603,40 @@ async function bootstrap(): Promise<void> {
       res.json({
         plugins: [...configuredPlugins, ...localFiles],
         mcpServers,
+        catalog: listHorusCatalogPlugins(),
       });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to load plugins',
+      });
+    }
+  });
+
+  app.post('/api/opencode-ext/plugins/catalog', jsonParser, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        id?: string;
+        enabled?: boolean;
+        config?: Record<string, string>;
+      };
+      const id = String(body.id || '').trim().toLowerCase();
+      if (!id) {
+        res.status(400).json({ error: 'ID plugin tidak valid.' });
+        return;
+      }
+      const updated = setHorusCatalogPluginState({
+        id,
+        enabled: body.enabled,
+        config: body.config,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Plugin tidak ditemukan di katalog.' });
+        return;
+      }
+      res.json({ ok: true, plugin: updated, catalog: listHorusCatalogPlugins() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memperbarui plugin katalog',
       });
     }
   });

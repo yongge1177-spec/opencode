@@ -12,10 +12,12 @@ import {
   RotateCcw,
   Search,
   Server,
+  Settings2,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { PluginLogo } from './PluginLogo';
 
 export interface OpenCodeSkillItem {
   name: string;
@@ -43,12 +45,33 @@ export interface OpenCodeAgentItem {
   builtin: boolean;
 }
 
+export interface OpenCodeCatalogPluginItem {
+  id: string;
+  name: string;
+  category: 'Backend & DB' | 'Code & Git' | 'Auth & Pay' | 'Infra & Deploy' | 'API & Testing';
+  description: string;
+  packages: string[];
+  docsUrl: string;
+  enabled: boolean;
+  configured: boolean;
+  configFields: Array<{
+    key: string;
+    label: string;
+    placeholder: string;
+    secret?: boolean;
+    hasValue: boolean;
+    maskedValue: string;
+    value: string;
+  }>;
+}
+
 interface ExtensionsSheetProps {
   open: boolean;
   initialTab: 'agents' | 'skills' | 'plugins';
   onClose: () => void;
   onUseSkill?: (skillName: string) => void;
   onUseAgent?: (agentName: string) => void;
+  onUsePlugin?: (pluginId: string, pluginName: string) => void;
   onCountsUpdated?: (counts: { agents: number; skills: number; plugins: number }) => void;
 }
 
@@ -74,6 +97,15 @@ const STARTER_SKILLS: Array<{ name: string; description: string; content: string
 ];
 
 const AGENT_CATEGORIES = ['All', 'Planning', 'Design', 'Frontend', 'Backend', 'Quality', 'Custom'] as const;
+const PLUGIN_CATEGORIES = [
+  'All',
+  'Aktif',
+  'Backend & DB',
+  'Code & Git',
+  'Auth & Pay',
+  'Infra & Deploy',
+  'API & Testing',
+] as const;
 
 export function ExtensionsSheet({
   open,
@@ -81,6 +113,7 @@ export function ExtensionsSheet({
   onClose,
   onUseSkill,
   onUseAgent,
+  onUsePlugin,
   onCountsUpdated,
 }: ExtensionsSheetProps) {
   const [tab, setTab] = useState<'agents' | 'skills' | 'plugins'>(initialTab);
@@ -91,6 +124,7 @@ export function ExtensionsSheet({
   const [agents, setAgents] = useState<OpenCodeAgentItem[]>([]);
   const [skills, setSkills] = useState<OpenCodeSkillItem[]>([]);
   const [plugins, setPlugins] = useState<OpenCodePluginItem[]>([]);
+  const [catalogPlugins, setCatalogPlugins] = useState<OpenCodeCatalogPluginItem[]>([]);
 
   // Agents filter & form
   const [agentSearch, setAgentSearch] = useState('');
@@ -107,7 +141,11 @@ export function ExtensionsSheet({
   const [skillBody, setSkillBody] = useState('');
   const skillFileRef = useRef<HTMLInputElement>(null);
 
-  // Add plugin state
+  // Add plugin & catalog state
+  const [pluginSearch, setPluginSearch] = useState('');
+  const [pluginCategory, setPluginCategory] = useState<(typeof PLUGIN_CATEGORIES)[number]>('All');
+  const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
+  const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
   const [showAddPlugin, setShowAddPlugin] = useState(false);
   const [pluginKind, setPluginKind] = useState<'npm' | 'file' | 'mcp'>('npm');
   const [npmSpec, setNpmSpec] = useState('');
@@ -147,6 +185,7 @@ export function ExtensionsSheet({
       let nextAgents: OpenCodeAgentItem[] = [];
       let nextSkills: OpenCodeSkillItem[] = [];
       let nextPlugins: OpenCodePluginItem[] = [];
+      let nextCatalog: OpenCodeCatalogPluginItem[] = [];
 
       if (agentsRes.ok) {
         const data = (await agentsRes.json()) as { agents?: OpenCodeAgentItem[] };
@@ -162,14 +201,17 @@ export function ExtensionsSheet({
         const data = (await pluginsRes.json()) as {
           plugins?: OpenCodePluginItem[];
           mcpServers?: OpenCodePluginItem[];
+          catalog?: OpenCodeCatalogPluginItem[];
         };
         nextPlugins = [...(data.plugins || []), ...(data.mcpServers || [])];
+        nextCatalog = data.catalog || [];
         setPlugins(nextPlugins);
+        setCatalogPlugins(nextCatalog);
       }
       onCountsUpdated?.({
         agents: nextAgents.length,
         skills: nextSkills.length,
-        plugins: nextPlugins.length,
+        plugins: nextCatalog.filter((c) => c.enabled).length + nextPlugins.length,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Gagal memuat daftar agent, skill & plugin.' });
@@ -197,6 +239,27 @@ export function ExtensionsSheet({
       );
     });
   }, [agents, agentCategory, agentSearch]);
+
+  const filteredCatalogPlugins = useMemo(() => {
+    const q = pluginSearch.trim().toLowerCase();
+    return catalogPlugins.filter((p) => {
+      if (pluginCategory === 'Aktif' && !p.enabled) return false;
+      if (pluginCategory !== 'All' && pluginCategory !== 'Aktif' && p.category !== pluginCategory) return false;
+      if (!q) return true;
+      return (
+        p.id.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.packages.some((pkg) => pkg.toLowerCase().includes(q))
+      );
+    });
+  }, [catalogPlugins, pluginCategory, pluginSearch]);
+
+  const activePluginsTotal = useMemo(
+    () => catalogPlugins.filter((p) => p.enabled).length + plugins.length,
+    [catalogPlugins, plugins],
+  );
 
   const handleSaveAgent = async () => {
     setSaving(true);
@@ -382,6 +445,91 @@ export function ExtensionsSheet({
     }
   };
 
+  const handleToggleCatalogPlugin = async (item: OpenCodeCatalogPluginItem, nextEnabled: boolean) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/opencode-ext/plugins/catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, enabled: nextEnabled }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        catalog?: OpenCodeCatalogPluginItem[];
+      };
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal memperbarui plugin');
+      if (data.catalog) {
+        setCatalogPlugins(data.catalog);
+        onCountsUpdated?.({
+          agents: agents.length,
+          skills: skills.length,
+          plugins: data.catalog.filter((c) => c.enabled).length + plugins.length,
+        });
+      }
+      setFeedback({
+        type: 'ok',
+        text: nextEnabled ? `Plugin "${item.name}" diaktifkan.` : `Plugin "${item.name}" dinonaktifkan.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal memperbarui plugin.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenConfig = (item: OpenCodeCatalogPluginItem) => {
+    if (editingConfigId === item.id) {
+      setEditingConfigId(null);
+      return;
+    }
+    const nextDraft: Record<string, string> = {};
+    for (const f of item.configFields) {
+      nextDraft[f.key] = f.value || '';
+    }
+    setConfigDraft(nextDraft);
+    setEditingConfigId(item.id);
+  };
+
+  const handleSaveCatalogConfig = async (item: OpenCodeCatalogPluginItem) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/opencode-ext/plugins/catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, enabled: true, config: configDraft }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        catalog?: OpenCodeCatalogPluginItem[];
+      };
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal menyimpan konfigurasi');
+      if (data.catalog) {
+        setCatalogPlugins(data.catalog);
+        onCountsUpdated?.({
+          agents: agents.length,
+          skills: skills.length,
+          plugins: data.catalog.filter((c) => c.enabled).length + plugins.length,
+        });
+      }
+      setEditingConfigId(null);
+      setFeedback({ type: 'ok', text: `Konfigurasi "${item.name}" tersimpan aman.` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleUploadPluginFile = async (file: File) => {
     const code = await file.text();
     setPluginKind('file');
@@ -466,7 +614,7 @@ export function ExtensionsSheet({
                   }`}
                 >
                   <Plug className="h-3.5 w-3.5" />
-                  <span>Plugin ({plugins.length})</span>
+                  <span>Plugin ({activePluginsTotal})</span>
                 </button>
               </div>
 
@@ -836,24 +984,26 @@ export function ExtensionsSheet({
 
               {tab === 'plugins' && (
                 <>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowAddPlugin((p) => !p)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 active:scale-95 transition-transform"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Tambah Plugin</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => pluginFileRef.current?.click()}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 active:scale-95 transition-transform"
-                    >
-                      <FileUp className="h-3.5 w-3.5" />
-                      <span>Upload .ts / .js</span>
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddPlugin((p) => !p)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 active:scale-95 transition-transform"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Custom / MCP</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => pluginFileRef.current?.click()}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 active:scale-95 transition-transform"
+                      >
+                        <FileUp className="h-3.5 w-3.5" />
+                        <span>Upload .ts / .js</span>
+                      </button>
+                    </div>
                   </div>
 
                   {showAddPlugin && (
@@ -987,22 +1137,196 @@ export function ExtensionsSheet({
                     </div>
                   )}
 
+                  {/* Search + Category Pills for Backend Plugins */}
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                      <input
+                        type="text"
+                        value={pluginSearch}
+                        onChange={(e) => setPluginSearch(e.target.value)}
+                        placeholder="Cari plugin (GitHub, Supabase, Firebase, Redis, Stripe...)"
+                        className="w-full rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F7F7F8] dark:bg-zinc-900 py-2.5 pl-10 pr-3.5 text-sm focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {PLUGIN_CATEGORIES.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setPluginCategory(cat)}
+                          className={`min-h-[32px] shrink-0 rounded-full px-3 text-xs font-medium transition-colors ${
+                            pluginCategory === cat
+                              ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                              : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Curated Backend & Cloud Integrations */}
                   {loading ? (
                     <div className="flex justify-center py-8 text-zinc-400">
                       <Loader2 className="h-5 w-5 animate-spin" />
                     </div>
-                  ) : plugins.length === 0 ? (
-                    <div className="rounded-3xl bg-[#F7F7F8] dark:bg-zinc-900/60 px-5 py-8 text-center">
-                      <Plug className="mx-auto h-7 w-7 text-zinc-400" />
-                      <p className="mt-2.5 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                        Belum ada plugin terpasang
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                        Pasang paket plugin OpenCode, unggah file .ts/.js, atau tambahkan MCP server agar bisa dipakai di semua chat.
-                      </p>
-                    </div>
                   ) : (
                     <div className="space-y-2">
+                      {filteredCatalogPlugins.map((item) => {
+                        const isConfigOpen = editingConfigId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl border border-zinc-200/70 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-3.5"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex min-w-0 flex-1 items-start gap-3">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-zinc-200/70 dark:border-zinc-800 bg-[#F7F7F8] dark:bg-zinc-950">
+                                  <PluginLogo id={item.id} className="h-5 w-5" />
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                      {item.name}
+                                    </span>
+                                    <span className="rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                                      {item.category}
+                                    </span>
+                                    {item.enabled && (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                        {item.configured ? 'Terkoneksi' : 'Aktif'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                                    {item.description}
+                                  </p>
+                                  {item.packages.length > 0 && (
+                                    <p className="mt-1 truncate font-mono text-[10.5px] text-zinc-400">
+                                      {item.packages.join(' · ')}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 flex-col items-end gap-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  {item.enabled ? (
+                                    <>
+                                      {onUsePlugin && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onUsePlugin(item.id, item.name);
+                                            onClose();
+                                          }}
+                                          className="min-h-[34px] rounded-full bg-zinc-900 dark:bg-white px-3 text-xs font-semibold text-white dark:text-zinc-900 active:scale-95 transition-transform"
+                                        >
+                                          Pakai
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenConfig(item)}
+                                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-all ${
+                                          isConfigOpen || item.configured
+                                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                                            : 'bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                                        }`}
+                                      >
+                                        <Settings2 className="h-3.5 w-3.5" />
+                                        <span>{item.configured ? 'Kelola' : 'Sambungkan'}</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => void handleToggleCatalogPlugin(item, true)}
+                                      className="min-h-[34px] rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 active:scale-95 transition-transform"
+                                    >
+                                      Sambungkan
+                                    </button>
+                                  )}
+                                </div>
+
+                                {item.enabled && (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleToggleCatalogPlugin(item, false)}
+                                    className="text-[11px] font-medium text-zinc-400 hover:text-red-500"
+                                  >
+                                    Nonaktifkan
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Inline Credentials / Project URL Configuration */}
+                            {isConfigOpen && item.configFields.length > 0 && (
+                              <div className="mt-3 space-y-2 border-t border-zinc-100 dark:border-zinc-800 pt-3">
+                                {item.configFields.map((field) => (
+                                  <div key={field.key}>
+                                    <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                                      <span>{field.label}</span>
+                                      {field.hasValue && (
+                                        <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                                          Tersimpan ({field.maskedValue})
+                                        </span>
+                                      )}
+                                    </label>
+                                    <input
+                                      type={field.secret ? 'password' : 'text'}
+                                      value={configDraft[field.key] ?? ''}
+                                      onChange={(e) =>
+                                        setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
+                                      }
+                                      placeholder={
+                                        field.hasValue && field.secret
+                                          ? `Isi baru untuk ganti (${field.maskedValue})`
+                                          : field.placeholder
+                                      }
+                                      className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-[#F9F9FB] dark:bg-zinc-950 px-3 py-2 text-xs font-mono focus:outline-none"
+                                    />
+                                  </div>
+                                ))}
+                                <div className="flex justify-end gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingConfigId(null)}
+                                    className="min-h-[34px] rounded-full px-3 text-xs font-medium text-zinc-500"
+                                  >
+                                    Tutup
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleSaveCatalogConfig(item)}
+                                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900"
+                                  >
+                                    {saving && <Loader2 className="h-3 w-3 animate-spin" />}
+                                    <span>Simpan Config</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Installed Custom Plugins & MCP Servers */}
+                  {plugins.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        Custom Plugin & MCP Server ({plugins.length})
+                      </p>
                       {plugins.map((item) => (
                         <div
                           key={`${item.kind}-${item.id}`}

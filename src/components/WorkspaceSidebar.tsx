@@ -9,6 +9,7 @@ import {
   Layers,
   MessageSquare,
   Moon,
+  Plug,
   Search,
   Smartphone,
   SquarePen,
@@ -27,6 +28,7 @@ interface WorkspaceSidebarProps {
   onCreateSession: () => void;
   onDeleteSession: (id: string) => void;
   onOpenWorkspaceTab: (tab: WorkspaceTab) => void;
+  onOpenPlugins: () => void;
   onOpenMobileLink: () => void;
   artifactCount: number;
   previewCount: number;
@@ -43,6 +45,7 @@ export function WorkspaceSidebar({
   onCreateSession,
   onDeleteSession,
   onOpenWorkspaceTab,
+  onOpenPlugins,
   onOpenMobileLink,
   artifactCount,
   previewCount,
@@ -59,14 +62,15 @@ export function WorkspaceSidebar({
   }, [sessions, searchQuery]);
 
   const navCards: {
-    id: WorkspaceTab;
+    id: WorkspaceTab | 'plugins';
     label: string;
     icon: typeof Eye;
     badge?: number;
+    isPlugin?: boolean;
   }[] = [
     { id: 'preview', label: 'Preview', icon: Eye, badge: previewCount > 0 ? previewCount : undefined },
     { id: 'artifacts', label: 'Artifacts', icon: Layers, badge: artifactCount > 0 ? artifactCount : undefined },
-    { id: 'files', label: 'Files', icon: FolderOpen },
+    { id: 'plugins', label: 'Plugin', icon: Plug, isPlugin: true },
     { id: 'providers', label: 'Providers', icon: Cpu },
   ];
 
@@ -104,7 +108,11 @@ export function WorkspaceSidebar({
                 key={card.id}
                 type="button"
                 onClick={() => {
-                  onOpenWorkspaceTab(card.id);
+                  if (card.isPlugin) {
+                    onOpenPlugins();
+                  } else {
+                    onOpenWorkspaceTab(card.id as WorkspaceTab);
+                  }
                   onClose();
                 }}
                 className="flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/80 px-4 py-3 text-left transition-colors active:bg-zinc-200/70 dark:active:bg-zinc-800"

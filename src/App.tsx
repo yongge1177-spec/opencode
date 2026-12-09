@@ -37,6 +37,7 @@ import { ExtensionsSheet, type OpenCodeAgentItem } from './components/Extensions
 import { MessageItem } from './components/MessageItem';
 import { MobileLinkSheet } from './components/MobileLinkSheet';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
+import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
@@ -1049,6 +1050,10 @@ export default function App() {
           setWorkspaceTab(tab);
           setShowWorkspacePanel(true);
         }}
+        onOpenPlugins={() => {
+          setExtensionsTab('plugins');
+          setExtensionsOpen(true);
+        }}
         onOpenMobileLink={() => setMobileLinkOpen(true)}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
@@ -2012,8 +2017,13 @@ export default function App() {
         onClose={() => setMobileLinkOpen(false)}
       />
 
+      <PluginsFullScreenView
+        open={extensionsOpen && extensionsTab === 'plugins'}
+        onClose={() => setExtensionsOpen(false)}
+      />
+
       <ExtensionsSheet
-        open={extensionsOpen}
+        open={extensionsOpen && extensionsTab !== 'plugins'}
         initialTab={extensionsTab}
         onClose={() => {
           setExtensionsOpen(false);
