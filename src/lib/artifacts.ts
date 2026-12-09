@@ -127,24 +127,27 @@ export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): Code
             : '';
 
         if ((toolName.includes('write') || toolName.includes('create')) && filePath && content.trim().length > 0) {
-          const filename = filePath.split('/').pop() || filePath;
+          const cleanPath = filePath.replace(/^.*\/sessions\/[^/]+\//, '').replace(/^\.\//, '');
+          const filename = cleanPath.split('/').pop() || cleanPath;
           const ext = filename.includes('.') ? filename.split('.').pop()?.toLowerCase() || 'txt' : 'txt';
           const lang = normalizeLang(ext);
-          const dedupKey = `${filename}::${content.length}::${content.slice(0, 80)}`;
-          if (!seenKey.has(dedupKey)) {
-            seenKey.add(dedupKey);
-            artifacts.push({
-              id: `${entry.info.id}-tool-${part.id}`,
-              title: filename,
-              filename,
-              language: lang,
-              code: content,
-              messageId: entry.info.id,
-              isPreviewable: isPreviewableCode(lang, content),
-              source: 'tool',
-            });
-            counter += 1;
+
+          const existingIdx = artifacts.findIndex((a) => a.source === 'tool' && a.title === cleanPath);
+          if (existingIdx !== -1) {
+            artifacts.splice(existingIdx, 1);
           }
+
+          artifacts.push({
+            id: `${entry.info.id}-tool-${part.id}`,
+            title: cleanPath,
+            filename,
+            language: lang,
+            code: content,
+            messageId: entry.info.id,
+            isPreviewable: isPreviewableCode(lang, content),
+            source: 'tool',
+          });
+          counter += 1;
         }
       }
     }
@@ -180,8 +183,8 @@ export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtif
   }
 
   let html = artifact.code;
-  const cssSiblings = siblings.filter((s) => s.language === 'css' && s.id !== artifact.id);
-  const jsSiblings = siblings.filter((s) => s.language === 'js' && s.id !== artifact.id);
+  const cssSiblings = siblings.filter((s) => (s.language === 'css' || s.language === 'scss') && s.id !== artifact.id);
+  const jsSiblings = siblings.filter((s) => (s.language === 'js' || s.language === 'mjs') && s.id !== artifact.id);
 
   if (!/<html/i.test(html)) {
     const cssText = cssSiblings.map((s) => s.code).join('\n');
@@ -200,7 +203,64 @@ export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtif
 </html>`;
   }
 
+  // Inline local <link rel="stylesheet" href="..."> and <script src="..."> matching sibling artifacts
+  const findMatch = (list: CodeArtifact[], rawRef: string) => {
+    const cleaned = rawRef.replace(/^\.\//, '').replace(/^\/+/, '').split('?')[0];
+    const base = cleaned.split('/').pop() || cleaned;
+    return list.find((s) => s.title === cleaned || s.filename === base);
+  };
+
+  if (cssSiblings.length > 0) {
+    html = html.replace(
+      /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi,
+      (full, href: string) => {
+        if (/^https?:\/\//i.test(href)) return full;
+        const matched = findMatch(cssSiblings, href);
+        return matched ? `<style>\n${matched.code}\n</style>` : full;
+      },
+    );
+  }
+
+  if (jsSiblings.length > 0) {
+    html = html.replace(
+      /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
+      (full, before: string, src: string, after: string) => {
+        if (/^https?:\/\//i.test(src)) return full;
+        const matched = findMatch(jsSiblings, src);
+        if (!matched) return full;
+        const isModule = /\btype=["']module["']/i.test(`${before} ${after}`);
+        return `<script${isModule ? ' type="module"' : ''}>\n${matched.code}\n</script>`;
+      },
+    );
+  }
+
   return html;
+}
+
+export function getFileExtBadge(filename: string): { label: string; colorClass: string } {
+  const ext = (filename.split('.').pop() || '').toLowerCase();
+  if (ext === 'html' || ext === 'htm') {
+    return { label: 'HTML', colorClass: 'bg-orange-500/15 text-orange-600 dark:text-orange-400' };
+  }
+  if (ext === 'css' || ext === 'scss') {
+    return { label: 'CSS', colorClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' };
+  }
+  if (ext === 'js' || ext === 'mjs') {
+    return { label: 'JS', colorClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' };
+  }
+  if (ext === 'ts' || ext === 'tsx' || ext === 'jsx') {
+    return { label: ext.toUpperCase(), colorClass: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
+  }
+  if (ext === 'json') {
+    return { label: 'JSON', colorClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' };
+  }
+  if (ext === 'py') {
+    return { label: 'PY', colorClass: 'bg-teal-500/15 text-teal-600 dark:text-teal-400' };
+  }
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) {
+    return { label: ext.toUpperCase(), colorClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' };
+  }
+  return { label: (ext || 'FILE').toUpperCase().slice(0, 4), colorClass: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-400' };
 }
 
 export function downloadTextFile(filename: string, content: string): void {

@@ -15,6 +15,7 @@ import {
   Monitor,
   RefreshCw,
   Smartphone,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { ProvidersTab } from './ProvidersTab';
@@ -22,6 +23,7 @@ import {
   buildPreviewDocument,
   downloadArtifactsAsZip,
   downloadTextFile,
+  getFileExtBadge,
   type CodeArtifact,
 } from '../lib/artifacts';
 import {
@@ -45,6 +47,7 @@ interface WorkspacePanelProps {
   onProvidersUpdated: () => void;
   workspaceRefreshKey: number;
   onQuickRevision?: (prompt: string) => void;
+  isMobileFullscreen?: boolean;
 }
 
 function getPreviewDirKey(sessionDirectory: string | null): string | null {
@@ -78,12 +81,14 @@ export function WorkspacePanel({
   onProvidersUpdated,
   workspaceRefreshKey,
   onQuickRevision,
+  isMobileFullscreen = false,
 }: WorkspacePanelProps) {
   const [previewViewport, setPreviewViewport] = useState<'mobile' | 'desktop'>('mobile');
   const [previewSource, setPreviewSource] = useState<'artifact' | 'workspace'>('artifact');
   const [workspaceHtmlFiles, setWorkspaceHtmlFiles] = useState<string[]>([]);
   const [selectedHtmlFile, setSelectedHtmlFile] = useState<string>('');
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [showQuickRevisions, setShowQuickRevisions] = useState(false);
 
   const [currentDir, setCurrentDir] = useState('.');
   const [fileNodes, setFileNodes] = useState<FileNode[]>([]);
@@ -142,8 +147,10 @@ export function WorkspacePanel({
         const indexFirst = list.find((f) => f === 'index.html' || f.endsWith('/index.html'));
         return indexFirst || list[0];
       });
-      if (previewableArtifacts.length === 0 && list.length > 0) {
+      if (list.length > 0) {
         setPreviewSource('workspace');
+      } else if (previewableArtifacts.length > 0) {
+        setPreviewSource('artifact');
       }
     } catch {
       // ignore transient errors
@@ -181,6 +188,7 @@ export function WorkspacePanel({
 
   useEffect(() => {
     void fetchHtmlFiles();
+    setPreviewNonce((n) => n + 1);
   }, [fetchHtmlFiles, workspaceRefreshKey]);
 
   useEffect(() => {
@@ -190,12 +198,12 @@ export function WorkspacePanel({
   }, [activeTab, currentDir, loadDirectory, workspaceRefreshKey]);
 
   useEffect(() => {
-    if (activeArtifact?.isPreviewable) {
-      setPreviewSource('artifact');
-    } else if (workspaceHtmlFiles.length > 0 && previewableArtifacts.length === 0) {
+    if (workspaceHtmlFiles.length > 0) {
       setPreviewSource('workspace');
+    } else if (activeArtifact?.isPreviewable) {
+      setPreviewSource('artifact');
     }
-  }, [activeArtifact, workspaceHtmlFiles.length, previewableArtifacts.length]);
+  }, [activeArtifact, workspaceHtmlFiles.length]);
 
   const handleOpenWorkspaceFile = async (node: FileNode) => {
     if (node.type === 'directory') {
@@ -264,130 +272,156 @@ export function WorkspacePanel({
 
   const parentDir = currentDir.includes('/') ? currentDir.split('/').slice(0, -1).join('/') || '.' : '.';
 
+  const visibleTabs = isMobileFullscreen
+    ? tabs.filter((t) => t.id !== 'preview')
+    : tabs;
+
+  const hasRenderablePreview =
+    (previewSource === 'artifact' && Boolean(previewHtmlDoc)) ||
+    (previewSource === 'workspace' && Boolean(selectedHtmlFile) && Boolean(previewDirKey));
+
   return (
     <div className="flex h-full flex-col bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
-      {/* Mobile sheet grab handle */}
-      <div className="flex justify-center pt-2.5 pb-1 md:hidden">
-        <span className="h-1 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
-      </div>
+      {/* Header + Tabs (hidden on mobile fullscreen preview to maximize viewport) */}
+      {!(isMobileFullscreen && activeTab === 'preview') && (
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {visibleTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onTabChange(tab.id)}
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                      : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                  {tab.count !== undefined && tab.count > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        active
+                          ? 'bg-white/20 dark:bg-zinc-900/15'
+                          : 'bg-zinc-200/80 dark:bg-zinc-800'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
-      {/* Header + Tabs */}
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onTabChange(tab.id)}
-                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                    : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-                {tab.count !== undefined && tab.count > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                      active
-                        ? 'bg-white/20 dark:bg-zinc-900/15'
-                        : 'bg-zinc-200/80 dark:bg-zinc-800'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {!isMobileFullscreen && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close workspace panel"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:bg-zinc-200"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          )}
         </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close workspace panel"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:bg-zinc-200"
-        >
-          <X className="h-4.5 w-4.5" />
-        </button>
-      </div>
+      )}
 
       {/* Tab Body */}
       <div className="flex-1 overflow-hidden flex flex-col">
         {activeTab === 'preview' && (
           <div className="flex h-full flex-col">
-            {/* Preview controls */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3.5 py-2">
-              <div className="flex items-center gap-1.5">
-                {previewableArtifacts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewSource('artifact')}
-                    className={`min-h-[36px] rounded-full px-3 text-xs font-medium ${
-                      previewSource === 'artifact'
-                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
-                    }`}
-                  >
-                    Live Build
-                  </button>
-                )}
+            {/* Slim Preview Controls */}
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3 py-1.5 bg-white dark:bg-[#0B0F17]">
+              <div className="flex min-w-0 items-center gap-1.5">
                 {workspaceHtmlFiles.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setPreviewSource('workspace')}
-                    className={`min-h-[36px] rounded-full px-3 text-xs font-medium ${
+                    className={`min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium ${
                       previewSource === 'workspace'
                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
                         : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
                     }`}
                   >
-                    Workspace
+                    Project
+                  </button>
+                )}
+                {previewableArtifacts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSource('artifact')}
+                    className={`min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium ${
+                      previewSource === 'artifact'
+                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    Snippet
                   </button>
                 )}
                 {previewSource === 'workspace' && workspaceHtmlFiles.length > 1 && (
                   <select
                     value={selectedHtmlFile}
                     onChange={(e) => setSelectedHtmlFile(e.target.value)}
-                    className="h-9 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs"
+                    className="h-8 max-w-[135px] rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs truncate"
                   >
                     {workspaceHtmlFiles.map((f) => (
                       <option key={f} value={f}>
-                        {f}
+                        {f === '__horus_app_preview__.html' ? 'React App' : f}
                       </option>
                     ))}
                   </select>
                 )}
+                {previewableArtifacts.length === 0 && workspaceHtmlFiles.length === 0 && (
+                  <span className="px-1 font-display text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                    Preview
+                  </span>
+                )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
+                {onQuickRevision && hasRenderablePreview && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickRevisions((prev) => !prev)}
+                    aria-label="Revisi cepat"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                      showQuickRevisions
+                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewViewport('mobile')}
                   aria-label="Mobile viewport"
-                  className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-full ${
                     previewViewport === 'mobile'
                       ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
                       : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500'
                   }`}
                 >
-                  <Smartphone className="h-4 w-4" />
+                  <Smartphone className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPreviewViewport('desktop')}
                   aria-label="Desktop viewport"
-                  className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-full ${
                     previewViewport === 'desktop'
                       ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
                       : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500'
                   }`}
                 >
-                  <Monitor className="h-4 w-4" />
+                  <Monitor className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -396,52 +430,15 @@ export function WorkspacePanel({
                     void fetchHtmlFiles();
                   }}
                   aria-label="Refresh preview"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
                 >
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Preview Frame */}
-            <div className="flex-1 overflow-auto bg-[#F4F4F5] dark:bg-zinc-950 p-3 flex justify-center">
-              {previewSource === 'artifact' && previewHtmlDoc ? (
-                <iframe
-                  key={`art-${activeArtifact?.id}-${previewNonce}`}
-                  title={activeArtifact?.filename || 'Preview'}
-                  srcDoc={previewHtmlDoc}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  className={`h-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
-                    previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
-                  }`}
-                />
-              ) : previewSource === 'workspace' && selectedHtmlFile && previewDirKey ? (
-                <iframe
-                  key={`ws-${previewDirKey}-${selectedHtmlFile}-${previewNonce}`}
-                  title={selectedHtmlFile}
-                  src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
-                  sandbox="allow-scripts allow-same-origin allow-forms"
-                  className={`h-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
-                    previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
-                  }`}
-                />
-              ) : (
-                <div className="flex flex-col items-center justify-center text-center px-6 py-12">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white dark:bg-zinc-900 text-zinc-500 shadow-xs">
-                    <Eye className="h-5 w-5" />
-                  </div>
-                  <p className="mt-3 font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    No live preview yet
-                  </p>
-                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                    Ask Horus in Build mode to create a website or HTML app, and the rendered result will appear here.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {onQuickRevision && ((previewSource === 'artifact' && Boolean(previewHtmlDoc)) || (previewSource === 'workspace' && Boolean(selectedHtmlFile))) && (
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-zinc-100 dark:border-zinc-800/80 px-3.5 py-2.5 bg-white dark:bg-[#0B0F17]">
+            {onQuickRevision && showQuickRevisions && hasRenderablePreview && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-zinc-100 dark:border-zinc-800/80 px-3 py-2 bg-white dark:bg-[#0B0F17]">
                 {[
                   { label: 'Rapikan di HP', prompt: 'Rapikan tata letak dan ukuran tombol supaya lebih nyaman dan responsif di layar HP.' },
                   { label: 'Ubah warna', prompt: 'Segarkan palet warna tampilan web ini agar lebih modern dan kontrasnya nyaman dibaca.' },
@@ -451,14 +448,68 @@ export function WorkspacePanel({
                   <button
                     key={item.label}
                     type="button"
-                    onClick={() => onQuickRevision(item.prompt)}
-                    className="min-h-[36px] shrink-0 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-95 transition-transform"
+                    onClick={() => {
+                      setShowQuickRevisions(false);
+                      onQuickRevision(item.prompt);
+                    }}
+                    className="min-h-[34px] shrink-0 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-95 transition-transform"
                   >
                     {item.label}
                   </button>
                 ))}
               </div>
             )}
+
+            {/* Preview Frame — Edge-to-Edge Full Screen on Mobile */}
+            <div
+              className={`flex-1 overflow-auto flex justify-center ${
+                isMobileFullscreen && previewViewport === 'mobile'
+                  ? 'bg-white dark:bg-[#0B0F17] p-0'
+                  : 'bg-[#F4F4F5] dark:bg-zinc-950 p-3'
+              }`}
+            >
+              {previewSource === 'artifact' && previewHtmlDoc ? (
+                <iframe
+                  key={`art-${activeArtifact?.id}-${previewNonce}`}
+                  title={activeArtifact?.filename || 'Preview'}
+                  srcDoc={previewHtmlDoc}
+                  sandbox="allow-scripts allow-forms allow-modals"
+                  className={
+                    isMobileFullscreen && previewViewport === 'mobile'
+                      ? 'h-full w-full border-0 bg-white'
+                      : `h-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
+                          previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
+                        }`
+                  }
+                />
+              ) : previewSource === 'workspace' && selectedHtmlFile && previewDirKey ? (
+                <iframe
+                  key={`ws-${previewDirKey}-${selectedHtmlFile}-${previewNonce}`}
+                  title={selectedHtmlFile}
+                  src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
+                  sandbox="allow-scripts allow-same-origin allow-forms"
+                  className={
+                    isMobileFullscreen && previewViewport === 'mobile'
+                      ? 'h-full w-full border-0 bg-white'
+                      : `h-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
+                          previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
+                        }`
+                  }
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center text-center px-6 py-12">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-500">
+                    <Eye className="h-5 w-5" />
+                  </div>
+                  <p className="mt-3 font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Belum ada preview
+                  </p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    Minta Horus di mode Build untuk membuat web atau game HTML, lalu hasilnya langsung tampil penuh di sini.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -466,13 +517,19 @@ export function WorkspacePanel({
           <div className="flex h-full flex-col">
             <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3.5 py-2.5">
               <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                {artifacts.length} file{artifacts.length === 1 ? '' : 's'} generated
+                {artifacts.length} file terpisah
               </span>
               {artifacts.length > 0 && (
                 <button
                   type="button"
                   disabled={zipLoading}
-                  onClick={handleDownloadArtifactsZip}
+                  onClick={() => {
+                    if (sessionDirectory && workspaceHtmlFiles.length > 0) {
+                      void handleDownloadWorkspaceZip();
+                    } else {
+                      void handleDownloadArtifactsZip();
+                    }
+                  }}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50"
                 >
                   {zipLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Archive className="h-3.5 w-3.5" />}
@@ -485,10 +542,10 @@ export function WorkspacePanel({
               <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
                 <Layers className="h-8 w-8 text-zinc-300 dark:text-zinc-700" />
                 <p className="mt-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                  No artifacts in this chat yet
+                  Belum ada file kode di chat ini
                 </p>
                 <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                  Generated HTML, CSS, JS, and code files appear here for quick preview or ZIP export.
+                  File HTML, CSS, JS, TSX, dan kode lainnya tampil terpisah di sini supaya mudah dibaca atau diunduh sebagai ZIP.
                 </p>
               </div>
             ) : (
@@ -496,6 +553,7 @@ export function WorkspacePanel({
                 <div className="flex flex-wrap gap-1.5">
                   {artifacts.map((art) => {
                     const selected = activeArtifact?.id === art.id;
+                    const badge = getFileExtBadge(art.filename);
                     return (
                       <button
                         key={art.id}
@@ -507,8 +565,14 @@ export function WorkspacePanel({
                             : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300'
                         }`}
                       >
-                        <FileCode2 className="h-3.5 w-3.5" />
-                        {art.filename}
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide ${
+                            selected ? 'bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900' : badge.colorClass
+                          }`}
+                        >
+                          {badge.label}
+                        </span>
+                        <span>{art.title || art.filename}</span>
                       </button>
                     );
                   })}
@@ -518,14 +582,14 @@ export function WorkspacePanel({
                   <div className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100">
                     <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3.5 py-2.5">
                       <span className="truncate font-mono text-xs text-zinc-300">
-                        {activeArtifact.filename}
+                        {activeArtifact.title || activeArtifact.filename}
                       </span>
                       <div className="flex items-center gap-1.5">
-                        {activeArtifact.isPreviewable && (
+                        {(activeArtifact.isPreviewable || workspaceHtmlFiles.length > 0) && (
                           <button
                             type="button"
                             onClick={() => {
-                              setPreviewSource('artifact');
+                              setPreviewSource(workspaceHtmlFiles.length > 0 ? 'workspace' : 'artifact');
                               onTabChange('preview');
                             }}
                             className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-white px-2.5 text-[11px] font-semibold text-zinc-900"
@@ -612,29 +676,47 @@ export function WorkspacePanel({
                   Belum ada file di chat ini. Minta Horus membuat web atau proyek untuk melihat file dan mengunduh ZIP khusus chat ini.
                 </div>
               ) : (
-                <div className="space-y-1">
-                  {fileNodes.map((node) => (
-                    <button
-                      key={node.path}
-                      type="button"
-                      onClick={() => void handleOpenWorkspaceFile(node)}
-                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors ${
-                        selectedFilePath === node.path
-                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                          : 'bg-[#F7F7F8] dark:bg-zinc-900/70 text-zinc-800 dark:text-zinc-200'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
+                <div className="space-y-1.5">
+                  {fileNodes.map((node) => {
+                    const badge = node.type === 'file' ? getFileExtBadge(node.name) : null;
+                    const selected = selectedFilePath === node.path;
+                    return (
+                      <button
+                        key={node.path}
+                        type="button"
+                        onClick={() => void handleOpenWorkspaceFile(node)}
+                        className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors ${
+                          selected
+                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                            : 'bg-[#F7F7F8] dark:bg-zinc-900/70 text-zinc-800 dark:text-zinc-200'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          {node.type === 'directory' ? (
+                            <Folder className="h-4 w-4 shrink-0 text-amber-500" />
+                          ) : (
+                            <FileCode2 className="h-4 w-4 shrink-0 opacity-70" />
+                          )}
+                          <span className="truncate font-mono text-xs">{node.name}</span>
+                        </span>
                         {node.type === 'directory' ? (
-                          <Folder className="h-4 w-4 shrink-0 text-amber-500" />
+                          <ChevronRight className="h-4 w-4 shrink-0 opacity-50" />
                         ) : (
-                          <FileCode2 className="h-4 w-4 shrink-0 opacity-70" />
+                          badge && (
+                            <span
+                              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide ${
+                                selected
+                                  ? 'bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900'
+                                  : badge.colorClass
+                              }`}
+                            >
+                              {badge.label}
+                            </span>
+                          )
                         )}
-                        <span className="truncate font-mono text-xs">{node.name}</span>
-                      </span>
-                      {node.type === 'directory' && <ChevronRight className="h-4 w-4 opacity-50" />}
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -656,16 +738,26 @@ export function WorkspacePanel({
                           Preview
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => downloadTextFile(selectedFilePath.split('/').pop() || 'file.txt', selectedFileContent)}
-                        className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200"
-                      >
-                        Save
-                      </button>
+                      {!/\.(png|jpe?g|gif|webp)$/i.test(selectedFilePath) && (
+                        <button
+                          type="button"
+                          onClick={() => downloadTextFile(selectedFilePath.split('/').pop() || 'file.txt', selectedFileContent)}
+                          className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200"
+                        >
+                          Save
+                        </button>
+                      )}
                     </div>
                   </div>
-                  {loadingFileContent ? (
+                  {/\.(png|jpe?g|gif|webp|svg)$/i.test(selectedFilePath) && previewDirKey ? (
+                    <div className="flex items-center justify-center bg-zinc-900 p-4">
+                      <img
+                        src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
+                        alt={selectedFilePath}
+                        className="max-h-[36dvh] rounded-xl object-contain"
+                      />
+                    </div>
+                  ) : loadingFileContent ? (
                     <div className="p-4 text-xs text-zinc-400">Loading...</div>
                   ) : (
                     <pre className="max-h-[36dvh] overflow-auto p-3 font-mono text-xs leading-relaxed">

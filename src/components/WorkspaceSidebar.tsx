@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Moon,
   Search,
+  Smartphone,
   SquarePen,
   Sun,
   Trash2,
@@ -26,6 +27,7 @@ interface WorkspaceSidebarProps {
   onCreateSession: () => void;
   onDeleteSession: (id: string) => void;
   onOpenWorkspaceTab: (tab: WorkspaceTab) => void;
+  onOpenMobileLink: () => void;
   artifactCount: number;
   previewCount: number;
   theme: 'light' | 'dark';
@@ -41,6 +43,7 @@ export function WorkspaceSidebar({
   onCreateSession,
   onDeleteSession,
   onOpenWorkspaceTab,
+  onOpenMobileLink,
   artifactCount,
   previewCount,
   theme,
@@ -118,6 +121,23 @@ export function WorkspaceSidebar({
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenMobileLink();
+              onClose();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/80 px-4 py-3 text-left transition-colors active:bg-zinc-200/70 dark:active:bg-zinc-800"
+          >
+            <span className="flex items-center gap-3.5 text-[15px] font-medium text-zinc-900 dark:text-zinc-100">
+              <Smartphone className="h-5 w-5 text-zinc-700 dark:text-zinc-300" />
+              Tautan ke HP
+            </span>
+            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              APK
+            </span>
+          </button>
         </div>
 
         {/* Conversations */}

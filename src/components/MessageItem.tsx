@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
-import { ChevronRight } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ChevronRight, Paperclip } from 'lucide-react';
 import {
   downloadArtifactsAsZip,
   type CodeArtifact,
@@ -9,6 +9,7 @@ import type { ChatMessageEntry, Part } from '../lib/opencode';
 
 interface MessageItemProps {
   entry: ChatMessageEntry;
+  sourceMessageIds?: string[];
   artifacts: CodeArtifact[];
   onOpenArtifact: (artifact: CodeArtifact, mode: 'preview' | 'code') => void;
   onOpenThoughts: (messageId: string) => void;
@@ -147,70 +148,163 @@ function isSubstantialCodeBlock(lang: string, content: string): boolean {
   );
 }
 
+function describeTool(toolPart: Extract<Part, { type: 'tool' }>, running: boolean): { prefix: string; detail: string } {
+  const name = (toolPart.tool || '').toLowerCase();
+  const input = toolPart.state.input || {};
+  const target =
+    typeof input.filePath === 'string'
+      ? input.filePath
+      : typeof input.path === 'string'
+        ? input.path
+        : typeof input.url === 'string'
+          ? input.url
+          : typeof input.query === 'string'
+            ? input.query
+            : typeof input.filename === 'string'
+              ? input.filename
+              : typeof input.command === 'string'
+                ? input.command
+                : typeof input.pattern === 'string'
+                  ? input.pattern
+                  : '';
+  const shortTarget = target
+    ? /^https?:\/\//i.test(target)
+      ? target.replace(/^https?:\/\//i, '').split('/')[0]
+      : target.split('/').pop() || target
+    : '';
+
+  if (name === 'task' || name.includes('subagent') || name.endsWith('_task')) {
+    const subagent =
+      typeof input.subagent_type === 'string'
+        ? input.subagent_type
+        : typeof input.agent === 'string'
+          ? input.agent
+          : '';
+    const desc =
+      typeof input.description === 'string'
+        ? input.description
+        : toolPart.state.status === 'completed' && toolPart.state.title
+          ? toolPart.state.title
+          : '';
+    const tag = subagent ? `@${subagent.replace(/^@/, '')}` : '';
+    return {
+      prefix: running ? 'Delegating' : 'Agent done',
+      detail: tag && desc ? `${tag} · ${desc}` : tag || desc || 'subagent',
+    };
+  }
+  if (name.includes('search_packages')) {
+    return {
+      prefix: running ? 'Checking package' : 'Checked package',
+      detail: shortTarget || 'npm',
+    };
+  }
+  if (name.includes('websearch') || name.includes('browse_search')) {
+    return {
+      prefix: running ? 'Searching web' : 'Searched web',
+      detail: shortTarget || '',
+    };
+  }
+  if (name.includes('webfetch') || name.includes('browse_read')) {
+    return {
+      prefix: running ? 'Browsing' : 'Read page',
+      detail: shortTarget || 'web',
+    };
+  }
+  if (name.includes('fetch_asset')) {
+    return {
+      prefix: running ? 'Fetching asset' : 'Saved asset',
+      detail: shortTarget || 'assets',
+    };
+  }
+  if (name.includes('check_web_project')) {
+    return {
+      prefix: running ? 'Verifying project' : 'Verified project',
+      detail: '',
+    };
+  }
+  if (name.includes('write') || name.includes('create') || name.includes('edit') || name.includes('patch')) {
+    return {
+      prefix: running ? 'Writing file' : 'Wrote file',
+      detail: shortTarget || 'workspace',
+    };
+  }
+  if (name.includes('bash') || name.includes('shell') || name.includes('command')) {
+    const desc =
+      typeof input.description === 'string'
+        ? input.description
+        : toolPart.state.status === 'completed' && toolPart.state.title
+          ? toolPart.state.title
+          : shortTarget;
+    return {
+      prefix: running ? 'Running command' : 'Ran command',
+      detail: desc || '',
+    };
+  }
+  if (name.includes('read') || name.includes('list') || name.includes('glob') || name.includes('grep')) {
+    return {
+      prefix: running ? 'Reading' : 'Checked',
+      detail: shortTarget || 'workspace',
+    };
+  }
+  return {
+    prefix: toolPart.tool || 'Working',
+    detail: shortTarget,
+  };
+}
+
 function formatStatusLine(parts: Part[], isStreaming: boolean): { prefix: string; detail: string; hasActivity: boolean } {
   const toolParts = parts.filter((p): p is Extract<Part, { type: 'tool' }> => p.type === 'tool');
   const reasoningParts = parts.filter((p): p is Extract<Part, { type: 'reasoning' }> => p.type === 'reasoning');
 
   if (toolParts.length === 0 && reasoningParts.length === 0) {
-    return { prefix: '', detail: '', hasActivity: false };
-  }
-
-  const activeOrLastTool =
-    [...toolParts].reverse().find((t) => t.state.status === 'running' || t.state.status === 'pending') ||
-    toolParts[toolParts.length - 1];
-
-  if (activeOrLastTool) {
-    const name = (activeOrLastTool.tool || '').toLowerCase();
-    const input = activeOrLastTool.state.input || {};
-    const target =
-      typeof input.filePath === 'string'
-        ? input.filePath
-        : typeof input.path === 'string'
-          ? input.path
-          : typeof input.command === 'string'
-            ? input.command
-            : typeof input.pattern === 'string'
-              ? input.pattern
-              : '';
-    const shortTarget = target ? target.split('/').pop() || target : '';
-    const running = activeOrLastTool.state.status === 'running' || activeOrLastTool.state.status === 'pending';
-
-    if (name.includes('write') || name.includes('create') || name.includes('edit')) {
-      return {
-        prefix: running ? 'Writing file' : 'Wrote file',
-        detail: shortTarget || 'workspace',
-        hasActivity: true,
-      };
-    }
-    if (name.includes('bash') || name.includes('shell') || name.includes('command')) {
-      const desc =
-        typeof input.description === 'string'
-          ? input.description
-          : activeOrLastTool.state.status === 'completed' && activeOrLastTool.state.title
-            ? activeOrLastTool.state.title
-            : shortTarget;
-      return {
-        prefix: running ? 'Running command' : 'Ran command',
-        detail: desc || '',
-        hasActivity: true,
-      };
-    }
-    if (name.includes('read') || name.includes('list') || name.includes('glob') || name.includes('grep')) {
-      return {
-        prefix: running ? 'Reading' : 'Checked',
-        detail: shortTarget || 'workspace',
-        hasActivity: true,
-      };
-    }
     return {
-      prefix: activeOrLastTool.tool || 'Working',
-      detail: shortTarget,
-      hasActivity: true,
+      prefix: isStreaming ? 'Thinking' : '',
+      detail: '',
+      hasActivity: isStreaming,
     };
   }
 
+  const runningTool = [...toolParts]
+    .reverse()
+    .find((t) => t.state.status === 'running' || t.state.status === 'pending');
+
+  if (runningTool) {
+    const { prefix, detail } = describeTool(runningTool, true);
+    return { prefix, detail, hasActivity: true };
+  }
+
+  if (isStreaming) {
+    // Find what phase is currently happening after the last completed tool
+    let lastToolIdx = -1;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (parts[i].type === 'tool') {
+        lastToolIdx = i;
+        break;
+      }
+    }
+    const trailingParts = lastToolIdx === -1 ? parts : parts.slice(lastToolIdx + 1);
+    const hasTrailingText = trailingParts.some(
+      (p) => p.type === 'text' && !p.synthetic && Boolean(p.text?.trim()),
+    );
+    if (hasTrailingText) {
+      return { prefix: 'Writing response', detail: '', hasActivity: true };
+    }
+    return { prefix: 'Thinking', detail: '', hasActivity: true };
+  }
+
+  // Completed turn: highlight the most meaningful completed action (prefer file writes/edits)
+  const lastWriteTool = [...toolParts].reverse().find((t) => {
+    const n = (t.tool || '').toLowerCase();
+    return n.includes('write') || n.includes('create') || n.includes('edit') || n.includes('patch');
+  });
+  const summaryTool = lastWriteTool || toolParts[toolParts.length - 1];
+  if (summaryTool) {
+    const { prefix, detail } = describeTool(summaryTool, false);
+    return { prefix, detail, hasActivity: true };
+  }
+
   return {
-    prefix: isStreaming ? 'Thinking' : 'Thoughts',
+    prefix: 'Thoughts',
     detail: '',
     hasActivity: true,
   };
@@ -259,6 +353,7 @@ function InlineSnippet({ segment }: { segment: TextSegment }) {
 
 export function MessageItem({
   entry,
+  sourceMessageIds,
   artifacts,
   onOpenArtifact,
   onOpenThoughts,
@@ -269,7 +364,11 @@ export function MessageItem({
   const textParts = entry.parts.filter(
     (p): p is Extract<Part, { type: 'text' }> => p.type === 'text' && Boolean(p.text) && !p.synthetic,
   );
-  const messageArtifacts = artifacts.filter((a) => a.messageId === entry.info.id);
+  const idSet = useMemo(
+    () => new Set(sourceMessageIds && sourceMessageIds.length > 0 ? sourceMessageIds : [entry.info.id]),
+    [sourceMessageIds, entry.info.id],
+  );
+  const messageArtifacts = artifacts.filter((a) => idSet.has(a.messageId));
 
   const statusInfo = useMemo(
     () => formatStatusLine(entry.parts, isStreaming),
@@ -278,16 +377,51 @@ export function MessageItem({
 
   if (isUser) {
     const userText = textParts.map((p) => p.text).join('\n').trim();
+    const fileParts = entry.parts.filter(
+      (p): p is Extract<Part, { type: 'file' }> => p.type === 'file',
+    );
+    const imageFiles = fileParts.filter((f) => f.mime?.startsWith('image/') && f.url);
+    const otherFiles = fileParts.filter((f) => !f.mime?.startsWith('image/'));
+
     return (
       <motion.div
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16 }}
-        className="flex justify-end"
+        className="flex flex-col items-end gap-1.5"
       >
-        <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl bg-[#F4F4F5] dark:bg-zinc-800 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100">
-          <p className="whitespace-pre-wrap break-words">{userText}</p>
-        </div>
+        {imageFiles.length > 0 && (
+          <div className="flex max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+            {imageFiles.map((img) => (
+              <img
+                key={img.id}
+                src={img.url}
+                alt={img.filename || 'Lampiran gambar'}
+                className="max-h-48 max-w-[210px] rounded-2xl border border-zinc-200/70 dark:border-zinc-800 object-cover shadow-xs"
+              />
+            ))}
+          </div>
+        )}
+
+        {otherFiles.length > 0 && (
+          <div className="flex max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+            {otherFiles.map((f) => (
+              <span
+                key={f.id}
+                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                <Paperclip className="h-3.5 w-3.5 text-zinc-400" />
+                <span className="max-w-[180px] truncate">{f.filename || 'File'}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {userText && (
+          <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl bg-[#F4F4F5] dark:bg-zinc-800 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100">
+            <p className="whitespace-pre-wrap break-words">{userText}</p>
+          </div>
+        )}
       </motion.div>
     );
   }
@@ -312,7 +446,7 @@ export function MessageItem({
       transition={{ duration: 0.18 }}
       className="space-y-3"
     >
-      {/* Single Clean Inline Status Line (tappable to open Thoughts sheet) */}
+      {/* Single Clean Inline Status Line (updates in-place, tappable to open Thoughts sheet) */}
       {(statusInfo.hasActivity || isStreaming) && (
         <button
           type="button"
@@ -320,14 +454,23 @@ export function MessageItem({
           className="inline-flex min-h-[36px] max-w-full items-center gap-2.5 py-1 text-left text-[14.5px] text-zinc-500 dark:text-zinc-400 transition-opacity active:opacity-60"
         >
           <DottedSpinner active={isStreaming} />
-          <span className="truncate">
-            <span>{statusInfo.prefix || 'Thinking'}</span>
-            {statusInfo.detail && (
-              <span className="ml-1.5 font-mono text-[13.5px] text-zinc-800 dark:text-zinc-200">
-                {statusInfo.detail}
-              </span>
-            )}
-          </span>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={`${statusInfo.prefix}-${statusInfo.detail}`}
+              initial={{ opacity: 0, y: 3 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -3 }}
+              transition={{ duration: 0.14 }}
+              className="truncate"
+            >
+              <span>{statusInfo.prefix || 'Thinking'}</span>
+              {statusInfo.detail && (
+                <span className="ml-1.5 font-mono text-[13.5px] text-zinc-800 dark:text-zinc-200">
+                  {statusInfo.detail}
+                </span>
+              )}
+            </motion.span>
+          </AnimatePresence>
           <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
         </button>
       )}

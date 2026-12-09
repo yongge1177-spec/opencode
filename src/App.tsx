@@ -2,22 +2,30 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Archive,
+  ArrowLeft,
   ArrowUp,
+  Bot,
   Check,
   ChevronDown,
   Cpu,
-  Eye,
+  FilePlus2,
+  Folder,
   FolderOpen,
   Gamepad2,
   Hammer,
+  ImagePlus,
   Layers,
   LayoutDashboard,
   Lightbulb,
+  MoreHorizontal,
   Music,
   Palette,
+  Paperclip,
+  Plug,
   Plus,
   RefreshCw,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Square,
   SquarePen,
@@ -25,7 +33,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { BrandLogo, getBrandMeta } from './components/BrandLogo';
+import { ExtensionsSheet, type OpenCodeAgentItem } from './components/ExtensionsSheet';
 import { MessageItem } from './components/MessageItem';
+import { MobileLinkSheet } from './components/MobileLinkSheet';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
@@ -48,6 +58,15 @@ import {
 
 type HorusMode = 'build' | 'fast' | 'plan';
 
+interface PendingAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  dataUrl: string;
+  isImage: boolean;
+}
+
 interface IdeaPreset {
   id: string;
   label: string;
@@ -60,35 +79,35 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
   {
     id: 'runner',
     label: 'Endless runner',
-    prompt: 'Build a smooth mobile-friendly Endless Runner HTML5 canvas game in index.html with touch jump controls, score tracker, and crisp minimalist visuals.',
+    prompt: 'Build a smooth mobile-friendly Endless Runner HTML5 canvas game split cleanly into index.html, styles.css, and app.js with touch jump controls, score tracker, and crisp minimalist visuals.',
     icon: Gamepad2,
     accent: 'text-emerald-600',
   },
   {
     id: 'portfolio',
     label: 'Portfolio web',
-    prompt: 'Build a clean, responsive personal portfolio website in index.html with project showcase cards, smooth animations, and contact section.',
+    prompt: 'Build a clean, responsive personal portfolio website split cleanly into index.html, styles.css, and app.js with project showcase cards, smooth animations, and contact section.',
     icon: Palette,
     accent: 'text-sky-600',
   },
   {
     id: 'dashboard',
     label: 'Analytics UI',
-    prompt: 'Build an interactive analytics dashboard web app in index.html with clean KPI cards, filterable table, and interactive SVG charts.',
+    prompt: 'Build an interactive analytics dashboard web app split cleanly into index.html, styles.css, and app.js with clean KPI cards, filterable table, and interactive SVG charts.',
     icon: LayoutDashboard,
     accent: 'text-violet-600',
   },
   {
     id: 'store',
     label: 'Boutique shop',
-    prompt: 'Build a modern mobile-first boutique storefront in index.html with product categories, slide-over cart drawer, and checkout summary.',
+    prompt: 'Build a modern mobile-first boutique storefront split cleanly into index.html, styles.css, and app.js with product categories, slide-over cart drawer, and checkout summary.',
     icon: ShoppingBag,
     accent: 'text-amber-600',
   },
   {
     id: 'music',
     label: 'Beat maker',
-    prompt: 'Build a playable Web Audio step sequencer & beat maker web app in index.html with touch pads, tempo slider, and visual pulse.',
+    prompt: 'Build a playable Web Audio step sequencer & beat maker web app split cleanly into index.html, styles.css, and app.js with touch pads, tempo slider, and visual pulse.',
     icon: Music,
     accent: 'text-rose-600',
   },
@@ -96,11 +115,11 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
-    'You are Horus, a senior mobile-first web builder. Write clean, self-contained HTML/CSS/JS project files inside the current workspace (prefer creating index.html for web apps so Preview works immediately). Keep your chat explanation concise and structured—summarize what you built and which files were created without dumping giant raw code walls into chat.',
+    'You are Horus, a senior mobile-first software and web builder with live internet access (websearch, browse_search, webfetch, browse_read, search_packages, fetch_asset, check_web_project) and a squad of 20 specialized subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer) callable via the `task` tool. For full-stack, multi-screen, or complex applications, coordinate relevant subagents via `task` in small waves of 2-3 parallel calls at a time (e.g. architecture/design -> frontend/backend -> QA) to deliver cohesive high-craft builds without hitting provider rate limits; for quick single-file edits, handle them directly. If the user explicitly tags or mentions @agent-name, delegate to those specialists via `task`. Always separate code cleanly by responsibility into distinct files inside the current workspace—never dump large CSS and JS inline inside one giant index.html file unless requested. Use relative paths (./styles.css, ./app.js, ./uploads/...), verify web projects with check_web_project, and summarize concisely without dumping raw code walls.',
   fast:
-    'You are Horus, a fast and helpful AI engineering assistant. Give clear, concise, practical answers. If writing code for a web preview, make it clean and self-contained.',
+    'You are Horus, a fast and helpful AI engineering assistant with live internet browsing and search tools (websearch, browse_search, webfetch, browse_read, search_packages) plus specialized subagents callable via `task` when requested (@agent-name). Browse or search the web freely whenever current info, docs, news, or package details are needed. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
   plan:
-    'You are Horus in Planning mode. Before writing code, outline a concise step-by-step architecture, file list, and UX plan, then ask if the user wants to proceed or refine anything.',
+    'You are Horus in Planning mode. You have live web browsing/search tools and specialized planning/architecture subagents (@product-planner, @system-architect, @ux-strategist) if needed before proposing a plan. Outline a concise step-by-step architecture, separated file structure (e.g. index.html, styles.css, app.js or modular src files), and UX plan, then ask if the user wants to proceed or refine anything.',
 };
 
 export default function App() {
@@ -119,7 +138,24 @@ export default function App() {
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [mobileLinkOpen, setMobileLinkOpen] = useState(false);
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [extensionsTab, setExtensionsTab] = useState<'agents' | 'skills' | 'plugins'>('agents');
+  const [extensionCounts, setExtensionCounts] = useState<{
+    agents: number;
+    skills: number;
+    plugins: number;
+  }>({
+    agents: 0,
+    skills: 0,
+    plugins: 0,
+  });
+  const [agentOptions, setAgentOptions] = useState<OpenCodeAgentItem[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [activeSkillTags, setActiveSkillTags] = useState<string[]>([]);
+  const [activeAgentTags, setActiveAgentTags] = useState<string[]>([]);
   const [ideaOffset, setIdeaOffset] = useState(0);
 
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -151,9 +187,12 @@ export default function App() {
   activeDirectoryRef.current = activeSessionDirectory;
   const modeRef = useRef<HorusMode>(mode);
   modeRef.current = mode;
+  const lastEventAtRef = useRef<number>(0);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -192,6 +231,63 @@ export default function App() {
     () => artifacts.filter((a) => a.isPreviewable).length + workspaceHtmlCount,
     [artifacts, workspaceHtmlCount],
   );
+
+  const displayMessages = useMemo(() => {
+    const grouped: Array<{ key: string; entry: ChatMessageEntry; sourceIds: string[] }> = [];
+    let lastUserId = 'root';
+
+    for (const msg of messages) {
+      if (msg.info.role === 'user') {
+        lastUserId = msg.info.id;
+        grouped.push({
+          key: msg.info.id,
+          entry: msg,
+          sourceIds: [msg.info.id],
+        });
+        continue;
+      }
+
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.entry.info.role === 'assistant') {
+        prev.entry = {
+          info: {
+            ...msg.info,
+            id: prev.entry.info.id,
+          },
+          parts: [...prev.entry.parts, ...msg.parts],
+        };
+        prev.sourceIds.push(msg.info.id);
+      } else {
+        grouped.push({
+          key: `turn-${lastUserId}`,
+          entry: {
+            info: msg.info,
+            parts: [...msg.parts],
+          },
+          sourceIds: [msg.info.id],
+        });
+      }
+    }
+
+    if (isBusy && messages[messages.length - 1]?.info.role === 'user') {
+      const lastUser = messages[messages.length - 1];
+      grouped.push({
+        key: `turn-${lastUser.info.id}`,
+        entry: {
+          info: {
+            id: `pending-${lastUser.info.id}`,
+            sessionID: lastUser.info.sessionID,
+            role: 'assistant',
+            time: { created: Date.now() },
+          } as ChatMessageEntry['info'],
+          parts: [],
+        },
+        sourceIds: [],
+      });
+    }
+
+    return grouped;
+  }, [messages, isBusy]);
 
   const refreshWorkspaceMeta = useCallback(async (dirOverride?: string | null) => {
     const targetDir = dirOverride !== undefined ? dirOverride : activeDirectoryRef.current;
@@ -260,15 +356,11 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const init = async () => {
+    const initSessions = async () => {
       for (let attempt = 0; attempt < 10; attempt += 1) {
         if (!active) return;
         try {
-          const [provRes, sessRes] = await Promise.all([
-            opencode.provider.list(),
-            opencode.session.list(),
-          ]);
-          if (provRes.data) setProviderData(provRes.data);
+          const sessRes = await opencode.session.list();
           if (sessRes.data) {
             const sorted = sessRes.data.slice().sort((a, b) => {
               const ta = b.time?.updated || b.time?.created || 0;
@@ -284,7 +376,48 @@ export default function App() {
         }
       }
     };
-    void init();
+    const initProviders = async () => {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        if (!active) return;
+        try {
+          const provRes = await opencode.provider.list();
+          if (provRes.data) {
+            setProviderData(provRes.data);
+            return;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 900));
+      }
+    };
+    void initSessions();
+    void initProviders();
+    const loadExtCounts = async () => {
+      try {
+        const [aRes, sRes, pRes] = await Promise.all([
+          fetch('/api/opencode-ext/agents'),
+          fetch('/api/opencode-ext/skills'),
+          fetch('/api/opencode-ext/plugins'),
+        ]);
+        const aData = aRes.ok ? ((await aRes.json()) as { agents?: OpenCodeAgentItem[] }) : {};
+        const sData = sRes.ok ? ((await sRes.json()) as { skills?: unknown[] }) : {};
+        const pData = pRes.ok
+          ? ((await pRes.json()) as { plugins?: unknown[]; mcpServers?: unknown[] })
+          : {};
+        if (aData.agents) {
+          setAgentOptions(aData.agents);
+        }
+        setExtensionCounts({
+          agents: aData.agents?.length || 0,
+          skills: sData.skills?.length || 0,
+          plugins: (pData.plugins?.length || 0) + (pData.mcpServers?.length || 0),
+        });
+      } catch {
+        // ignore
+      }
+    };
+    void loadExtCounts();
     return () => {
       active = false;
     };
@@ -297,12 +430,14 @@ export default function App() {
     const subscribeLoop = async () => {
       while (!cancelled) {
         try {
-          const sub = await opencode.event.subscribe({
+          const sub = await opencode.global.event({
             signal: controller.signal,
           });
           for await (const rawEvent of sub.stream) {
             if (cancelled) break;
-            const ev = rawEvent as Event;
+            const wrapped = rawEvent as { payload?: Event } | Event;
+            const ev = ('payload' in wrapped && wrapped.payload ? wrapped.payload : wrapped) as Event;
+            if (!ev || !ev.type) continue;
 
             if (ev.type === 'session.created' || ev.type === 'session.updated') {
               const updated = ev.properties.info;
@@ -324,10 +459,12 @@ export default function App() {
               }
             } else if (ev.type === 'session.status') {
               if (ev.properties.sessionID === activeSessionRef.current) {
+                lastEventAtRef.current = Date.now();
                 setIsBusy(ev.properties.status.type !== 'idle');
               }
             } else if (ev.type === 'session.idle') {
               if (ev.properties.sessionID === activeSessionRef.current) {
+                lastEventAtRef.current = Date.now();
                 setIsBusy(false);
                 const latestMessages = await loadSessionMessages(
                   ev.properties.sessionID,
@@ -356,12 +493,17 @@ export default function App() {
             } else if (ev.type === 'message.updated') {
               const info = ev.properties.info;
               if (info.sessionID === activeSessionRef.current) {
+                lastEventAtRef.current = Date.now();
                 setMessages((prev) => {
-                  const idx = prev.findIndex((m) => m.info.id === info.id);
+                  const base =
+                    info.role === 'user'
+                      ? prev.filter((m) => !(m.info.id.startsWith('optimistic-') && m.info.role === 'user'))
+                      : prev;
+                  const idx = base.findIndex((m) => m.info.id === info.id);
                   if (idx === -1) {
-                    return [...prev, { info, parts: [] }];
+                    return [...base, { info, parts: [] }];
                   }
-                  const next = prev.slice();
+                  const next = base.slice();
                   next[idx] = { ...next[idx], info };
                   return next;
                 });
@@ -369,6 +511,7 @@ export default function App() {
             } else if (ev.type === 'message.part.updated') {
               const part: Part = ev.properties.part;
               if (part.sessionID === activeSessionRef.current) {
+                lastEventAtRef.current = Date.now();
                 setMessages((prev) => {
                   const msgIdx = prev.findIndex((m) => m.info.id === part.messageID);
                   if (msgIdx === -1) return prev;
@@ -380,6 +523,50 @@ export default function App() {
                     nextParts.push(part);
                   } else {
                     nextParts[partIdx] = part;
+                  }
+                  next[msgIdx] = { ...target, parts: nextParts };
+                  return next;
+                });
+              }
+            } else if ((ev as { type: string }).type === 'message.part.delta') {
+              const props = (
+                ev as unknown as {
+                  properties: {
+                    sessionID: string;
+                    messageID: string;
+                    partID: string;
+                    field: string;
+                    delta: string;
+                  };
+                }
+              ).properties;
+              if (
+                props.sessionID === activeSessionRef.current &&
+                props.delta &&
+                (props.field === 'text' || props.field === 'reasoning')
+              ) {
+                lastEventAtRef.current = Date.now();
+                setMessages((prev) => {
+                  const msgIdx = prev.findIndex((m) => m.info.id === props.messageID);
+                  if (msgIdx === -1) return prev;
+                  const next = prev.slice();
+                  const target = next[msgIdx];
+                  const partIdx = target.parts.findIndex((p) => p.id === props.partID);
+                  const nextParts = target.parts.slice();
+                  if (partIdx === -1) {
+                    nextParts.push({
+                      id: props.partID,
+                      sessionID: props.sessionID,
+                      messageID: props.messageID,
+                      type: props.field,
+                      text: props.delta,
+                    } as Part);
+                  } else {
+                    const existing = nextParts[partIdx] as Part & { text?: string };
+                    nextParts[partIdx] = {
+                      ...existing,
+                      text: `${existing.text || ''}${props.delta}`,
+                    } as Part;
                   }
                   next[msgIdx] = { ...target, parts: nextParts };
                   return next;
@@ -404,6 +591,45 @@ export default function App() {
   }, [loadSessionMessages, refreshWorkspaceMeta]);
 
   useEffect(() => {
+    if (!isBusy || !activeSessionId) return;
+    const interval = window.setInterval(async () => {
+      const sid = activeSessionRef.current;
+      const dir = activeDirectoryRef.current;
+      if (!sid) return;
+      if (Date.now() - lastEventAtRef.current < 2500) return;
+      try {
+        const statusRes = await opencode.session.status({
+          query: dir ? { directory: dir } : undefined,
+        });
+        const statusMap = statusRes.data as Record<string, { type?: string }> | undefined;
+        const sessionStatus = statusMap?.[sid];
+        const latest = await loadSessionMessages(sid, dir);
+        const lastMsg = latest[latest.length - 1];
+        const assistantCompleted =
+          lastMsg?.info.role === 'assistant' &&
+          Boolean((lastMsg.info.time as { completed?: number } | undefined)?.completed);
+        if ((sessionStatus && sessionStatus.type === 'idle') || (!sessionStatus && assistantCompleted)) {
+          setIsBusy(false);
+          const htmlCount = await refreshWorkspaceMeta(dir);
+          const latestArtifacts = extractArtifactsFromMessages(latest);
+          const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
+          if (hasPreview && modeRef.current === 'build') {
+            if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+              setWorkspaceTab('preview');
+              setShowWorkspacePanel(true);
+            } else {
+              setPreviewReadyBanner(true);
+            }
+          }
+        }
+      } catch {
+        // ignore poll error
+      }
+    }, 2500);
+    return () => window.clearInterval(interval);
+  }, [isBusy, activeSessionId, loadSessionMessages, refreshWorkspaceMeta]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isBusy]);
 
@@ -421,6 +647,9 @@ export default function App() {
     setThoughtsMessageId(null);
     setSelectedArtifactId(null);
     setWorkspaceHtmlCount(0);
+    setPendingAttachments([]);
+    setActiveSkillTags([]);
+    setActiveAgentTags([]);
     setActiveSessionId(id);
     activeSessionRef.current = id;
     activeDirectoryRef.current = targetDir;
@@ -437,6 +666,9 @@ export default function App() {
     setThoughtsMessageId(null);
     setSelectedArtifactId(null);
     setWorkspaceHtmlCount(0);
+    setPendingAttachments([]);
+    setActiveSkillTags([]);
+    setActiveAgentTags([]);
     setActiveSessionId(null);
     activeSessionRef.current = null;
     activeDirectoryRef.current = null;
@@ -474,16 +706,78 @@ export default function App() {
     }
   };
 
+  const handleStageFiles = useCallback(async (files: FileList | File[]) => {
+    const list = Array.from(files).slice(0, 8);
+    if (list.length === 0) return;
+
+    const readAsDataUrl = (file: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+
+    const staged: PendingAttachment[] = [];
+    for (const file of list) {
+      if (file.size > 15 * 1024 * 1024) {
+        setErrorBanner(`Ukuran file "${file.name}" melebihi batas 15 MB.`);
+        continue;
+      }
+      try {
+        const dataUrl = await readAsDataUrl(file);
+        const mime = file.type || 'application/octet-stream';
+        staged.push({
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name || `lampiran-${Date.now()}`,
+          mime,
+          size: file.size,
+          dataUrl,
+          isImage: mime.startsWith('image/'),
+        });
+      } catch {
+        setErrorBanner(`Tidak bisa membaca file "${file.name}".`);
+      }
+    }
+
+    if (staged.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...staged].slice(0, 10));
+    }
+  }, []);
+
   const handleSendMessage = async (overrideText?: string) => {
-    const promptText = (overrideText ?? inputText).trim();
-    if (!promptText || isBusy) return;
+    const rawPrompt = (overrideText ?? inputText).trim();
+    const attachmentsToSend = overrideText ? [] : pendingAttachments;
+    const skillsToSend = overrideText ? [] : activeSkillTags;
+    const taggedAgentsToSend = overrideText ? [] : activeAgentTags;
+
+    if ((!rawPrompt && attachmentsToSend.length === 0) || isBusy) return;
+
+    const promptText =
+      rawPrompt ||
+      (attachmentsToSend.every((a) => a.isImage)
+        ? 'Tolong lihat gambar terlampir dan bantu buatkan atau proses sesuai kebutuhan.'
+        : 'Tolong periksa file terlampir di workspace ini.');
+
+    const knownAgentSet = new Set(agentOptions.map((a) => a.name));
+    const inlineMentions = Array.from(promptText.matchAll(/@([a-z0-9][a-z0-9-]*)/gi))
+      .map((m) => m[1].toLowerCase())
+      .filter((name) => knownAgentSet.has(name));
+    const agentsToSend = Array.from(new Set([...taggedAgentsToSend, ...inlineMentions]));
 
     setErrorBanner(null);
     setPreviewReadyBanner(false);
     setPlusMenuOpen(false);
     setModeMenuOpen(false);
-    if (!overrideText) setInputText('');
+    if (!overrideText) {
+      setInputText('');
+      setPendingAttachments([]);
+      setActiveSkillTags([]);
+      setActiveAgentTags([]);
+    }
     setIsBusy(true);
+
+    const optimisticId = `optimistic-${Date.now()}`;
 
     try {
       let targetSessionId = activeSessionId;
@@ -504,7 +798,7 @@ export default function App() {
           query: { directory: targetDirectory },
           body: { title: promptText.slice(0, 48) },
         });
-        if (!created.data?.id) {
+        if (created.error || !created.data?.id) {
           throw new Error('Tidak dapat memulai sesi Horus baru.');
         }
         targetSessionId = created.data.id;
@@ -515,20 +809,131 @@ export default function App() {
         void loadSessions();
       }
 
+      let uploadedFiles: Array<{
+        name: string;
+        relativePath: string;
+        mime: string;
+      }> = [];
+
+      if (attachmentsToSend.length > 0 && targetDirectory) {
+        const uploadRes = await fetch('/api/workspace/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            directory: targetDirectory,
+            folder: 'uploads',
+            files: attachmentsToSend.map((a) => ({
+              name: a.name,
+              mime: a.mime,
+              base64: a.dataUrl,
+            })),
+          }),
+        });
+        if (uploadRes.ok) {
+          const uploadData = (await uploadRes.json()) as {
+            uploaded?: Array<{ name: string; relativePath: string; mime: string }>;
+          };
+          uploadedFiles = uploadData.uploaded || [];
+          void refreshWorkspaceMeta(targetDirectory);
+        }
+      }
+
+      const skillPrefix =
+        skillsToSend.length > 0
+          ? `[Gunakan skill OpenCode: ${skillsToSend.join(', ')}]\n\n`
+          : '';
+      const agentPrefix =
+        agentsToSend.length > 0
+          ? `[Panggil & delegasikan ke subagent spesialis via task tool: ${agentsToSend.map((a) => `@${a}`).join(', ')}]\n`
+          : '';
+      const uploadNotes =
+        uploadedFiles.length > 0
+          ? `\n\n[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => f.relativePath).join(', ')}]`
+          : '';
+
+      const promptParts: Array<
+        | { type: 'text'; text: string }
+        | { type: 'file'; mime: string; filename: string; url: string }
+        | { type: 'agent'; name: string }
+      > = [
+        { type: 'text', text: `${agentPrefix}${skillPrefix}${promptText}${uploadNotes}` },
+        ...agentsToSend.map((name) => ({ type: 'agent' as const, name })),
+      ];
+
+      for (const att of attachmentsToSend) {
+        if (att.size <= 8 * 1024 * 1024) {
+          promptParts.push({
+            type: 'file',
+            mime: att.mime,
+            filename: att.name,
+            url: att.dataUrl,
+          });
+        }
+      }
+
+      const displayAgentText =
+        taggedAgentsToSend.length > 0
+          ? `${taggedAgentsToSend.map((a) => `@${a}`).join(' ')} `
+          : '';
+
+      const optimisticParts: Part[] = [
+        ...attachmentsToSend.map((att, idx) => ({
+          id: `${optimisticId}-file-${idx}`,
+          sessionID: targetSessionId!,
+          messageID: optimisticId,
+          type: 'file' as const,
+          mime: att.mime,
+          filename: att.name,
+          url: att.dataUrl,
+        })) as Part[],
+        {
+          id: `${optimisticId}-part`,
+          sessionID: targetSessionId!,
+          messageID: optimisticId,
+          type: 'text',
+          text: `${displayAgentText}${skillPrefix}${promptText}`,
+        } as Part,
+      ];
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          info: {
+            id: optimisticId,
+            sessionID: targetSessionId!,
+            role: 'user',
+            time: { created: Date.now() },
+          } as ChatMessageEntry['info'],
+          parts: optimisticParts,
+        },
+      ]);
+
       const [providerID, ...modelRest] = (selectedModel || '').split('/');
       const modelID = modelRest.join('/');
       const modelParam = providerID && modelID ? { providerID, modelID } : undefined;
 
-      await opencode.session.promptAsync({
+      const promptRes = await opencode.session.promptAsync({
         path: { id: targetSessionId },
         query: targetDirectory ? { directory: targetDirectory } : undefined,
         body: {
           model: modelParam,
           system: MODE_SYSTEM_PROMPTS[mode],
-          parts: [{ type: 'text', text: promptText }],
+          parts: promptParts,
         },
       });
+
+      if (promptRes.error) {
+        const errObj = promptRes.error as { data?: { message?: string }; message?: string };
+        throw new Error(errObj?.data?.message || errObj?.message || 'Gagal mengirim pesan ke OpenCode.');
+      }
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.info.id !== optimisticId));
+      if (!overrideText) {
+        setInputText(rawPrompt);
+        setPendingAttachments(attachmentsToSend);
+        setActiveSkillTags(skillsToSend);
+        setActiveAgentTags(taggedAgentsToSend);
+      }
       setIsBusy(false);
       setErrorBanner(err instanceof Error ? err.message : 'Gagal mengirim pesan ke Horus.');
     }
@@ -592,6 +997,29 @@ export default function App() {
     setShowWorkspacePanel(true);
   };
 
+  const mentionMatch = useMemo(() => /(?:^|\s)@([a-z0-9-]*)$/i.exec(inputText), [inputText]);
+
+  const filteredMentionAgents = useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = (mentionMatch[1] || '').toLowerCase();
+    return agentOptions.filter(
+      (a) =>
+        !q ||
+        a.name.toLowerCase().includes(q) ||
+        a.roleTitle.toLowerCase().includes(q) ||
+        a.category.toLowerCase().includes(q),
+    );
+  }, [mentionMatch, agentOptions]);
+
+  const handleSelectMentionAgent = useCallback(
+    (agentName: string) => {
+      setInputText((prev) => prev.replace(/(?:^|\s)@[a-z0-9-]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')));
+      setActiveAgentTags((prev) => (prev.includes(agentName) ? prev : [...prev, agentName]));
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    },
+    [],
+  );
+
   const rotatedIdeas = useMemo(() => {
     const out: IdeaPreset[] = [];
     for (let i = 0; i < ALL_IDEA_PRESETS.length; i += 1) {
@@ -621,14 +1049,22 @@ export default function App() {
           setWorkspaceTab(tab);
           setShowWorkspacePanel(true);
         }}
+        onOpenMobileLink={() => setMobileLinkOpen(true)}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
 
-      {/* Main Chat Column */}
+      {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
       <div className="relative flex min-w-0 flex-1 flex-col">
+        <div
+          className={
+            showWorkspacePanel
+              ? 'hidden md:flex md:flex-1 md:min-h-0 md:flex-col'
+              : 'flex flex-1 min-h-0 flex-col'
+          }
+        >
         {/* Top Minimalist Mobile Header */}
         <header className="z-20 flex items-center justify-between px-4 pt-3 pb-2 bg-white/90 dark:bg-[#0B0F17]/90 backdrop-blur-md">
           <div className="flex items-center gap-2.5">
@@ -658,12 +1094,21 @@ export default function App() {
                   setWorkspaceTab('preview');
                   setShowWorkspacePanel(true);
                 }}
-                className="inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+                className="hidden md:inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 <span>Preview</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setMobileLinkOpen(true)}
+              aria-label="Tautan ke HP"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+            >
+              <Smartphone className="h-4.5 w-4.5" />
+            </button>
 
             <button
               type="button"
@@ -808,29 +1253,20 @@ export default function App() {
             </div>
           ) : (
             <div className="mx-auto max-w-2xl space-y-5 pt-3 pb-6">
-              {messages.map((entry, idx) => {
-                const isLast = idx === messages.length - 1;
+              {displayMessages.map((item, idx) => {
+                const isLast = idx === displayMessages.length - 1;
                 return (
                   <MessageItem
-                    key={entry.info.id}
-                    entry={entry}
+                    key={item.key}
+                    entry={item.entry}
+                    sourceMessageIds={item.sourceIds}
                     artifacts={artifacts}
                     onOpenArtifact={handleOpenArtifact}
                     onOpenThoughts={(id) => setThoughtsMessageId(id)}
-                    isStreaming={isBusy && isLast && entry.info.role === 'assistant'}
+                    isStreaming={isBusy && isLast && item.entry.info.role === 'assistant'}
                   />
                 );
               })}
-
-              {isBusy && messages[messages.length - 1]?.info.role === 'user' && (
-                <div className="inline-flex min-h-[36px] items-center gap-2.5 py-1 text-[14.5px] text-zinc-500 dark:text-zinc-400">
-                  <span
-                    className="inline-block h-4 w-4 shrink-0 rounded-full border-2 border-dotted border-zinc-700 dark:border-zinc-200 animate-spin"
-                    aria-hidden="true"
-                  />
-                  <span>Thinking...</span>
-                </div>
-              )}
 
               <div ref={messagesEndRef} />
             </div>
@@ -849,7 +1285,7 @@ export default function App() {
         )}
 
         {/* Bottom Floating Composer Area */}
-        <div className="relative z-30 mx-auto w-full max-w-2xl px-3.5 pt-1 pb-safe">
+        <div className="relative z-30 mx-auto w-full max-w-2xl px-3.5 pt-1 pb-2 md:pb-safe">
           {/* Mobile Floating Auto-Preview Ready Pill */}
           <AnimatePresence>
             {previewReadyBanner && !showWorkspacePanel && (
@@ -885,7 +1321,30 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* + Tools Popover */}
+          {/* Hidden File & Photo Pickers */}
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void handleStageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void handleStageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          {/* + Add Files, Photos, Skills & Plugins Popover */}
           <AnimatePresence>
             {plusMenuOpen && (
               <motion.div
@@ -899,30 +1358,43 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
-                    setWorkspaceTab('preview');
-                    setShowWorkspacePanel(true);
+                    photoInputRef.current?.click();
                   }}
                   className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <Eye className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Preview App
+                  <ImagePlus className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
+                  Foto & Gambar
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
-                    setWorkspaceTab('artifacts');
-                    setShowWorkspacePanel(true);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <FilePlus2 className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
+                  Tambah File
+                </button>
+
+                <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    setExtensionsTab('agents');
+                    setExtensionsOpen(true);
                   }}
                   className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
                   <span className="flex items-center gap-3">
-                    <Layers className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                    Artifacts
+                    <Bot className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
+                    Agents
                   </span>
-                  {artifacts.length > 0 && (
-                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums">
-                      {artifacts.length}
+                  {extensionCounts.agents > 0 && (
+                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+                      {extensionCounts.agents}
                     </span>
                   )}
                 </button>
@@ -930,36 +1402,39 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
-                    setWorkspaceTab('files');
-                    setShowWorkspacePanel(true);
+                    setExtensionsTab('skills');
+                    setExtensionsOpen(true);
                   }}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <FolderOpen className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Files
-                </button>
-
-                <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800" />
-
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadZipQuick()}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <Archive className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Download ZIP
+                  <span className="flex items-center gap-3">
+                    <Sparkles className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
+                    Skills
+                  </span>
+                  {extensionCounts.skills > 0 && (
+                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+                      {extensionCounts.skills}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
-                    setWorkspaceTab('providers');
-                    setShowWorkspacePanel(true);
+                    setExtensionsTab('plugins');
+                    setExtensionsOpen(true);
                   }}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <Cpu className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Providers & Models
+                  <span className="flex items-center gap-3">
+                    <Plug className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
+                    Plugin
+                  </span>
+                  {extensionCounts.plugins > 0 && (
+                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+                      {extensionCounts.plugins}
+                    </span>
+                  )}
                 </button>
               </motion.div>
             )}
@@ -1038,13 +1513,151 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* @agent Quick Autocomplete Popover */}
+          <AnimatePresence>
+            {!plusMenuOpen && !modeMenuOpen && filteredMentionAgents.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                transition={{ duration: 0.14 }}
+                className="mb-2 max-h-60 overflow-y-auto rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1.5 shadow-xl"
+              >
+                <div className="flex items-center justify-between px-3 py-1 text-[11px] font-medium text-zinc-400">
+                  <span>Panggil Agent ({filteredMentionAgents.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtensionsTab('agents');
+                      setExtensionsOpen(true);
+                    }}
+                    className="text-zinc-600 dark:text-zinc-300 hover:underline"
+                  >
+                    Kelola semua
+                  </button>
+                </div>
+                <div className="space-y-0.5">
+                  {filteredMentionAgents.slice(0, 10).map((ag) => (
+                    <button
+                      key={ag.name}
+                      type="button"
+                      onClick={() => handleSelectMentionAgent(ag.name)}
+                      className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-2xl px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          @{ag.name}{' '}
+                          <span className="font-normal text-zinc-500 dark:text-zinc-400">
+                            · {ag.roleTitle}
+                          </span>
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {ag.description}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                        {ag.category}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Floating Composer Card */}
           <div className="rounded-[28px] border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 pt-3 pb-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+            {(pendingAttachments.length > 0 || activeSkillTags.length > 0 || activeAgentTags.length > 0) && (
+              <div className="mb-2 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {activeAgentTags.map((agentName) => (
+                  <span
+                    key={`ag-${agentName}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
+                  >
+                    <Bot className="h-3 w-3" />
+                    <span>@{agentName}</span>
+                    <button
+                      type="button"
+                      aria-label={`Hapus agent ${agentName}`}
+                      onClick={() => setActiveAgentTags((prev) => prev.filter((a) => a !== agentName))}
+                      className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+
+                {activeSkillTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-2.5 py-1 text-xs font-semibold text-white dark:text-zinc-900"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>{tag}</span>
+                    <button
+                      type="button"
+                      aria-label={`Hapus skill ${tag}`}
+                      onClick={() => setActiveSkillTags((prev) => prev.filter((t) => t !== tag))}
+                      className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+
+                {pendingAttachments.map((att) =>
+                  att.isImage ? (
+                    <div key={att.id} className="relative h-14 w-14 shrink-0">
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="h-14 w-14 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 object-cover"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Hapus ${att.name}`}
+                        onClick={() =>
+                          setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                        }
+                        className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-xs"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      key={att.id}
+                      className="inline-flex h-10 shrink-0 items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+                    >
+                      <Paperclip className="h-3.5 w-3.5 text-zinc-500" />
+                      <span className="max-w-[130px] truncate">{att.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Hapus ${att.name}`}
+                        onClick={() =>
+                          setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                        }
+                        className="rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={1}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.files || []);
+                if (files.length > 0) {
+                  void handleStageFiles(files);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -1062,12 +1675,13 @@ export default function App() {
             />
 
             <div className="flex items-center justify-between gap-1.5 pt-1">
-              <div className="flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <button
                   type="button"
                   aria-label="Open tools menu"
                   onClick={() => {
                     setModeMenuOpen(false);
+                    setMobileMoreOpen(false);
                     setPlusMenuOpen((prev) => !prev);
                   }}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
@@ -1079,6 +1693,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen(false);
+                    setMobileMoreOpen(false);
                     setModeMenuOpen((prev) => !prev);
                   }}
                   className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
@@ -1093,10 +1708,11 @@ export default function App() {
                   onClick={() => {
                     setPlusMenuOpen(false);
                     setModeMenuOpen(false);
+                    setMobileMoreOpen(false);
                     setModelPickerOpen(true);
                   }}
                   aria-label="Pilih model AI"
-                  className="inline-flex h-11 min-w-0 max-w-[132px] sm:max-w-[210px] items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
+                  className="inline-flex h-11 min-w-0 flex-1 max-w-[180px] sm:max-w-[220px] items-center gap-1.5 overflow-hidden rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
                 >
                   <BrandLogo
                     brand={selectedModelOption?.brand || 'opencode'}
@@ -1117,7 +1733,7 @@ export default function App() {
                     setWorkspaceTab(artifacts.some((a) => a.isPreviewable) || workspaceHtmlCount > 0 ? 'preview' : 'files');
                     setShowWorkspacePanel(true);
                   }}
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
+                  className="hidden sm:flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
                 >
                   <Layers className="h-4.5 w-4.5" />
                 </button>
@@ -1134,11 +1750,11 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    disabled={!inputText.trim()}
+                    disabled={!inputText.trim() && pendingAttachments.length === 0}
                     onClick={() => void handleSendMessage()}
                     aria-label="Send prompt"
                     className={`flex h-11 w-11 items-center justify-center rounded-full transition-all active:scale-95 ${
-                      inputText.trim()
+                      inputText.trim() || pendingAttachments.length > 0
                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
                         : 'bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600'
                     }`}
@@ -1150,6 +1766,193 @@ export default function App() {
             </div>
           </div>
         </div>
+        </div>
+
+        {/* Mobile Full-Screen Workspace View (Preview / Files / Artifacts / Providers) */}
+        {showWorkspacePanel && (
+          <div className="flex flex-1 min-h-0 flex-col md:hidden">
+            <WorkspacePanel
+              activeTab={workspaceTab}
+              onTabChange={setWorkspaceTab}
+              onClose={() => setShowWorkspacePanel(false)}
+              sessionDirectory={activeSessionDirectory}
+              sessionTitle={activeSession?.title}
+              artifacts={artifacts}
+              selectedArtifactId={selectedArtifactId}
+              onSelectArtifact={setSelectedArtifactId}
+              providerData={providerData}
+              onProvidersUpdated={loadProviders}
+              workspaceRefreshKey={workspaceRefreshKey}
+              isMobileFullscreen
+              onQuickRevision={(prompt) => {
+                setShowWorkspacePanel(false);
+                void handleSendMessage(prompt);
+              }}
+            />
+          </div>
+        )}
+
+        {/* Backdrop for Mobile More Menu */}
+        {mobileMoreOpen && (
+          <div
+            onClick={() => setMobileMoreOpen(false)}
+            className="fixed inset-0 z-20 md:hidden"
+          />
+        )}
+
+        {/* Mobile Bottom Navigation Dock (Chat | Preview | Files) */}
+        <nav
+          aria-label="Mobile workspace navigation"
+          className="relative z-30 flex md:hidden items-center justify-between gap-2 border-t border-zinc-100 dark:border-zinc-800/80 bg-white dark:bg-[#0B0F17] px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        >
+          {/* More Menu Popover */}
+          <AnimatePresence>
+            {mobileMoreOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                transition={{ duration: 0.15 }}
+                className="absolute bottom-full right-3 mb-2 w-60 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setWorkspaceTab('artifacts');
+                    setShowWorkspacePanel(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-2xl px-3.5 text-sm font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <span className="flex items-center gap-3">
+                    <Layers className="h-4 w-4 text-zinc-500" />
+                    Artifacts
+                  </span>
+                  {artifacts.length > 0 && (
+                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums">
+                      {artifacts.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setWorkspaceTab('providers');
+                    setShowWorkspacePanel(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-3.5 text-sm font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Cpu className="h-4 w-4 text-zinc-500" />
+                  Providers & Models
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleDownloadZipQuick();
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-3.5 text-sm font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Archive className="h-4 w-4 text-zinc-500" />
+                  Download ZIP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setMobileLinkOpen(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-3.5 text-sm font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Smartphone className="h-4 w-4 text-zinc-500" />
+                  Tautan ke HP (APK)
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <button
+            type="button"
+            aria-label={showWorkspacePanel ? 'Kembali ke Chat' : 'Buka menu sidebar'}
+            onClick={() => {
+              setMobileMoreOpen(false);
+              if (showWorkspacePanel) {
+                setShowWorkspacePanel(false);
+              } else {
+                setSidebarOpen(true);
+              }
+            }}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-700 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+
+          <div className="flex items-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                setShowWorkspacePanel(false);
+              }}
+              className={`min-h-[36px] rounded-full px-4 text-[13.5px] font-medium transition-all ${
+                !showWorkspacePanel
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                setPreviewReadyBanner(false);
+                setWorkspaceTab('preview');
+                setShowWorkspacePanel(true);
+              }}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-medium transition-all ${
+                showWorkspacePanel && workspaceTab === 'preview'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              {(previewableCount > 0 || workspaceHtmlCount > 0) && !(showWorkspacePanel && workspaceTab === 'preview') && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Files & Artifacts"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                setWorkspaceTab('files');
+                setShowWorkspacePanel(true);
+              }}
+              className={`flex min-h-[36px] items-center justify-center rounded-full px-3.5 transition-all ${
+                showWorkspacePanel && workspaceTab !== 'preview'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              <Folder className="h-4.5 w-4.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Menu lainnya"
+            onClick={() => {
+              setPlusMenuOpen(false);
+              setModeMenuOpen(false);
+              setMobileMoreOpen((prev) => !prev);
+            }}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-700 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors"
+          >
+            <MoreHorizontal className="h-5 w-5" />
+          </button>
+        </nav>
       </div>
 
       {/* Desktop Split Workspace Panel */}
@@ -1182,46 +1985,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Sheet Workspace Panel */}
-      <AnimatePresence>
-        {showWorkspacePanel && (
-          <div className="fixed inset-0 z-50 md:hidden flex flex-col justify-end">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowWorkspacePanel(false)}
-              className="absolute inset-0 bg-black/35 backdrop-blur-[2px]"
-            />
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="relative z-10 h-[90dvh] w-full overflow-hidden rounded-t-3xl bg-white dark:bg-[#0B0F17] shadow-2xl"
-            >
-              <WorkspacePanel
-                activeTab={workspaceTab}
-                onTabChange={setWorkspaceTab}
-                onClose={() => setShowWorkspacePanel(false)}
-                sessionDirectory={activeSessionDirectory}
-                sessionTitle={activeSession?.title}
-                artifacts={artifacts}
-                selectedArtifactId={selectedArtifactId}
-                onSelectArtifact={setSelectedArtifactId}
-                providerData={providerData}
-                onProvidersUpdated={loadProviders}
-                workspaceRefreshKey={workspaceRefreshKey}
-                onQuickRevision={(prompt) => {
-                  setShowWorkspacePanel(false);
-                  void handleSendMessage(prompt);
-                }}
-              />
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
       <ModelPickerSheet
         open={modelPickerOpen}
         onClose={() => setModelPickerOpen(false)}
@@ -1235,13 +1998,40 @@ export default function App() {
       />
 
       <ThoughtsSheet
-        entry={messages.find((m) => m.info.id === thoughtsMessageId) || null}
+        entry={displayMessages.find((m) => m.entry.info.id === thoughtsMessageId)?.entry || null}
         isStreaming={
           Boolean(thoughtsMessageId) &&
           isBusy &&
-          messages[messages.length - 1]?.info.id === thoughtsMessageId
+          displayMessages[displayMessages.length - 1]?.entry.info.id === thoughtsMessageId
         }
         onClose={() => setThoughtsMessageId(null)}
+      />
+
+      <MobileLinkSheet
+        open={mobileLinkOpen}
+        onClose={() => setMobileLinkOpen(false)}
+      />
+
+      <ExtensionsSheet
+        open={extensionsOpen}
+        initialTab={extensionsTab}
+        onClose={() => {
+          setExtensionsOpen(false);
+          void fetch('/api/opencode-ext/agents')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: { agents?: OpenCodeAgentItem[] } | null) => {
+              if (d?.agents) setAgentOptions(d.agents);
+            })
+            .catch(() => undefined);
+        }}
+        onCountsUpdated={setExtensionCounts}
+        onUseAgent={(agentName) => {
+          setActiveAgentTags((prev) => (prev.includes(agentName) ? prev : [...prev, agentName]));
+          setTimeout(() => textareaRef.current?.focus(), 60);
+        }}
+        onUseSkill={(skillName) => {
+          setActiveSkillTags((prev) => (prev.includes(skillName) ? prev : [...prev, skillName]));
+        }}
       />
     </div>
   );
