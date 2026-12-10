@@ -66,6 +66,53 @@
   background: rgba(113, 113, 122, 0.45);
 }
 
+@keyframes horusFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes horusFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes horusPulseRing {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.animate-fadeIn {
+  animation: horusFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-horus-float {
+  animation: horusFloat 4.2s ease-in-out infinite;
+}
+
+.animate-horus-pulse-ring {
+  animation: horusPulseRing 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

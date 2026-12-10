@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -16,10 +17,19 @@ import {
   sanitizeAgentSlug,
 } from './horus-agents';
 import {
+  clearPluginOAuthCredentials,
   ensureHorusBackendPlugin,
   listHorusCatalogPlugins,
+  savePluginOAuthCredentials,
   setHorusCatalogPluginState,
 } from './horus-plugins';
+import {
+  extractWebAssets,
+  fetchWithSafeRedirects,
+  inferSmartReferer,
+  inspectWebsite,
+  searchInternetImages,
+} from './horus-web-tools';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -105,6 +115,7 @@ async function startOpencodeServer(): Promise<void> {
       env: {
         ...process.env,
         OPENCODE_ENABLE_EXA: '1',
+        HORUS_API_BASE: `http://127.0.0.1:${PORT}`,
       },
       stdio: 'inherit',
     });
@@ -440,18 +451,112 @@ function htmlToReadableText(html: string): { title: string; description: string;
   };
 }
 
+const HORUS_API_BASE = process.env.HORUS_API_BASE || "http://127.0.0.1:3000";
+
+function inferAssetReferer(targetUrl: string): string | undefined {
+  try {
+    const u = new URL(targetUrl);
+    const host = u.hostname.toLowerCase();
+    if (host.includes("pinimg.com") || host.includes("pinterest.")) {
+      return "https://www.pinterest.com/";
+    }
+    return u.origin + "/";
+  } catch {
+    return undefined;
+  }
+}
+
+async function callHorusApi<T = unknown>(endpoint: string, payload: unknown, timeoutMs = 25000): Promise<T> {
+  const res = await fetch(HORUS_API_BASE + endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let errMsg = text;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) errMsg = parsed.error;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(errMsg || "Horus API error HTTP " + res.status);
+  }
+  return JSON.parse(text) as T;
+}
+
+async function downloadSingleAssetToDir(
+  assetsDir: string,
+  item: { url?: string; iconName?: string; inlineSvg?: string; filename: string; referer?: string },
+): Promise<{ filename: string; bytes: number; path: string }> {
+  const safeName = path.basename(item.filename).replace(/[^a-zA-Z0-9._-]/g, "_");
+  if (!safeName || safeName.startsWith(".env")) {
+    throw new Error("Invalid asset filename: " + item.filename);
+  }
+
+  if (item.inlineSvg && item.inlineSvg.trim()) {
+    const svgText = item.inlineSvg.trim();
+    if (!svgText.toLowerCase().includes("<svg")) {
+      throw new Error("inlineSvg must contain valid <svg> markup.");
+    }
+    const finalSvgName = safeName.toLowerCase().endsWith(".svg") ? safeName : safeName + ".svg";
+    fs.mkdirSync(assetsDir, { recursive: true });
+    fs.writeFileSync(path.join(assetsDir, finalSvgName), svgText, "utf8");
+    return { filename: finalSvgName, bytes: Buffer.byteLength(svgText, "utf8"), path: "./assets/" + finalSvgName };
+  }
+
+  const targetUrl = item.iconName
+    ? "https://unpkg.com/lucide-static@latest/icons/" + encodeURIComponent(item.iconName.trim().toLowerCase()) + ".svg"
+    : item.url;
+  if (!targetUrl) {
+    throw new Error("Provide url, iconName, or inlineSvg.");
+  }
+
+  const parsedUrl = assertPublicUrl(targetUrl);
+  const referer = item.referer || inferAssetReferer(parsedUrl.toString());
+  const headers: Record<string, string> = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    Accept: "image/avif,image/webp,image/png,image/jpeg,image/svg+xml,*/*;q=0.8",
+  };
+  if (referer) headers.Referer = referer;
+
+  const res = await fetch(parsedUrl.toString(), {
+    headers,
+    redirect: "follow",
+    signal: AbortSignal.timeout(18000),
+  });
+  if (!res.ok) throw new Error("Failed to download asset: HTTP " + res.status);
+
+  const ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (/\\.(png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|mp4|webm)(\\?|$)/i.test(safeName) && ctype.includes("text/html")) {
+    throw new Error("Remote URL returned an HTML page instead of binary asset (" + safeName + ")");
+  }
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length === 0) throw new Error("Downloaded asset is empty.");
+  if (buf.length > 15 * 1024 * 1024) throw new Error("Asset exceeds 15 MB limit.");
+
+  fs.mkdirSync(assetsDir, { recursive: true });
+  fs.writeFileSync(path.join(assetsDir, safeName), buf);
+  return { filename: safeName, bytes: buf.length, path: "./assets/" + safeName };
+}
+
 export default (async () => {
   return {
     tool: {
       browse_search: tool({
         description:
-          "Search the live internet for up-to-date information, documentation, libraries, APIs, news, or code examples. Returns titles, URLs, and snippets.",
+          "Search the live internet for up-to-date information, documentation, libraries, APIs, designs, Pinterest pages, or code examples. Returns titles, URLs, and snippets.",
         args: {
           query: tool.schema.string().describe("Search query"),
-          numResults: tool.schema.number().optional().describe("Number of results (1-10, default 5)"),
+          numResults: tool.schema.number().optional().describe("Number of results (1-10, default 6)"),
+          site: tool.schema.string().optional().describe("Optional domain filter, e.g. 'pinterest.com' or 'github.com'"),
         },
         async execute(args) {
-          const count = Math.min(Math.max(args.numResults || 5, 1), 10);
+          const count = Math.min(Math.max(args.numResults || 6, 1), 10);
+          const effectiveQuery = args.site ? \`site:\${args.site.replace(/^site:/i, "")} \${args.query}\` : args.query;
           try {
             const exaRes = await fetch("https://mcp.exa.ai/mcp", {
               method: "POST",
@@ -465,7 +570,7 @@ export default (async () => {
                 method: "tools/call",
                 params: {
                   name: "web_search_exa",
-                  arguments: { query: args.query, numResults: count },
+                  arguments: { query: effectiveQuery, numResults: count },
                 },
               }),
               signal: AbortSignal.timeout(15000),
@@ -480,13 +585,13 @@ export default (async () => {
                 try {
                   const parsed = JSON.parse(line) as { result?: { content?: Array<{ text?: string }> } };
                   const text = parsed.result?.content?.map((c) => c.text || "").join("\\n").trim();
-                  if (text) return text.slice(0, 14000);
+                  if (text) return text.slice(0, 16000);
                 } catch {
                   // try next line
                 }
               }
               if (raw.trim() && !raw.startsWith("event:")) {
-                return raw.slice(0, 14000);
+                return raw.slice(0, 16000);
               }
             }
           } catch {
@@ -494,7 +599,7 @@ export default (async () => {
           }
 
           const ddgRes = await fetch(
-            "https://api.duckduckgo.com/?q=" + encodeURIComponent(args.query) + "&format=json&no_html=1",
+            "https://api.duckduckgo.com/?q=" + encodeURIComponent(effectiveQuery) + "&format=json&no_html=1",
             { signal: AbortSignal.timeout(10000) },
           );
           if (ddgRes.ok) {
@@ -506,7 +611,7 @@ export default (async () => {
             };
             const lines: string[] = [];
             if (ddg.AbstractText) {
-              lines.push(\`\${ddg.Heading || args.query}: \${ddg.AbstractText} (\${ddg.AbstractURL || ""})\`);
+              lines.push(\`\${ddg.Heading || effectiveQuery}: \${ddg.AbstractText} (\${ddg.AbstractURL || ""})\`);
             }
             for (const topic of (ddg.RelatedTopics || []).slice(0, count)) {
               if (topic.Text && topic.FirstURL) {
@@ -517,7 +622,7 @@ export default (async () => {
           }
 
           const rssRes = await fetch(
-            "https://news.google.com/rss/search?q=" + encodeURIComponent(args.query) + "&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=" + encodeURIComponent(effectiveQuery) + "&hl=en-US&gl=US&ceid=US:en",
             { signal: AbortSignal.timeout(10000) },
           );
           if (rssRes.ok) {
@@ -531,23 +636,35 @@ export default (async () => {
             }
           }
 
-          return "No live search results returned for: " + args.query;
+          return "No live search results returned for: " + effectiveQuery;
         },
       }),
 
       browse_read: tool({
         description:
-          "Browse and read any public webpage, documentation URL, JSON API, or raw file. Extracts page title, readable text, and outbound links so you can follow links across sites.",
+          "Visit and read any public webpage, CSS/JS file, JSON API, or raw file. Supports mode='readable' (clean text + links), 'source' (raw HTML + DOM tree), 'styles_scripts' (DOM + linked CSS & JS contents), or 'full' (complete HTML, CSS, JS, design tokens, and hydration data).",
         args: {
-          url: tool.schema.string().describe("Full http:// or https:// URL to visit"),
-          includeLinks: tool.schema.boolean().optional().describe("Include extracted links from the page (default true)"),
+          url: tool.schema.string().describe("Full http:// or https:// URL to visit (page, CSS file, JS file, or API)"),
+          mode: tool.schema.enum(["readable", "source", "styles_scripts", "full"]).optional().describe("Inspection depth (default 'readable'; use 'full' or 'source' to inspect HTML/CSS/JS)"),
+          selector: tool.schema.string().optional().describe("Optional CSS selector to inspect specific DOM elements (e.g. 'header, nav, .hero')"),
+          includeLinks: tool.schema.boolean().optional().describe("Include extracted links (default true)"),
         },
         async execute(args) {
+          try {
+            const data = await callHorusApi<{ report: string }>("/api/agent/inspect-web", {
+              url: args.url,
+              mode: args.mode || "readable",
+              selector: args.selector,
+            });
+            if (data?.report) return data.report;
+          } catch {
+            // fallback to direct readable fetch if API unreachable
+          }
           const parsedUrl = assertPublicUrl(args.url);
           const res = await fetch(parsedUrl.toString(), {
             headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; HorusAgent/1.0)",
-              Accept: "text/html,application/json,text/plain,*/*",
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+              Accept: "text/html,application/json,text/css,application/javascript,text/plain,*/*",
             },
             redirect: "follow",
             signal: AbortSignal.timeout(15000),
@@ -557,6 +674,9 @@ export default (async () => {
           }
           const contentType = res.headers.get("content-type") || "";
           const raw = await res.text();
+          if (args.mode && args.mode !== "readable") {
+            return raw.slice(0, 28000);
+          }
           if (contentType.includes("application/json") || contentType.includes("text/plain") || contentType.includes("markdown")) {
             return raw.slice(0, 14000);
           }
@@ -578,6 +698,143 @@ export default (async () => {
             }
           }
           return out.join("\\n");
+        },
+      }),
+
+      inspect_website: tool({
+        description:
+          "Deeply inspect a complete website or individual stylesheet/script URL: returns DOM tree outline, raw HTML, inline & linked external CSS files, inline & linked external JavaScript files, design tokens (colors, CSS variables, fonts), hydration JSON (__NEXT_DATA__/__PWS_DATA__/JSON-LD), or targeted CSS selector HTML.",
+        args: {
+          url: tool.schema.string().describe("Full http(s) URL of the webpage, CSS file, or JS file to inspect"),
+          mode: tool.schema.enum(["full", "source", "styles_scripts", "readable"]).optional().describe("Depth mode (default 'full')"),
+          selector: tool.schema.string().optional().describe("Optional CSS selector (e.g. 'header, .hero, main') to extract specific HTML nodes"),
+          includeScripts: tool.schema.boolean().optional().describe("Whether to fetch and include JavaScript files (default true)"),
+        },
+        async execute(args) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/inspect-web", {
+            url: args.url,
+            mode: args.mode || "full",
+            selector: args.selector,
+            includeScripts: args.includeScripts !== false,
+          }, 30000);
+          return data.report;
+        },
+      }),
+
+      extract_web_assets: tool({
+        description:
+          "Scan any webpage AND its linked CSS stylesheets to extract all downloadable assets: high-res <img> / srcset URLs, og:image, CSS background-image URLs, inline <svg> markup, SVG files, favicons/icons, @font-face / Google Fonts, and video/audio media.",
+        args: {
+          url: tool.schema.string().describe("Full http(s) webpage URL to scan for assets"),
+          includeCssAssets: tool.schema.boolean().optional().describe("Also fetch linked .css files to find background images & fonts (default true)"),
+        },
+        async execute(args) {
+          const report = await callHorusApi<{
+            pageUrl: string;
+            title: string;
+            images: Array<{ url: string; source: string; alt?: string; suggestedFilename: string }>;
+            icons: Array<{ url: string; source: string; suggestedFilename: string }>;
+            fonts: Array<{ url: string; source: string; suggestedFilename: string }>;
+            media: Array<{ url: string; source: string; suggestedFilename: string }>;
+            stylesheets: string[];
+            scripts: string[];
+            inlineSvgs: Array<{ index: number; label: string; suggestedFilename: string; markup: string }>;
+          }>("/api/agent/extract-assets", {
+            url: args.url,
+            includeCssAssets: args.includeCssAssets !== false,
+          }, 30000);
+
+          const lines: string[] = [
+            "=== EXTRACTED WEB ASSETS ===",
+            "Page: " + report.pageUrl,
+            report.title ? "Title: " + report.title : "",
+            "",
+            "IMAGES (" + report.images.length + "):",
+            ...report.images.slice(0, 45).map((img, i) =>
+              (i + 1) + ". [" + img.source + "] " + img.url + " -> suggested filename: " + img.suggestedFilename + (img.alt ? " (alt: " + img.alt.slice(0, 60) + ")" : ""),
+            ),
+            "",
+            "ICONS & FAVICONS (" + report.icons.length + "):",
+            ...report.icons.slice(0, 15).map((ic, i) => (i + 1) + ". " + ic.url + " -> " + ic.suggestedFilename),
+            "",
+            "FONTS (" + report.fonts.length + "):",
+            ...report.fonts.slice(0, 15).map((fn, i) => (i + 1) + ". [" + fn.source + "] " + fn.url),
+            "",
+            "MEDIA VIDEO/AUDIO (" + report.media.length + "):",
+            ...report.media.slice(0, 10).map((md, i) => (i + 1) + ". " + md.url + " -> " + md.suggestedFilename),
+            "",
+            "STYLESHEETS (" + report.stylesheets.length + ") & SCRIPTS (" + report.scripts.length + "):",
+            ...report.stylesheets.slice(0, 8).map((s) => "- CSS: " + s),
+            ...report.scripts.slice(0, 8).map((s) => "- JS: " + s),
+          ];
+
+          if (report.inlineSvgs.length > 0) {
+            lines.push("", "INLINE SVGS (" + report.inlineSvgs.length + " — can be saved via fetch_asset inlineSvg):");
+            for (const sv of report.inlineSvgs.slice(0, 10)) {
+              lines.push("- #" + sv.index + " " + sv.suggestedFilename + " (" + sv.label + "): " + sv.markup.slice(0, 260) + (sv.markup.length > 260 ? "..." : ""));
+            }
+          }
+
+          return lines.filter((l) => l !== undefined).join("\\n").slice(0, 48000);
+        },
+      }),
+
+      search_images: tool({
+        description:
+          "Search the internet for real images, design inspirations, photography, or Pinterest pins! Supports source='pinterest' (Pinterest pins & high-res pinimg.com images), 'web', 'stock' (Openverse/Wikimedia), or 'all'. Returns verified URLs plus ready-to-render Markdown/gallery snippets so you can share images directly in chat or save them into ./assets/.",
+        args: {
+          query: tool.schema.string().describe("Visual search keywords (e.g. 'minimalist coffee shop UI pinterest', 'eiffel tower night', 'retro game pixel art')"),
+          source: tool.schema.enum(["all", "pinterest", "web", "stock"]).optional().describe("Image source priority (default 'all'; use 'pinterest' for Pinterest ideas/pins)"),
+          limit: tool.schema.number().optional().describe("Number of images to return (1-16, default 8)"),
+        },
+        async execute(args) {
+          const data = await callHorusApi<{
+            results: Array<{
+              title: string;
+              url: string;
+              proxyUrl: string;
+              sourceUrl?: string;
+              sourceDomain: string;
+              provider: string;
+            }>;
+          }>("/api/agent/search-images", {
+            query: args.query,
+            source: args.source || "all",
+            limit: args.limit || 8,
+          }, 25000);
+
+          const items = data.results || [];
+          if (items.length === 0) {
+            return "No internet images found for query: " + args.query;
+          }
+
+          const lines: string[] = [
+            "Found " + items.length + " internet images for \\"" + args.query + "\\":",
+            "",
+            ...items.map((it, idx) =>
+              (idx + 1) + ". " + it.title + " (" + it.provider + " · " + it.sourceDomain + ")\\n   Image URL: " + it.url + (it.sourceUrl ? "\\n   Source Page: " + it.sourceUrl : ""),
+            ),
+            "",
+            "HOW TO SHARE THESE IMAGES DIRECTLY IN YOUR CHAT RESPONSE:",
+            "Option A (Recommended 2-column gallery block — copy/adapt JSON):",
+            "\`\`\`horus-images",
+            JSON.stringify(
+              items.slice(0, 6).map((it) => ({
+                title: it.title,
+                url: it.url,
+                source: it.sourceDomain,
+                sourceUrl: it.sourceUrl || it.url,
+              })),
+              null,
+              2,
+            ),
+            "\`\`\`",
+            "",
+            "Option B (Standard Markdown image — also renders cleanly in chat):",
+            ...items.slice(0, 4).map((it) => "![" + it.title.replace(/[\\[\\]|]/g, " ") + " | " + it.sourceDomain + "](" + it.url + ")"),
+          ];
+
+          return lines.join("\\n");
         },
       }),
 
@@ -641,33 +898,61 @@ export default (async () => {
 
       fetch_asset: tool({
         description:
-          "Download an image, SVG icon, font, or JSON asset from a public URL (or fetch a Lucide icon by specifying iconName like 'rocket' or 'sparkles') directly into the current workspace's assets/ folder.",
+          "Download an image, SVG icon, font, or JSON asset from a public URL (including Pinterest pinimg URLs with automatic Referer handling), fetch a Lucide icon by iconName, or save inlineSvg markup directly into the workspace assets/ folder.",
         args: {
           url: tool.schema.string().optional().describe("Public http(s) URL of the asset to download"),
           iconName: tool.schema.string().optional().describe("Optional Lucide icon name (e.g. 'sparkles', 'rocket', 'heart')"),
+          inlineSvg: tool.schema.string().optional().describe("Optional raw <svg>...</svg> markup extracted from a webpage to save as an asset"),
           filename: tool.schema.string().describe("Target filename inside assets/, e.g. 'hero.jpg' or 'icon.svg'"),
+          referer: tool.schema.string().optional().describe("Optional Referer URL if the host checks hotlinking"),
         },
         async execute(args, context) {
-          const safeName = path.basename(args.filename).replace(/[^a-zA-Z0-9._-]/g, "_");
-          if (!safeName || safeName.startsWith(".env")) {
-            throw new Error("Invalid asset filename.");
-          }
-          const targetUrl = args.iconName
-            ? \`https://unpkg.com/lucide-static@latest/icons/\${encodeURIComponent(args.iconName.trim().toLowerCase())}.svg\`
-            : args.url;
-          if (!targetUrl) {
-            throw new Error("Provide either url or iconName.");
-          }
-          const parsedUrl = assertPublicUrl(targetUrl);
-          const res = await fetch(parsedUrl.toString(), { signal: AbortSignal.timeout(15000) });
-          if (!res.ok) throw new Error(\`Failed to download asset: HTTP \${res.status}\`);
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length > 10 * 1024 * 1024) throw new Error("Asset exceeds 10 MB limit.");
           const assetsDir = path.resolve(context.directory, "assets");
-          fs.mkdirSync(assetsDir, { recursive: true });
-          const outPath = path.join(assetsDir, safeName);
-          fs.writeFileSync(outPath, buf);
-          return \`Saved asset to assets/\${safeName} (\${buf.length} bytes). Reference it in HTML/CSS/JS as "./assets/\${safeName}".\`;
+          const saved = await downloadSingleAssetToDir(assetsDir, args);
+          return \`Saved asset to assets/\${saved.filename} (\${saved.bytes} bytes). Reference it in HTML/CSS/JS as "\${saved.path}".\`;
+        },
+      }),
+
+      fetch_assets_batch: tool({
+        description:
+          "Download multiple images, SVGs, fonts, or Lucide icons (up to 20 items) in parallel into the workspace assets/ folder in a single call.",
+        args: {
+          items: tool.schema
+            .array(
+              tool.schema.object({
+                url: tool.schema.string().optional().describe("Public URL of asset"),
+                iconName: tool.schema.string().optional().describe("Lucide icon name"),
+                inlineSvg: tool.schema.string().optional().describe("Raw <svg> markup"),
+                filename: tool.schema.string().describe("Filename inside assets/"),
+              }),
+            )
+            .describe("List of assets to download (max 20)"),
+        },
+        async execute(args, context) {
+          const assetsDir = path.resolve(context.directory, "assets");
+          const batch = (args.items || []).slice(0, 20);
+          if (batch.length === 0) return "No asset items provided.";
+
+          const settled = await Promise.allSettled(
+            batch.map((item) => downloadSingleAssetToDir(assetsDir, item)),
+          );
+          const okLines: string[] = [];
+          const errLines: string[] = [];
+
+          settled.forEach((res, idx) => {
+            const target = batch[idx];
+            if (res.status === "fulfilled") {
+              okLines.push(\`- OK: \${res.value.path} (\${res.value.bytes} bytes)\`);
+            } else {
+              errLines.push(\`- FAILED (\${target.filename}): \${res.reason instanceof Error ? res.reason.message : String(res.reason)}\`);
+            }
+          });
+
+          return [
+            \`Batch asset download complete: \${okLines.length}/\${batch.length} succeeded.\`,
+            ...okLines,
+            ...(errLines.length > 0 ? ["", "Failures:", ...errLines] : []),
+          ].join("\\n");
         },
       }),
 
@@ -691,18 +976,27 @@ export default (async () => {
           walk(baseDir);
 
           const issues: string[] = [];
+          const checkRelPath = (sourceFile: string, ref: string) => {
+            if (!ref || ref.startsWith("//") || /^(https?:|data:|blob:|mailto:|tel:|#)/i.test(ref)) return;
+            const cleanRef = ref.split("?")[0].split("#")[0].replace(/^\\/+/, "");
+            if (!cleanRef) return;
+            const resolved = path.resolve(path.dirname(path.join(baseDir, sourceFile)), cleanRef);
+            const rootResolved = path.resolve(baseDir, cleanRef);
+            if (!fs.existsSync(resolved) && !fs.existsSync(rootResolved)) {
+              issues.push(\`\${sourceFile}: missing linked file "\${ref}"\`);
+            }
+          };
+
           for (const f of files.filter((n) => /\\.(html?)$/i.test(n))) {
             const html = fs.readFileSync(path.join(baseDir, f), "utf8");
             const refs = [...html.matchAll(/\\b(?:src|href)=["']([^"']+)["']/gi)].map((m) => m[1]);
-            for (const ref of refs) {
-              if (ref.startsWith("//") || /^(https?:|data:|mailto:|tel:|#)/i.test(ref)) continue;
-              const cleanRef = ref.split("?")[0].split("#")[0].replace(/^\\/+/, "");
-              const resolved = path.resolve(path.dirname(path.join(baseDir, f)), cleanRef);
-              const rootResolved = path.resolve(baseDir, cleanRef);
-              if (!fs.existsSync(resolved) && !fs.existsSync(rootResolved)) {
-                issues.push(\`\${f}: missing linked file "\${ref}"\`);
-              }
-            }
+            for (const ref of refs) checkRelPath(f, ref);
+          }
+
+          for (const f of files.filter((n) => /\\.css$/i.test(n))) {
+            const css = fs.readFileSync(path.join(baseDir, f), "utf8");
+            const refs = [...css.matchAll(/url\\(\\s*['"]?([^)'"\\s]+)['"]?\\s*\\)/gi)].map((m) => m[1]);
+            for (const ref of refs) checkRelPath(f, ref);
           }
 
           return JSON.stringify(
@@ -866,23 +1160,6 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  app.get('/api/mobile-link', async (req, res) => {
-    const ready = await checkUpstreamReady();
-    const forwardedProto = req.headers['x-forwarded-proto'];
-    const proto = typeof forwardedProto === 'string' ? forwardedProto.split(',')[0].trim() : req.protocol || 'https';
-    const forwardedHost = req.headers['x-forwarded-host'];
-    const host = typeof forwardedHost === 'string' ? forwardedHost.split(',')[0].trim() : req.get('host');
-    const origin = process.env.APP_URL || (host ? `${proto}://${host}` : `http://localhost:${PORT}`);
-    const cleanOrigin = origin.replace(/\/+$/, '');
-    res.json({
-      ready,
-      webUrl: cleanOrigin,
-      opencodeUrl: `${cleanOrigin}/api/opencode`,
-      healthUrl: `${cleanOrigin}/api/opencode/global/health`,
-      deepLink: `opencode://connect?url=${encodeURIComponent(`${cleanOrigin}/api/opencode`)}`,
-    });
-  });
-
   app.post('/api/workspace/session-dir', (_req, res) => {
     try {
       const dirKey = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -970,6 +1247,156 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  const remoteImageCache = new Map<
+    string,
+    { contentType: string; buffer: Buffer; cachedAt: number }
+  >();
+
+  app.get('/api/image-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url query parameter' });
+      return;
+    }
+
+    const cached = remoteImageCache.get(rawUrl);
+    if (cached && Date.now() - cached.cachedAt < 6 * 60 * 60 * 1000) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buffer);
+      return;
+    }
+
+    try {
+      const fetched = await fetchWithSafeRedirects(rawUrl, {
+        accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5',
+        referer: inferSmartReferer(rawUrl),
+        timeoutMs: 12000,
+        maxBytes: 8 * 1024 * 1024,
+      });
+
+      if (fetched.status >= 400) {
+        res.status(502).json({ error: `Upstream returned HTTP ${fetched.status}` });
+        return;
+      }
+
+      const contentType = fetched.contentType.split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ error: 'URL did not return an image content-type' });
+        return;
+      }
+
+      let outBuffer = fetched.buffer;
+      if (contentType.includes('svg')) {
+        const sanitizedSvg = outBuffer
+          .toString('utf8')
+          .replace(/<script[\s\S]*?<\/script>/gi, '')
+          .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '');
+        outBuffer = Buffer.from(sanitizedSvg, 'utf8');
+      }
+
+      if (remoteImageCache.size >= 160) {
+        const oldestKey = remoteImageCache.keys().next().value;
+        if (oldestKey) remoteImageCache.delete(oldestKey);
+      }
+      remoteImageCache.set(rawUrl, {
+        contentType,
+        buffer: outBuffer,
+        cachedAt: Date.now(),
+      });
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(outBuffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to proxy image',
+      });
+    }
+  });
+
+  app.get('/api/images/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (!q) {
+        res.status(400).json({ error: 'Missing query parameter q' });
+        return;
+      }
+      const sourceRaw = typeof req.query.source === 'string' ? req.query.source : 'all';
+      const source =
+        sourceRaw === 'pinterest' || sourceRaw === 'web' || sourceRaw === 'stock' ? sourceRaw : 'all';
+      const limit = Number(req.query.limit) || 8;
+      const results = await searchInternetImages(q, { source, limit });
+      res.json({ query: q, source, results });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Image search failed',
+      });
+    }
+  });
+
+  const agentJson = express.json({ limit: '2mb' });
+
+  app.post('/api/agent/inspect-web', agentJson, async (req, res) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        res.status(400).json({ error: 'Missing url parameter' });
+        return;
+      }
+      const rawMode = req.body?.mode;
+      const mode =
+        rawMode === 'readable' || rawMode === 'source' || rawMode === 'styles_scripts' || rawMode === 'full'
+          ? rawMode
+          : 'full';
+      const selector = typeof req.body?.selector === 'string' ? req.body.selector : undefined;
+      const includeScripts = req.body?.includeScripts !== false;
+      const report = await inspectWebsite(url, { mode, selector, includeScripts });
+      res.json({ report });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to inspect website',
+      });
+    }
+  });
+
+  app.post('/api/agent/extract-assets', agentJson, async (req, res) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        res.status(400).json({ error: 'Missing url parameter' });
+        return;
+      }
+      const includeCssAssets = req.body?.includeCssAssets !== false;
+      const report = await extractWebAssets(url, includeCssAssets);
+      res.json(report);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to extract web assets',
+      });
+    }
+  });
+
+  app.post('/api/agent/search-images', agentJson, async (req, res) => {
+    try {
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+      if (!query) {
+        res.status(400).json({ error: 'Missing query parameter' });
+        return;
+      }
+      const rawSource = req.body?.source;
+      const source =
+        rawSource === 'pinterest' || rawSource === 'web' || rawSource === 'stock' ? rawSource : 'all';
+      const limit = Number(req.body?.limit) || 8;
+      const results = await searchInternetImages(query, { source, limit });
+      res.json({ results });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to search images',
+      });
+    }
+  });
+
   app.get('/api/workspace/download-zip', async (req, res) => {
     try {
       const baseDir = resolveSessionBaseDir(req.query.dir);
@@ -1014,6 +1441,71 @@ async function bootstrap(): Promise<void> {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to create ZIP archive',
+      });
+    }
+  });
+
+  app.post('/api/workspace/build-apk', async (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body.dir || req.query.dir);
+      if (!baseDir || !fs.existsSync(baseDir)) {
+        res.status(404).json({ error: 'Workspace directory not found' });
+        return;
+      }
+      const zip = new JSZip();
+      collectFilesRecursive(baseDir, '', zip);
+
+      zip.file(
+        'AndroidManifest.xml',
+        `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.horus.app"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Horus App"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>`,
+      );
+
+      zip.file(
+        'apk-build-instructions.md',
+        `# Horus Android APK Package
+This archive contains your complete web application formatted for Android installation and TWA packaging.
+
+### Cara Install ke Android (.apk):
+1. Buka situs [PWABuilder.com](https://www.pwabuilder.com/) atau gunakan Android Studio.
+2. Unggah file zip project ini atau masukkan URL web Anda untuk langsung menghasilkan file .apk siap install.
+3. Unduh file APK dan install langsung di perangkat Android Anda.
+`,
+      );
+
+      const buffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+      });
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="horus-app-android-apk.zip"');
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to build APK package',
       });
     }
   });
@@ -1324,6 +1816,154 @@ async function bootstrap(): Promise<void> {
     const safeDesc = description.replace(/\r?\n/g, ' ').replace(/"/g, '\\"').trim();
     return `---\nname: ${name}\ndescription: "${safeDesc}"\n---\n\n${body.trim()}\n`;
   }
+
+  const MAX_STREAM_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+  app.post('/api/workspace/upload-stream', (req, res) => {
+    const rawDir = req.query.dir;
+    const baseDir = resolveSessionBaseDir(rawDir);
+    if (!baseDir) {
+      res.status(400).json({ error: 'Invalid chat workspace directory' });
+      return;
+    }
+
+    const contentLengthHeader = req.headers['content-length'];
+    if (typeof contentLengthHeader === 'string' && contentLengthHeader.trim()) {
+      const declaredSize = Number(contentLengthHeader);
+      if (Number.isFinite(declaredSize) && declaredSize > MAX_STREAM_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'Ukuran file melebihi batas maksimal 200 MB.' });
+        return;
+      }
+    }
+
+    const folderRaw =
+      typeof req.query.folder === 'string' && req.query.folder.trim()
+        ? req.query.folder.trim()
+        : 'uploads';
+    const safeFolder = folderRaw.replace(/[^a-zA-Z0-9_-]/g, '') || 'uploads';
+    const targetFolder = path.resolve(baseDir, safeFolder);
+    if (!targetFolder.startsWith(`${baseDir}${path.sep}`) && targetFolder !== baseDir) {
+      res.status(400).json({ error: 'Invalid upload folder' });
+      return;
+    }
+
+    const rawInputName =
+      typeof req.query.name === 'string' && req.query.name.trim()
+        ? req.query.name.trim()
+        : 'file.bin';
+    const rawName = path.basename(rawInputName).replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (!rawName || isBlockedFile(rawName)) {
+      res.status(400).json({ error: 'Invalid or blocked filename' });
+      return;
+    }
+
+    fs.mkdirSync(baseDir, { recursive: true });
+    fs.mkdirSync(targetFolder, { recursive: true });
+
+    const ext = path.extname(rawName);
+    const stem = ext ? rawName.slice(0, -ext.length) : rawName;
+    let finalName = rawName;
+    let counter = 1;
+    while (fs.existsSync(path.join(targetFolder, finalName))) {
+      finalName = `${stem}-${counter}${ext}`;
+      counter += 1;
+    }
+
+    const fullPath = path.join(targetFolder, finalName);
+    const relativePath = `${safeFolder}/${finalName}`;
+    const mime =
+      typeof req.query.mime === 'string' && req.query.mime.trim()
+        ? req.query.mime.trim()
+        : rawName.toLowerCase().endsWith('.apk')
+          ? 'application/vnd.android.package-archive'
+          : 'application/octet-stream';
+    const dirKey = baseDir.startsWith(`${SESSIONS_ROOT}${path.sep}`)
+      ? path.basename(baseDir)
+      : 'root';
+
+    const writeStream = fs.createWriteStream(fullPath);
+    let receivedBytes = 0;
+    let settled = false;
+
+    const cleanupPartial = () => {
+      try {
+        writeStream.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        if (fs.existsSync(fullPath)) {
+          fs.unlinkSync(fullPath);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    const fail = (status: number, message: string) => {
+      if (settled) return;
+      settled = true;
+      req.pause();
+      cleanupPartial();
+      if (!res.headersSent) {
+        res.status(status).json({ error: message });
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_STREAM_UPLOAD_BYTES) {
+        fail(413, 'Ukuran file melebihi batas maksimal 200 MB.');
+        return;
+      }
+      const ok = writeStream.write(chunk);
+      if (!ok) {
+        req.pause();
+      }
+    });
+
+    writeStream.on('drain', () => {
+      if (!settled) {
+        req.resume();
+      }
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      writeStream.end();
+    });
+
+    writeStream.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      res.json({
+        uploaded: {
+          name: finalName,
+          relativePath,
+          fullPath,
+          mime,
+          size: receivedBytes,
+          previewUrl: `/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/${relativePath}`,
+        },
+      });
+    });
+
+    writeStream.on('error', (err) => {
+      fail(500, err instanceof Error ? err.message : 'Failed to write uploaded file');
+    });
+
+    req.on('aborted', () => {
+      if (!settled) {
+        settled = true;
+        cleanupPartial();
+      }
+    });
+
+    req.on('error', (err) => {
+      fail(500, err instanceof Error ? err.message : 'Upload stream error');
+    });
+  });
 
   app.post('/api/workspace/upload', jsonParser, (req, res) => {
     try {
@@ -1641,6 +2281,411 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  type OAuthProviderId = 'figma' | 'canva' | 'github';
+
+  interface OAuthProviderMeta {
+    id: OAuthProviderId;
+    name: string;
+    tokenField: string;
+    clientIdEnv: string;
+    clientSecretEnv: string;
+    authUrl: string;
+    tokenUrl: string;
+    scopes: string;
+    pkce: boolean;
+    dashboardUrl: string;
+  }
+
+  const OAUTH_PROVIDERS: Record<OAuthProviderId, OAuthProviderMeta> = {
+    figma: {
+      id: 'figma',
+      name: 'Figma',
+      tokenField: 'accessToken',
+      clientIdEnv: 'FIGMA_CLIENT_ID',
+      clientSecretEnv: 'FIGMA_CLIENT_SECRET',
+      authUrl: 'https://www.figma.com/oauth',
+      tokenUrl: 'https://api.figma.com/v1/oauth/token',
+      scopes: 'file_content:read file_comments:read',
+      pkce: false,
+      dashboardUrl: 'https://www.figma.com/developers/apps',
+    },
+    canva: {
+      id: 'canva',
+      name: 'Canva',
+      tokenField: 'accessToken',
+      clientIdEnv: 'CANVA_CLIENT_ID',
+      clientSecretEnv: 'CANVA_CLIENT_SECRET',
+      authUrl: 'https://www.canva.com/api/oauth/authorize',
+      tokenUrl: 'https://api.canva.com/rest/v1/oauth/token',
+      scopes:
+        'design:content:read design:content:write design:meta:read asset:read asset:write brandtemplate:meta:read brandtemplate:content:read profile:read',
+      pkce: true,
+      dashboardUrl: 'https://www.canva.com/developers/',
+    },
+    github: {
+      id: 'github',
+      name: 'GitHub',
+      tokenField: 'token',
+      clientIdEnv: 'GITHUB_CLIENT_ID',
+      clientSecretEnv: 'GITHUB_CLIENT_SECRET',
+      authUrl: 'https://github.com/login/oauth/authorize',
+      tokenUrl: 'https://github.com/login/oauth/access_token',
+      scopes: 'repo read:user',
+      pkce: false,
+      dashboardUrl: 'https://github.com/settings/developers',
+    },
+  };
+
+  const pendingOAuthStates = new Map<
+    string,
+    {
+      provider: OAuthProviderId;
+      redirectUri: string;
+      codeVerifier?: string;
+      createdAt: number;
+    }
+  >();
+
+  function cleanupExpiredOAuthStates(): void {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    for (const [key, val] of pendingOAuthStates.entries()) {
+      if (val.createdAt < cutoff) {
+        pendingOAuthStates.delete(key);
+      }
+    }
+  }
+
+  function resolveOAuthRedirectUri(provider: OAuthProviderId, reqOriginQuery?: unknown): string {
+    const envBase = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envBase) {
+      return `${envBase}/api/oauth/${provider}/callback`;
+    }
+    if (typeof reqOriginQuery === 'string' && reqOriginQuery.trim()) {
+      try {
+        const parsed = new URL(reqOriginQuery.trim());
+        if (
+          (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1'
+        ) {
+          return `${parsed.origin}/api/oauth/${provider}/callback`;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return `http://localhost:${PORT}/api/oauth/${provider}/callback`;
+  }
+
+  function parseOAuthProvider(raw: string): OAuthProviderMeta | null {
+    const key = raw.trim().toLowerCase() as OAuthProviderId;
+    return Object.prototype.hasOwnProperty.call(OAUTH_PROVIDERS, key) ? OAUTH_PROVIDERS[key] : null;
+  }
+
+  function renderOAuthCallbackHtml(payload: {
+    ok: boolean;
+    provider: OAuthProviderId;
+    message: string;
+    error?: string;
+  }): string {
+    const eventPayload = JSON.stringify(
+      payload.ok
+        ? { type: 'OAUTH_AUTH_SUCCESS', provider: payload.provider }
+        : { type: 'OAUTH_AUTH_ERROR', provider: payload.provider, error: payload.error || payload.message },
+    )
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e');
+    const safeHeadline = payload.ok ? 'Login Berhasil' : 'Login Gagal';
+    const safeDesc = payload.message.replace(/[<>&"']/g, '');
+    return `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <title>${safeHeadline}</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; background: #0B0F17; color: #F4F4F5; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; text-align: center; }
+      .card { max-width: 360px; padding: 24px; border-radius: 20px; border: 1px solid #27272A; background: #141821; }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { font-size: 13px; color: #A1A1AA; margin: 0; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>${safeHeadline}</h1>
+      <p>${safeDesc}</p>
+    </div>
+    <script>
+      (function () {
+        var data = ${eventPayload};
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(data, '*');
+          setTimeout(function () { window.close(); }, 350);
+        } else {
+          setTimeout(function () { window.location.href = '/'; }, 1200);
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+  }
+
+  app.get('/api/oauth/:provider/url', (req, res) => {
+    const meta = parseOAuthProvider(req.params.provider || '');
+    if (!meta) {
+      res.status(404).json({ error: 'Provider OAuth tidak didukung.' });
+      return;
+    }
+
+    const redirectUri = resolveOAuthRedirectUri(meta.id, req.query.origin);
+    const clientId = (process.env[meta.clientIdEnv] || '').trim();
+    const clientSecret = (process.env[meta.clientSecretEnv] || '').trim();
+
+    if (!clientId || !clientSecret) {
+      res.json({
+        configured: false,
+        provider: meta.id,
+        providerName: meta.name,
+        callbackUrl: redirectUri,
+        requiredEnv: [meta.clientIdEnv, meta.clientSecretEnv],
+        dashboardUrl: meta.dashboardUrl,
+      });
+      return;
+    }
+
+    cleanupExpiredOAuthStates();
+    const state = crypto.randomBytes(24).toString('hex');
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: meta.scopes,
+      state,
+    });
+
+    let codeVerifier: string | undefined;
+    if (meta.pkce) {
+      codeVerifier = crypto.randomBytes(48).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+      params.set('code_challenge', challenge);
+      params.set('code_challenge_method', 'S256');
+    }
+
+    pendingOAuthStates.set(state, {
+      provider: meta.id,
+      redirectUri,
+      codeVerifier,
+      createdAt: Date.now(),
+    });
+
+    res.json({
+      configured: true,
+      provider: meta.id,
+      providerName: meta.name,
+      callbackUrl: redirectUri,
+      url: `${meta.authUrl}?${params.toString()}`,
+    });
+  });
+
+  const handleOAuthCallback = async (req: express.Request, res: express.Response) => {
+    const meta = parseOAuthProvider(req.params.provider || '');
+    if (!meta) {
+      res.status(404).send('Unknown OAuth provider');
+      return;
+    }
+
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const oauthErrorDesc =
+      typeof req.query.error_description === 'string' ? req.query.error_description : oauthError;
+    if (oauthError) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(
+        renderOAuthCallbackHtml({
+          ok: false,
+          provider: meta.id,
+          message: `Otorisasi ${meta.name} dibatalkan atau gagal: ${oauthErrorDesc}`,
+          error: oauthErrorDesc,
+        }),
+      );
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const savedState = state ? pendingOAuthStates.get(state) : undefined;
+    if (state) pendingOAuthStates.delete(state);
+
+    if (!code || !savedState || savedState.provider !== meta.id) {
+      res.status(400).setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(
+        renderOAuthCallbackHtml({
+          ok: false,
+          provider: meta.id,
+          message: `Sesi login ${meta.name} tidak valid atau sudah kedaluwarsa. Silakan coba lagi.`,
+          error: 'invalid_oauth_state',
+        }),
+      );
+      return;
+    }
+
+    const clientId = (process.env[meta.clientIdEnv] || '').trim();
+    const clientSecret = (process.env[meta.clientSecretEnv] || '').trim();
+    if (!clientId || !clientSecret) {
+      res.status(500).setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(
+        renderOAuthCallbackHtml({
+          ok: false,
+          provider: meta.id,
+          message: `Konfigurasi server ${meta.clientIdEnv} / ${meta.clientSecretEnv} belum tersedia.`,
+          error: 'missing_oauth_env',
+        }),
+      );
+      return;
+    }
+
+    try {
+      let accessToken = '';
+      let refreshToken: string | undefined;
+
+      if (meta.id === 'github') {
+        const tokenRes = await fetch(meta.tokenUrl, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            client_id: clientId,
+            client_secret: clientSecret,
+            code,
+            redirect_uri: savedState.redirectUri,
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          error_description?: string;
+        };
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          throw new Error(tokenJson.error_description || 'Gagal menukar kode OAuth GitHub.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token;
+      } else {
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: savedState.redirectUri,
+        });
+        if (meta.pkce && savedState.codeVerifier) {
+          form.set('code_verifier', savedState.codeVerifier);
+        }
+        const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+        const tokenRes = await fetch(meta.tokenUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: form.toString(),
+          signal: AbortSignal.timeout(15000),
+        });
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          error_description?: string;
+          message?: string;
+        };
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          throw new Error(tokenJson.error_description || tokenJson.message || `Gagal menukar token ${meta.name}.`);
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token;
+      }
+
+      let accountLabel = `Akun ${meta.name}`;
+      try {
+        if (meta.id === 'figma') {
+          const meRes = await fetch('https://api.figma.com/v1/me', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { handle?: string; email?: string };
+            accountLabel = me.handle || me.email || accountLabel;
+          }
+        } else if (meta.id === 'canva') {
+          const meRes = await fetch('https://api.canva.com/rest/v1/users/me/profile', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { profile?: { display_name?: string } };
+            accountLabel = me.profile?.display_name || accountLabel;
+          }
+        } else if (meta.id === 'github') {
+          const meRes = await fetch('https://api.github.com/user', {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'User-Agent': 'HorusAgent/1.0',
+              Accept: 'application/vnd.github+json',
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { login?: string; name?: string };
+            accountLabel = me.login ? `@${me.login}` : me.name || accountLabel;
+          }
+        }
+      } catch {
+        // Keep default account label if profile call fails
+      }
+
+      savePluginOAuthCredentials({
+        id: meta.id,
+        tokenField: meta.tokenField,
+        accessToken,
+        refreshToken,
+        accountLabel,
+      });
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(
+        renderOAuthCallbackHtml({
+          ok: true,
+          provider: meta.id,
+          message: `Akun ${meta.name} (${accountLabel}) berhasil tersambung ke Horus. Jendela ini akan tertutup otomatis.`,
+        }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Gagal memproses login ${meta.name}`;
+      res.status(500).setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(
+        renderOAuthCallbackHtml({
+          ok: false,
+          provider: meta.id,
+          message: msg,
+          error: msg,
+        }),
+      );
+    }
+  };
+
+  app.get(['/api/oauth/:provider/callback', '/api/oauth/:provider/callback/'], (req, res) => {
+    void handleOAuthCallback(req, res);
+  });
+
+  app.post('/api/oauth/:provider/disconnect', jsonParser, (req, res) => {
+    const meta = parseOAuthProvider(req.params.provider || '');
+    if (!meta) {
+      res.status(404).json({ error: 'Provider OAuth tidak didukung.' });
+      return;
+    }
+    const updated = clearPluginOAuthCredentials(meta.id, meta.tokenField);
+    res.json({ ok: true, plugin: updated, catalog: listHorusCatalogPlugins() });
+  });
+
   app.post('/api/opencode-ext/plugins', jsonParser, async (req, res) => {
     const body = (req.body || {}) as {
       kind?: 'npm' | 'file' | 'mcp';
@@ -1889,6 +2934,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const server = http.createServer(app);
+  server.requestTimeout = 15 * 60 * 1000;
 
   server.on('upgrade', (req, clientSocket, head) => {
     const url = req.url || '/';

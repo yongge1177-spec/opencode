@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
   Copy,
@@ -337,69 +338,95 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
       {/* Feedback Banners */}
-      {oauthMessage && (
-        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-          {oauthMessage}
-        </div>
-      )}
-      {oauthError && (
-        <div className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300">
-          {oauthError}
-        </div>
-      )}
+      <AnimatePresence>
+        {oauthMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            transition={{ duration: 0.18 }}
+            className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+          >
+            {oauthMessage}
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {oauthError && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            transition={{ duration: 0.18 }}
+            className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
+          >
+            {oauthError}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Active Device Login Step Card */}
-      {oauthFlow && (
-        <div className="rounded-3xl border border-zinc-900/15 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-900 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Loader2 className="h-4 w-4 animate-spin text-zinc-900 dark:text-white" />
-              <h3 className="font-display text-sm font-semibold">
-                {oauthFlow.provider === 'opencode'
-                  ? 'Login OpenCode Console'
-                  : 'Login GitHub Copilot'}
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => void cancelOngoingFlow()}
-              className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
-            >
-              Batal
-            </button>
-          </div>
-
-          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-            Buka halaman login di bawah, masuk dengan akunmu, lalu masukkan kode verifikasi berikut:
-          </p>
-
-          {oauthFlow.code && (
-            <div className="flex items-center justify-between gap-2 rounded-2xl bg-white dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 px-4 py-3">
-              <span className="font-mono text-lg font-bold tracking-widest text-zinc-900 dark:text-white select-all">
-                {oauthFlow.code}
-              </span>
+      <AnimatePresence>
+        {oauthFlow && (
+          <motion.div
+            initial={{ opacity: 0, y: 10, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+            className="rounded-3xl border border-zinc-900/15 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-900 p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-zinc-900 dark:text-white" />
+                <h3 className="font-display text-sm font-semibold">
+                  {oauthFlow.provider === 'opencode'
+                    ? 'Login OpenCode Console'
+                    : 'Login GitHub Copilot'}
+                </h3>
+              </div>
               <button
                 type="button"
-                onClick={() => handleCopyCode(oauthFlow.code)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs font-semibold text-zinc-800 dark:text-zinc-100"
+                onClick={() => void cancelOngoingFlow()}
+                className="rounded-full px-2.5 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
               >
-                {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedCode ? 'Disalin' : 'Salin'}
+                Batal
               </button>
             </div>
-          )}
 
-          <a
-            href={oauthFlow.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900"
-          >
-            <span>Buka Halaman Login</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        </div>
-      )}
+            <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+              Buka halaman login di bawah, masuk dengan akunmu, lalu masukkan kode verifikasi berikut:
+            </p>
+
+            {oauthFlow.code && (
+              <div className="flex items-center justify-between gap-2 rounded-2xl bg-white dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 px-4 py-3">
+                <span className="font-mono text-lg font-bold tracking-widest text-zinc-900 dark:text-white select-all">
+                  {oauthFlow.code}
+                </span>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => handleCopyCode(oauthFlow.code)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs font-semibold text-zinc-800 dark:text-zinc-100"
+                >
+                  {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedCode ? 'Disalin' : 'Salin'}
+                </motion.button>
+              </div>
+            )}
+
+            <motion.a
+              whileTap={{ scale: 0.98 }}
+              href={oauthFlow.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900"
+            >
+              <span>Buka Halaman Login</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </motion.a>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* OAuth Login Cards (OpenCode Console & GitHub Copilot) */}
       <div className="space-y-3">
@@ -472,39 +499,54 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCopilotType('github.com')}
-              className={`min-h-[34px] rounded-full px-3 text-xs font-medium ${
-                copilotType === 'github.com'
-                  ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                  : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
-              }`}
-            >
-              GitHub.com
-            </button>
-            <button
-              type="button"
-              onClick={() => setCopilotType('enterprise')}
-              className={`min-h-[34px] rounded-full px-3 text-xs font-medium ${
-                copilotType === 'enterprise'
-                  ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                  : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
-              }`}
-            >
-              Enterprise
-            </button>
+            {(['github.com', 'enterprise'] as const).map((typeOpt) => {
+              const active = copilotType === typeOpt;
+              return (
+                <motion.button
+                  key={typeOpt}
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  onClick={() => setCopilotType(typeOpt)}
+                  className={`relative min-h-[34px] rounded-full px-3 text-xs font-medium transition-colors ${
+                    active
+                      ? 'text-white dark:text-zinc-900'
+                      : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="copilot-deploy-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                    />
+                  )}
+                  <span className="relative z-10">
+                    {typeOpt === 'github.com' ? 'GitHub.com' : 'Enterprise'}
+                  </span>
+                </motion.button>
+              );
+            })}
           </div>
 
-          {copilotType === 'enterprise' && (
-            <input
-              type="text"
-              value={enterpriseUrl}
-              onChange={(e) => setEnterpriseUrl(e.target.value)}
-              placeholder="company.ghe.com"
-              className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
-            />
-          )}
+          <AnimatePresence>
+            {copilotType === 'enterprise' && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.16 }}
+                className="overflow-hidden"
+              >
+                <input
+                  type="text"
+                  value={enterpriseUrl}
+                  onChange={(e) => setEnterpriseUrl(e.target.value)}
+                  placeholder="company.ghe.com"
+                  className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -582,13 +624,17 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
           Provider Tersedia
         </h4>
         <div className="space-y-1.5">
-          {sortedProviders.slice(0, 12).map((prov) => {
+          {sortedProviders.slice(0, 12).map((prov, idx) => {
             const connected = (providerData?.connected || []).includes(prov.id);
             const modelCount = Object.keys(prov.models || {}).length;
             return (
-              <div
+              <motion.div
                 key={prov.id}
-                className="flex items-center justify-between rounded-2xl border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: Math.min(idx * 0.02, 0.16), duration: 0.18 }}
+                whileHover={{ x: 2 }}
+                className="flex items-center justify-between rounded-2xl border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5 transition-colors hover:border-zinc-300 dark:hover:border-zinc-700"
               >
                 <div>
                   <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
@@ -607,7 +653,7 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
                 >
                   {connected ? 'Connected' : 'Ready'}
                 </span>
-              </div>
+              </motion.div>
             );
           })}
         </div>

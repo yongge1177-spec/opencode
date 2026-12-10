@@ -1,4 +1,9 @@
+import { useId } from 'react';
+
 export type PluginBrandId =
+  | 'figma'
+  | 'canva'
+  | 'capcut'
   | 'github'
   | 'supabase'
   | 'firebase'
@@ -27,7 +32,12 @@ interface PluginBrandSpec {
   darkColor?: string;
 }
 
-const PLUGIN_BRAND_SVGS: Record<PluginBrandId, PluginBrandSpec> = {
+const PLUGIN_BRAND_SVGS: Partial<Record<PluginBrandId, PluginBrandSpec>> = {
+  capcut: {
+    color: '#111111',
+    darkColor: '#FFFFFF',
+    path: 'M24.189 6.442V2.671l-4.535 2.383V4.91c.002-1.505-1.078-2.411-2.638-2.411H2.64C.993 2.5 0 3.407 0 4.91v3.81L6.354 12L0 15.316v3.8C0 20.595 1 21.5 2.64 21.5h14.373c1.56 0 2.639-.907 2.639-2.382v-.197l4.536 2.409v-3.828L13.64 12l10.55-5.557zM9.982 13.873l7.797 4.083H2.157zm7.741-7.828l-7.742 4.057l-7.825-4.057z',
+  },
   github: {
     color: '#181717',
     darkColor: '#FFFFFF',
@@ -125,8 +135,10 @@ const PLUGIN_BRAND_SVGS: Record<PluginBrandId, PluginBrandSpec> = {
   },
 };
 
+const MULTI_COLOR_BRANDS = new Set<PluginBrandId>(['figma', 'canva']);
+
 export function isPluginBrandId(id: string): id is PluginBrandId {
-  return id in PLUGIN_BRAND_SVGS;
+  return id in PLUGIN_BRAND_SVGS || MULTI_COLOR_BRANDS.has(id as PluginBrandId);
 }
 
 interface PluginLogoProps {
@@ -135,13 +147,109 @@ interface PluginLogoProps {
 }
 
 export function PluginLogo({ id, className = 'h-5 w-5' }: PluginLogoProps) {
+  const uid = useId().replace(/:/g, '');
   const key = id.toLowerCase() as PluginBrandId;
+
+  if (key === 'figma') {
+    return (
+      <svg viewBox="-64 0 384 384" className={className} aria-hidden="true">
+        <path fill="#0acf83" d="M64 384c35.328 0 64-28.672 64-64v-64H64c-35.328 0-64 28.672-64 64s28.672 64 64 64" />
+        <path fill="#a259ff" d="M0 192c0-35.328 28.672-64 64-64h64v128H64c-35.328 0-64-28.672-64-64" />
+        <path fill="#f24e1e" d="M0 64C0 28.672 28.672 0 64 0h64v128H64C28.672 128 0 99.328 0 64" />
+        <path fill="#ff7262" d="M128 0h64c35.328 0 64 28.672 64 64s-28.672 64-64 64h-64z" />
+        <path fill="#1abcfe" d="M256 192c0 35.328-28.672 64-64 64s-64-28.672-64-64s28.672-64 64-64s64 28.672 64 64" />
+      </svg>
+    );
+  }
+
+  if (key === 'canva') {
+    const clipId = `canva-clip-${uid}`;
+    const g1 = `canva-g1-${uid}`;
+    const g2 = `canva-g2-${uid}`;
+    const g3 = `canva-g3-${uid}`;
+    const g4 = `canva-g4-${uid}`;
+    return (
+      <svg viewBox="0 0 80 80" className={className} aria-hidden="true">
+        <defs>
+          <radialGradient
+            id={g1}
+            cx="0"
+            cy="0"
+            r="1"
+            gradientTransform="rotate(-49.416 84.778 18.66)scale(61.8733)"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop stopColor="#6420ff" />
+            <stop offset="1" stopColor="#6420ff" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id={g2}
+            cx="0"
+            cy="0"
+            r="1"
+            gradientTransform="rotate(54.703 1.799 25.019)scale(69.7735)"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop stopColor="#00c4cc" />
+            <stop offset="1" stopColor="#00c4cc" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id={g3}
+            cx="0"
+            cy="0"
+            r="1"
+            gradientTransform="rotate(-45.195 92.905 16.89)scale(61.1242 28.1118)"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop stopColor="#6420ff" />
+            <stop offset="1" stopColor="#6420ff" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient
+            id={g4}
+            cx="0"
+            cy="0"
+            r="1"
+            gradientTransform="rotate(66.52 8.14 30.33)scale(62.9836 105.512)"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop stopColor="#00c4cc" stopOpacity=".726" />
+            <stop offset="0" stopColor="#00c4cc" />
+            <stop offset="1" stopColor="#00c4cc" stopOpacity="0" />
+          </radialGradient>
+          <clipPath id={clipId}>
+            <circle cx="40" cy="40" r="40" />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          <circle cx="40" cy="40" r="40" fill="#7d2ae7" />
+          <circle cx="40" cy="40" r="40" fill={`url(#${g1})`} />
+          <circle cx="40" cy="40" r="40" fill={`url(#${g2})`} />
+          <circle cx="40" cy="40" r="40" fill={`url(#${g3})`} />
+          <circle cx="40" cy="40" r="40" fill={`url(#${g4})`} />
+          <path
+            fill="#ffffff"
+            d="M57.27 48.205c-.331 0-.622.279-.924.888c-3.414 6.922-9.31 11.82-16.133 11.82c-7.89 0-12.776-7.122-12.776-16.96c0-16.668 9.286-26.304 17.443-26.304c3.811 0 6.139 2.395 6.139 6.207c0 4.524-2.57 6.919-2.57 8.514c0 .716.445 1.15 1.328 1.15c3.55 0 7.715-4.078 7.715-9.84c0-5.585-4.862-9.691-13.018-9.691c-13.48 0-25.46 12.497-25.46 29.788c0 13.384 7.643 22.23 19.436 22.23c12.517 0 19.754-12.454 19.754-16.497c0-.895-.457-1.305-.935-1.305"
+          />
+        </g>
+      </svg>
+    );
+  }
+
   const spec = PLUGIN_BRAND_SVGS[key];
 
   if (!spec) {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
         <path strokeLinecap="round" strokeLinejoin="round" d="M12 22v-5m-3-9V2m6 6V2m3 6H6a2 2 0 0 0-2 2v2a6 6 0 0 0 12 0v-2a2 2 0 0 0-2-2Z" />
+      </svg>
+    );
+  }
+
+  if (key === 'capcut') {
+    return (
+      <svg viewBox="-0.5 0 25.2 24" className={className} aria-hidden="true">
+        <path d={spec.path} fill={spec.color} fillRule="evenodd" className="dark:hidden" />
+        <path d={spec.path} fill={spec.darkColor} fillRule="evenodd" className="hidden dark:block" />
       </svg>
     );
   }

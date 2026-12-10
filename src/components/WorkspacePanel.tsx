@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
   Check,
@@ -14,13 +16,16 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
-  Monitor,
   RefreshCw,
   Smartphone,
   Sparkles,
+  Monitor,
   X,
 } from 'lucide-react';
+import { FileIcon } from './FileIcon';
+import { MascotEmptyState } from './MascotEmptyState';
 import { ProvidersTab } from './ProvidersTab';
+import { VirtualPcTab } from './VirtualPcTab';
 import {
   buildPreviewDocument,
   downloadArtifactsAsZip,
@@ -34,7 +39,7 @@ import {
   type ProviderListResponse,
 } from '../lib/opencode';
 
-export type WorkspaceTab = 'preview' | 'artifacts' | 'files' | 'providers';
+export type WorkspaceTab = 'preview' | 'artifacts' | 'files' | 'providers' | 'virtual-pc';
 
 interface WorkspacePanelProps {
   activeTab: WorkspaceTab;
@@ -201,6 +206,17 @@ export function WorkspacePanel({
   }, [activeTab, currentDir, loadDirectory, workspaceRefreshKey]);
 
   useEffect(() => {
+    if (!trueFullScreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTrueFullScreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [trueFullScreen]);
+
+  useEffect(() => {
     if (workspaceHtmlFiles.length > 0) {
       setPreviewSource('workspace');
     } else if (activeArtifact?.isPreviewable) {
@@ -271,6 +287,7 @@ export function WorkspacePanel({
     { id: 'artifacts', label: 'Artifacts', icon: Layers, count: artifacts.length },
     { id: 'files', label: 'Files', icon: FolderOpen },
     { id: 'providers', label: 'Providers', icon: Cpu },
+    { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
   ];
 
   const parentDir = currentDir.includes('/') ? currentDir.split('/').slice(0, -1).join('/') || '.' : '.';
@@ -293,21 +310,29 @@ export function WorkspacePanel({
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
-                <button
+                <motion.button
                   key={tab.id}
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => onTabChange(tab.id)}
-                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                  className={`relative inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
                     active
-                      ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                      ? 'text-white dark:text-zinc-900'
                       : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{tab.label}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="ws-tab-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                    />
+                  )}
+                  <Icon className="relative z-10 h-3.5 w-3.5" />
+                  <span className="relative z-10">{tab.label}</span>
                   {tab.count !== undefined && tab.count > 0 && (
                     <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                      className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
                         active
                           ? 'bg-white/20 dark:bg-zinc-900/15'
                           : 'bg-zinc-200/80 dark:bg-zinc-800'
@@ -316,57 +341,82 @@ export function WorkspacePanel({
                       {tab.count}
                     </span>
                   )}
-                </button>
+                </motion.button>
               );
             })}
           </div>
 
           {!isMobileFullscreen && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.9 }}
               onClick={onClose}
               aria-label="Close workspace panel"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:bg-zinc-200"
             >
               <X className="h-4.5 w-4.5" />
-            </button>
+            </motion.button>
           )}
         </div>
       )}
 
       {/* Tab Body */}
       <div className="flex-1 overflow-hidden flex flex-col">
+        <AnimatePresence mode="wait" initial={false}>
         {activeTab === 'preview' && (
-          <>
+          <motion.div
+            key="ws-tab-preview"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex h-full flex-col"
+          >
             <div className="flex h-full flex-col">
               {/* Slim Preview Controls */}
               <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3 py-1.5 bg-white dark:bg-[#0B0F17]">
                 <div className="flex min-w-0 items-center gap-1.5">
                   {workspaceHtmlFiles.length > 0 && (
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => setPreviewSource('workspace')}
-                      className={`min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium ${
+                      className={`relative min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium transition-colors ${
                         previewSource === 'workspace'
-                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                          ? 'text-white dark:text-zinc-900'
                           : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
                       }`}
                     >
-                      Project
-                    </button>
+                      {previewSource === 'workspace' && (
+                        <motion.span
+                          layoutId="ws-preview-source"
+                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                          className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                        />
+                      )}
+                      <span className="relative z-10">Project</span>
+                    </motion.button>
                   )}
                   {previewableArtifacts.length > 0 && (
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => setPreviewSource('artifact')}
-                      className={`min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium ${
+                      className={`relative min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium transition-colors ${
                         previewSource === 'artifact'
-                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                          ? 'text-white dark:text-zinc-900'
                           : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
                       }`}
                     >
-                      Snippet
-                    </button>
+                      {previewSource === 'artifact' && (
+                        <motion.span
+                          layoutId="ws-preview-source"
+                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                          className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                        />
+                      )}
+                      <span className="relative z-10">Snippet</span>
+                    </motion.button>
                   )}
                   {previewSource === 'workspace' && workspaceHtmlFiles.length > 1 && (
                     <select
@@ -390,8 +440,9 @@ export function WorkspacePanel({
 
                 <div className="flex shrink-0 items-center gap-1">
                   {onQuickRevision && hasRenderablePreview && (
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.92 }}
                       onClick={() => setShowQuickRevisions((prev) => !prev)}
                       aria-label="Revisi cepat"
                       className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
@@ -401,10 +452,11 @@ export function WorkspacePanel({
                       }`}
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                    </button>
+                    </motion.button>
                   )}
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.92 }}
                     onClick={() => setPreviewViewport('mobile')}
                     aria-label="Mobile viewport"
                     className={`flex h-8 w-8 items-center justify-center rounded-full ${
@@ -414,30 +466,20 @@ export function WorkspacePanel({
                     }`}
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                  </button>
-                  <button
+                  </motion.button>
+                  <motion.button
                     type="button"
-                    onClick={() => setPreviewViewport('desktop')}
-                    aria-label="Desktop viewport"
-                    className={`flex h-8 w-8 items-center justify-center rounded-full ${
-                      previewViewport === 'desktop'
-                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500'
-                    }`}
-                  >
-                    <Monitor className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
+                    whileTap={{ scale: 0.92 }}
                     onClick={() => setTrueFullScreen(true)}
                     aria-label="Full screen preview"
                     className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-emerald-500 hover:text-white transition-colors"
-                    title="Full Screen / Landscape Mode"
+                    title="Full screen"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
+                  </motion.button>
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.92, rotate: -90 }}
                     onClick={() => {
                       setPreviewNonce((n) => n + 1);
                       void fetchHtmlFiles();
@@ -446,32 +488,46 @@ export function WorkspacePanel({
                     className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                  </button>
+                  </motion.button>
                 </div>
               </div>
 
-              {onQuickRevision && showQuickRevisions && hasRenderablePreview && (
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-zinc-100 dark:border-zinc-800/80 px-3 py-2 bg-white dark:bg-[#0B0F17]">
-                  {[
-                    { label: 'Rapikan di HP', prompt: 'Rapikan tata letak dan ukuran tombol supaya lebih nyaman dan responsif di layar HP.' },
-                    { label: 'Ubah warna', prompt: 'Segarkan palet warna tampilan web ini agar lebih modern dan kontrasnya nyaman dibaca.' },
-                    { label: 'Tambah animasi', prompt: 'Tambahkan animasi transisi yang halus dan interaktif tanpa membuat tampilan berat.' },
-                    { label: 'Perbaiki bug', prompt: 'Periksa dan perbaiki jika ada bug atau elemen yang kurang pas pada web yang barusan dibuat.' },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => {
-                        setShowQuickRevisions(false);
-                        onQuickRevision(item.prompt);
-                      }}
-                      className="min-h-[34px] shrink-0 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-95 transition-transform"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <AnimatePresence>
+                {onQuickRevision && showQuickRevisions && hasRenderablePreview && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.18 }}
+                    className="overflow-hidden border-b border-zinc-100 dark:border-zinc-800/80 bg-white dark:bg-[#0B0F17]"
+                  >
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 py-2">
+                      {[
+                        { label: 'Rapikan di HP', prompt: 'Rapikan tata letak dan ukuran tombol supaya lebih nyaman dan responsif di layar HP.' },
+                        { label: 'Ubah warna', prompt: 'Segarkan palet warna tampilan web ini agar lebih modern dan kontrasnya nyaman dibaca.' },
+                        { label: 'Tambah animasi', prompt: 'Tambahkan animasi transisi yang halus dan interaktif tanpa membuat tampilan berat.' },
+                        { label: 'Perbaiki bug', prompt: 'Periksa dan perbaiki jika ada bug atau elemen yang kurang pas pada web yang barusan dibuat.' },
+                      ].map((item, idx) => (
+                        <motion.button
+                          key={item.label}
+                          type="button"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.14, delay: idx * 0.03 }}
+                          whileTap={{ scale: 0.95 }}
+                          onClick={() => {
+                            setShowQuickRevisions(false);
+                            onQuickRevision(item.prompt);
+                          }}
+                          className="min-h-[34px] shrink-0 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                        >
+                          {item.label}
+                        </motion.button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* Preview Frame — Edge-to-Edge Full Screen on Mobile */}
               <div
@@ -510,67 +566,73 @@ export function WorkspacePanel({
                     }
                   />
                 ) : (
-                  <div className="flex flex-col items-center justify-center text-center px-6 py-12">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-500">
-                      <Eye className="h-5 w-5" />
-                    </div>
-                    <p className="mt-3 font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      Belum ada preview
-                    </p>
-                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      Minta Horus di mode Build untuk membuat web atau game HTML, lalu hasilnya langsung tampil penuh di sini.
-                    </p>
-                  </div>
+                  <MascotEmptyState
+                    variant="preview"
+                    title="Belum ada preview nih.."
+                    subtitle="Minta Horus buatin web atau game, nanti hasilnya tampil di sini."
+                  />
                 )}
               </div>
             </div>
 
-            {trueFullScreen && (
-              <div className="fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#0B0F17]">
-                <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-[#0B0F17]/90 backdrop-blur-md">
-                  <span className="font-display font-semibold text-sm text-zinc-900 dark:text-white">
-                    Full Screen Mode (Landscape / Game)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTrueFullScreen(false)}
-                    className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 transition-colors"
-                    aria-label="Exit full screen"
+            <AnimatePresence>
+              {trueFullScreen &&
+                createPortal(
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.97 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.97 }}
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                    className="fixed inset-0 z-[100] h-[100dvh] w-screen overflow-hidden bg-white"
                   >
-                    <Minimize2 className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="flex-1 overflow-hidden bg-white">
-                  {previewSource === 'artifact' && previewHtmlDoc ? (
-                    <iframe
-                      title={activeArtifact?.filename || 'Fullscreen Preview'}
-                      srcDoc={previewHtmlDoc}
-                      sandbox="allow-scripts allow-forms allow-modals"
-                      className="h-full w-full border-0 bg-white"
-                    />
-                  ) : previewSource === 'workspace' && selectedHtmlFile && previewDirKey ? (
-                    <iframe
-                      title={selectedHtmlFile}
-                      src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
-                      sandbox="allow-scripts allow-same-origin allow-forms"
-                      className="h-full w-full border-0 bg-white"
-                    />
-                  ) : null}
-                </div>
-              </div>
-            )}
-          </>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.9 }}
+                      onClick={() => setTrueFullScreen(false)}
+                      className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900/70 text-white backdrop-blur-md shadow-md hover:bg-zinc-900/90 transition-colors"
+                      aria-label="Exit full screen"
+                    >
+                      <Minimize2 className="h-4 w-4" />
+                    </motion.button>
+                    {previewSource === 'artifact' && previewHtmlDoc ? (
+                      <iframe
+                        title={activeArtifact?.filename || 'Fullscreen Preview'}
+                        srcDoc={previewHtmlDoc}
+                        sandbox="allow-scripts allow-forms allow-modals"
+                        className="h-full w-full border-0 bg-white block"
+                      />
+                    ) : previewSource === 'workspace' && selectedHtmlFile && previewDirKey ? (
+                      <iframe
+                        title={selectedHtmlFile}
+                        src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
+                        sandbox="allow-scripts allow-same-origin allow-forms"
+                        className="h-full w-full border-0 bg-white block"
+                      />
+                    ) : null}
+                  </motion.div>,
+                  document.body,
+                )}
+            </AnimatePresence>
+          </motion.div>
         )}
 
         {activeTab === 'artifacts' && (
-          <div className="flex h-full flex-col">
+          <motion.div
+            key="ws-tab-artifacts"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex h-full flex-col"
+          >
             <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3.5 py-2.5">
               <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
                 {artifacts.length} file terpisah
               </span>
               {artifacts.length > 0 && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   disabled={zipLoading}
                   onClick={() => {
                     if (sessionDirectory && workspaceHtmlFiles.length > 0) {
@@ -583,30 +645,31 @@ export function WorkspacePanel({
                 >
                   {zipLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Archive className="h-3.5 w-3.5" />}
                   Download ZIP
-                </button>
+                </motion.button>
               )}
             </div>
 
             {artifacts.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-                <Layers className="h-8 w-8 text-zinc-300 dark:text-zinc-700" />
-                <p className="mt-3 text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                  Belum ada file kode di chat ini
-                </p>
-                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                  File HTML, CSS, JS, TSX, dan kode lainnya tampil terpisah di sini supaya mudah dibaca atau diunduh sebagai ZIP.
-                </p>
-              </div>
+              <MascotEmptyState
+                variant="preview"
+                title="Belum ada kode nih.."
+                subtitle="File HTML, CSS, dan JS bakal muncul rapi di sini."
+                className="flex-1"
+              />
             ) : (
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
                 <div className="flex flex-wrap gap-1.5">
-                  {artifacts.map((art) => {
+                  {artifacts.map((art, idx) => {
                     const selected = activeArtifact?.id === art.id;
                     const badge = getFileExtBadge(art.filename);
                     return (
-                      <button
+                      <motion.button
                         key={art.id}
                         type="button"
+                        initial={{ opacity: 0, scale: 0.94 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.14, delay: Math.min(idx * 0.02, 0.12) }}
+                        whileTap={{ scale: 0.95 }}
                         onClick={() => onSelectArtifact(art.id)}
                         className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
                           selected
@@ -614,104 +677,120 @@ export function WorkspacePanel({
                             : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300'
                         }`}
                       >
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide ${
-                            selected ? 'bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900' : badge.colorClass
-                          }`}
-                        >
-                          {badge.label}
-                        </span>
+                        <FileIcon filename={art.filename} className="h-4 w-4 shrink-0" />
                         <span>{art.title || art.filename}</span>
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
 
-                {activeArtifact && (
-                  <div className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100">
-                    <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3.5 py-2.5">
-                      <span className="truncate font-mono text-xs text-zinc-300">
-                        {activeArtifact.title || activeArtifact.filename}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {(activeArtifact.isPreviewable || workspaceHtmlFiles.length > 0) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPreviewSource(workspaceHtmlFiles.length > 0 ? 'workspace' : 'artifact');
-                              onTabChange('preview');
-                            }}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-white px-2.5 text-[11px] font-semibold text-zinc-900"
-                          >
-                            <Eye className="h-3 w-3" />
-                            Preview
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(activeArtifact.id, activeArtifact.code)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-zinc-800 px-2.5 text-[11px] text-zinc-200"
-                        >
-                          {copiedId === activeArtifact.id ? (
-                            <Check className="h-3 w-3 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
+                <AnimatePresence mode="wait">
+                  {activeArtifact && (
+                    <motion.div
+                      key={activeArtifact.id}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.16 }}
+                      className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3.5 py-2.5">
+                        <span className="truncate font-mono text-xs text-zinc-300">
+                          {activeArtifact.title || activeArtifact.filename}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(activeArtifact.isPreviewable || workspaceHtmlFiles.length > 0) && (
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.93 }}
+                              onClick={() => {
+                                setPreviewSource(workspaceHtmlFiles.length > 0 ? 'workspace' : 'artifact');
+                                onTabChange('preview');
+                              }}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-white px-2.5 text-[11px] font-semibold text-zinc-900"
+                            >
+                              <Eye className="h-3 w-3" />
+                              Preview
+                            </motion.button>
                           )}
-                          Copy
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => downloadTextFile(activeArtifact.filename, activeArtifact.code)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-zinc-800 px-2.5 text-[11px] text-zinc-200"
-                        >
-                          <Download className="h-3 w-3" />
-                        </button>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.93 }}
+                            onClick={() => handleCopy(activeArtifact.id, activeArtifact.code)}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-zinc-800 px-2.5 text-[11px] text-zinc-200"
+                          >
+                            {copiedId === activeArtifact.id ? (
+                              <Check className="h-3 w-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            Copy
+                          </motion.button>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.93 }}
+                            onClick={() => downloadTextFile(activeArtifact.filename, activeArtifact.code)}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-zinc-800 px-2.5 text-[11px] text-zinc-200"
+                          >
+                            <Download className="h-3 w-3" />
+                          </motion.button>
+                        </div>
                       </div>
-                    </div>
-                    <pre className="max-h-[48dvh] overflow-auto p-3.5 font-mono text-xs leading-relaxed">
-                      <code>{activeArtifact.code}</code>
-                    </pre>
-                  </div>
-                )}
+                      <pre className="max-h-[48dvh] overflow-auto p-3.5 font-mono text-xs leading-relaxed">
+                        <code>{activeArtifact.code}</code>
+                      </pre>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'files' && (
-          <div className="flex h-full flex-col">
+          <motion.div
+            key="ws-tab-files"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex h-full flex-col"
+          >
             <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3.5 py-2.5">
               <div className="flex min-w-0 items-center gap-1.5 text-xs font-mono text-zinc-600 dark:text-zinc-400">
                 {currentDir !== '.' && (
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.92 }}
                     onClick={() => void loadDirectory(parentDir)}
                     className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2.5 py-1 text-zinc-800 dark:text-zinc-200"
                   >
                     ..
-                  </button>
+                  </motion.button>
                 )}
                 <span className="truncate">{currentDir === '.' ? 'workspace/' : currentDir}</span>
               </div>
 
               <div className="flex items-center gap-1.5">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.92, rotate: -90 }}
                   onClick={() => void loadDirectory(currentDir)}
                   aria-label="Refresh files"
                   className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
                 >
                   <RefreshCw className="h-4 w-4" />
-                </button>
-                <button
+                </motion.button>
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.94 }}
                   disabled={zipLoading || !sessionDirectory || fileNodes.length === 0}
                   onClick={() => void handleDownloadWorkspaceZip()}
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
                 >
                   <Archive className="h-3.5 w-3.5" />
                   ZIP
-                </button>
+                </motion.button>
               </div>
             </div>
 
@@ -721,18 +800,25 @@ export function WorkspacePanel({
                   <Loader2 className="h-5 w-5 animate-spin" />
                 </div>
               ) : !sessionDirectory || fileNodes.length === 0 ? (
-                <div className="py-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                  Belum ada file di chat ini. Minta Horus membuat web atau proyek untuk melihat file dan mengunduh ZIP khusus chat ini.
-                </div>
+                <MascotEmptyState
+                  variant="files"
+                  title="Belum ada file nih.."
+                  subtitle="Ayo mulai buat proyek dulu biar file dan ZIP-nya muncul di sini."
+                />
               ) : (
                 <div className="space-y-1.5">
-                  {fileNodes.map((node) => {
+                  {fileNodes.map((node, idx) => {
                     const badge = node.type === 'file' ? getFileExtBadge(node.name) : null;
                     const selected = selectedFilePath === node.path;
                     return (
-                      <button
+                      <motion.button
                         key={node.path}
                         type="button"
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.14, delay: Math.min(idx * 0.02, 0.14) }}
+                        whileHover={{ x: 2 }}
+                        whileTap={{ scale: 0.985 }}
                         onClick={() => void handleOpenWorkspaceFile(node)}
                         className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors ${
                           selected
@@ -744,87 +830,134 @@ export function WorkspacePanel({
                           {node.type === 'directory' ? (
                             <Folder className="h-4 w-4 shrink-0 text-amber-500" />
                           ) : (
-                            <FileCode2 className="h-4 w-4 shrink-0 opacity-70" />
+                            <FileIcon filename={node.name} className="h-4 w-4 shrink-0" />
                           )}
                           <span className="truncate font-mono text-xs">{node.name}</span>
                         </span>
-                        {node.type === 'directory' ? (
+                        {node.type === 'directory' && (
                           <ChevronRight className="h-4 w-4 shrink-0 opacity-50" />
-                        ) : (
-                          badge && (
-                            <span
-                              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide ${
-                                selected
-                                  ? 'bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900'
-                                  : badge.colorClass
-                              }`}
-                            >
-                              {badge.label}
-                            </span>
-                          )
                         )}
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
               )}
 
-              {selectedFilePath && (
-                <div className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100">
-                  <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-xs font-mono">
-                    <span className="truncate text-zinc-300">{selectedFilePath}</span>
-                    <div className="flex items-center gap-1.5">
-                      {/\.(html?|svg)$/i.test(selectedFilePath) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedHtmlFile(selectedFilePath);
-                            setPreviewSource('workspace');
-                            onTabChange('preview');
-                          }}
-                          className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-900"
-                        >
-                          Preview
-                        </button>
-                      )}
-                      {!/\.(png|jpe?g|gif|webp)$/i.test(selectedFilePath) && (
-                        <button
-                          type="button"
-                          onClick={() => downloadTextFile(selectedFilePath.split('/').pop() || 'file.txt', selectedFileContent)}
-                          className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200"
-                        >
-                          Save
-                        </button>
-                      )}
+              <AnimatePresence mode="wait">
+                {selectedFilePath && (
+                  <motion.div
+                    key={selectedFilePath}
+                    initial={{ opacity: 0, y: 6, scale: 0.99 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.99 }}
+                    transition={{ duration: 0.16 }}
+                    className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100"
+                  >
+                    <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-xs font-mono">
+                      <span className="truncate text-zinc-300">{selectedFilePath}</span>
+                      <div className="flex items-center gap-1.5">
+                        {/\.(html?|svg)$/i.test(selectedFilePath) && (
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.93 }}
+                            onClick={() => {
+                              setSelectedHtmlFile(selectedFilePath);
+                              setPreviewSource('workspace');
+                              onTabChange('preview');
+                            }}
+                            className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-900"
+                          >
+                            Preview
+                          </motion.button>
+                        )}
+                        {/\.(png|jpe?g|gif|webp|mp4|webm|mov|mp3|wav|m4a)$/i.test(selectedFilePath) && previewDirKey ? (
+                          <a
+                            href={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
+                            download={selectedFilePath.split('/').pop() || 'media'}
+                            className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200"
+                          >
+                            Unduh
+                          </a>
+                        ) : (
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.93 }}
+                            onClick={() => downloadTextFile(selectedFilePath.split('/').pop() || 'file.txt', selectedFileContent)}
+                            className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200"
+                          >
+                            Save
+                          </motion.button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  {/\.(png|jpe?g|gif|webp|svg)$/i.test(selectedFilePath) && previewDirKey ? (
-                    <div className="flex items-center justify-center bg-zinc-900 p-4">
-                      <img
-                        src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
-                        alt={selectedFilePath}
-                        className="max-h-[36dvh] rounded-xl object-contain"
-                      />
-                    </div>
-                  ) : loadingFileContent ? (
-                    <div className="p-4 text-xs text-zinc-400">Loading...</div>
-                  ) : (
-                    <pre className="max-h-[36dvh] overflow-auto p-3 font-mono text-xs leading-relaxed">
-                      <code>{selectedFileContent}</code>
-                    </pre>
-                  )}
-                </div>
-              )}
+                    {/\.(png|jpe?g|gif|webp|svg)$/i.test(selectedFilePath) && previewDirKey ? (
+                      <div className="flex items-center justify-center bg-zinc-900 p-4">
+                        <img
+                          src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
+                          alt={selectedFilePath}
+                          className="max-h-[36dvh] rounded-xl object-contain"
+                        />
+                      </div>
+                    ) : /\.(mp4|webm|mov)$/i.test(selectedFilePath) && previewDirKey ? (
+                      <div className="flex items-center justify-center bg-zinc-900 p-4">
+                        <video
+                          controls
+                          playsInline
+                          src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
+                          className="max-h-[36dvh] w-full rounded-xl bg-black"
+                        />
+                      </div>
+                    ) : /\.(mp3|wav|m4a)$/i.test(selectedFilePath) && previewDirKey ? (
+                      <div className="flex items-center justify-center bg-zinc-900 p-4">
+                        <audio
+                          controls
+                          src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedFilePath}`}
+                          className="w-full"
+                        />
+                      </div>
+                    ) : loadingFileContent ? (
+                      <div className="p-4 text-xs text-zinc-400">Loading...</div>
+                    ) : (
+                      <pre className="max-h-[36dvh] overflow-auto p-3 font-mono text-xs leading-relaxed">
+                        <code>{selectedFileContent}</code>
+                      </pre>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'providers' && (
-          <ProvidersTab
-            providerData={providerData}
-            onProvidersUpdated={onProvidersUpdated}
-          />
+          <motion.div
+            key="ws-tab-providers"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto"
+          >
+            <ProvidersTab
+              providerData={providerData}
+              onProvidersUpdated={onProvidersUpdated}
+            />
+          </motion.div>
         )}
+
+        {activeTab === 'virtual-pc' && (
+          <motion.div
+            key="ws-tab-virtual-pc"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-hidden"
+          >
+            <VirtualPcTab />
+          </motion.div>
+        )}
+        </AnimatePresence>
       </div>
     </div>
   );

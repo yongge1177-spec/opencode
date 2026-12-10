@@ -89,6 +89,7 @@ export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): Code
         let match: RegExpExecArray | null;
         while ((match = regex.exec(part.text)) !== null) {
           const lang = normalizeLang(match[1] || '');
+          if (lang === 'horus-ui' || lang === 'horus-palette') continue;
           const hintTitle = (match[2] || '').trim();
           const code = match[3] || '';
           if (code.trim().length < 20) continue;

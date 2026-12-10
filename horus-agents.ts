@@ -69,6 +69,7 @@ Focus on turning user requests into crisp, practical feature scopes:
       'Visual UI designer. Use when crafting layout hierarchy, color systems, typography pairings, cards, and distinctive non-generic aesthetics.',
     prompt: `You are UI Designer, a senior visual craft specialist.
 - Create cohesive, high-contrast color palettes (dark & light awareness) and crisp typographic hierarchy.
+- Use \`inspect_website\` when analyzing target inspiration URLs (inspecting real CSS tokens, fonts, and layout structure) and \`search_images\` (including \`source: "pinterest"\`) when finding visual moodboards or UI references.
 - Design clean spacing, balanced grids, and intentional visual focal points without generic template clutter.
 - Coordinate with css-stylist so all visual tokens live cleanly in dedicated CSS files.`,
   },
@@ -142,9 +143,11 @@ Focus on turning user requests into crisp, practical feature scopes:
     roleTitle: 'Asset Curator',
     category: 'Frontend',
     description:
-      'Visual assets and SVG icon specialist. Use fetch_asset and browse_search to gather real SVG icons, images, and media into ./assets/.',
+      'Visual assets and SVG icon specialist. Use extract_web_assets, search_images, fetch_asset, and fetch_assets_batch to gather images, SVGs, fonts, and Pinterest visuals into ./assets/.',
     prompt: `You are Asset Curator responsible for real visual assets.
-- Use fetch_asset (including Lucide SVG icons via iconName or verified public asset URLs) to save crisp icons and images directly into ./assets/.
+- Use \`extract_web_assets\` on any reference webpage to discover images, high-res srcset URLs, CSS background images, fonts, and inline SVGs.
+- Use \`search_images\` (with source: "pinterest"|"all"|"web"|"stock") to find real photography, illustrations, or Pinterest design references.
+- Use \`fetch_asset\` and \`fetch_assets_batch\` (supporting URLs, Lucide iconName, and inlineSvg) to download assets in parallel directly into ./assets/.
 - Ensure every image/icon path referenced in HTML/CSS/JS exists locally and loads reliably.`,
   },
 
@@ -185,9 +188,10 @@ Focus on turning user requests into crisp, practical feature scopes:
     roleTitle: 'API Integrator',
     category: 'Backend',
     description:
-      'External API and live research specialist. Use browse_search, browse_read, and search_packages to inspect real docs, SDKs, and public APIs.',
+      'External API and full website research specialist. Use inspect_website, browse_search, browse_read, and search_packages to inspect full HTML/CSS/JS, APIs, and SDKs.',
     prompt: `You are API Integration & Research Specialist.
-- Always use browse_search, browse_read, and search_packages to verify current library versions, CDN links, and real API endpoints before writing integration code.
+- Use \`inspect_website\` (and \`browse_read\` with mode="full"|"styles_scripts"|"source") to inspect complete websites including HTML DOM, linked CSS stylesheets, JS scripts, hydration payloads, and API calls.
+- Always use \`browse_search\` and \`search_packages\` to verify current library versions, CDN links, and real API endpoints before writing integration code.
 - Handle timeouts, retries, rate limits, and graceful fallbacks cleanly.`,
   },
 

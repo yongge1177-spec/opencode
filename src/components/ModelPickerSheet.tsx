@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Check, Cpu, Search, X } from 'lucide-react';
 import type { ModelOption } from '../lib/opencode';
 import { BrandLogo, getBrandMeta, type BrandId } from './BrandLogo';
+import { MascotEmptyState } from './MascotEmptyState';
 
 interface ModelPickerSheetProps {
   open: boolean;
@@ -131,51 +132,75 @@ export function ModelPickerSheet({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Cari Claude, GPT, Gemini, DeepSeek, Grok..."
-                  className="h-11 w-full rounded-2xl bg-[#F4F4F5] dark:bg-zinc-900 pl-10 pr-9 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-300 dark:focus:ring-zinc-700"
+                  className="h-11 w-full rounded-2xl bg-[#F4F4F5] dark:bg-zinc-900 pl-10 pr-9 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 transition-shadow focus:outline-none focus:ring-2 focus:ring-zinc-300 dark:focus:ring-zinc-700"
                 />
-                {search && (
-                  <button
-                    type="button"
-                    onClick={() => setSearch('')}
-                    aria-label="Hapus pencarian"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <AnimatePresence>
+                  {search && (
+                    <motion.button
+                      type="button"
+                      initial={{ scale: 0.6, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.6, opacity: 0 }}
+                      transition={{ duration: 0.14 }}
+                      onClick={() => setSearch('')}
+                      aria-label="Hapus pencarian"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </motion.button>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
 
             {/* Interactive Brand Filter Tabs */}
             {filterChips.length > 1 && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-4 pb-2.5 border-b border-zinc-100 dark:border-zinc-800/80">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => setActiveFilter('all')}
-                  className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`relative inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
                     activeFilter === 'all'
-                      ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                      ? 'text-white dark:text-zinc-900'
                       : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
                   }`}
                 >
-                  Semua
-                </button>
+                  {activeFilter === 'all' && (
+                    <motion.span
+                      layoutId="model-picker-brand-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                    />
+                  )}
+                  <span className="relative z-10">Semua</span>
+                </motion.button>
                 {filterChips.map((chip) => {
                   const active = activeFilter === chip.key;
                   return (
-                    <button
+                    <motion.button
                       key={chip.key}
                       type="button"
+                      whileTap={{ scale: 0.95 }}
                       onClick={() => setActiveFilter(chip.key)}
-                      className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                      className={`relative inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
                         active
-                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                          ? 'text-white dark:text-zinc-900'
                           : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300'
                       }`}
                     >
-                      <BrandLogo brand={chip.brand} className="h-3.5 w-3.5 shrink-0" />
-                      <span>{chip.label}</span>
-                    </button>
+                      {active && (
+                        <motion.span
+                          layoutId="model-picker-brand-pill"
+                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                          className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                        />
+                      )}
+                      <span className="relative z-10 inline-flex items-center gap-1.5">
+                        <BrandLogo brand={chip.brand} className="h-3.5 w-3.5 shrink-0" />
+                        <span>{chip.label}</span>
+                      </span>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -184,36 +209,43 @@ export function ModelPickerSheet({
             {/* Model List */}
             <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1">
               {filteredModels.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-400">
-                    <Cpu className="h-5 w-5" />
-                  </div>
-                  <p className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                    {models.length === 0
-                      ? 'Belum ada model aktif'
-                      : 'Model tidak ditemukan'}
-                  </p>
-                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                    {models.length === 0
-                      ? 'Hubungkan OpenCode Console, GitHub Copilot, atau API Key di menu Providers.'
-                      : 'Coba kata kunci lain atau pilih filter Semua.'}
-                  </p>
-                </div>
+                <MascotEmptyState
+                  variant={models.length === 0 ? 'sleepy' : 'search'}
+                  title={
+                    models.length === 0
+                      ? 'Belum ada model aktif nih..'
+                      : 'Model-nya nggak ketemu nih..'
+                  }
+                  subtitle={
+                    models.length === 0
+                      ? 'Hubungkan OpenCode Console, Copilot, atau API Key di Providers dulu ya.'
+                      : 'Coba kata kunci lain atau pilih filter Semua.'
+                  }
+                />
               ) : (
-                filteredModels.map((opt) => {
+                filteredModels.map((opt, idx) => {
                   const val = `${opt.providerID}/${opt.modelID}`;
                   const isSelected = val === selectedModel;
                   const brandMeta = getBrandMeta(opt.brand);
 
                   return (
-                    <button
+                    <motion.button
                       key={val}
                       type="button"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        delay: Math.min(idx * 0.02, 0.16),
+                        duration: 0.18,
+                        ease: [0.22, 1, 0.36, 1],
+                      }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.985 }}
                       onClick={() => {
                         onSelectModel(val);
                         onClose();
                       }}
-                      className={`flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors active:scale-[0.99] ${
+                      className={`flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors ${
                         isSelected
                           ? 'bg-[#F0F0F2] dark:bg-zinc-800/90'
                           : 'hover:bg-[#F7F7F8] dark:hover:bg-zinc-900/70'
@@ -247,12 +279,20 @@ export function ModelPickerSheet({
                         </div>
                       </div>
 
-                      {isSelected && (
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900">
-                          <Check className="h-4 w-4" />
-                        </div>
-                      )}
-                    </button>
+                      <AnimatePresence>
+                        {isSelected && (
+                          <motion.div
+                            initial={{ scale: 0.4, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.4, opacity: 0 }}
+                            transition={{ type: 'spring', stiffness: 500, damping: 28 }}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900"
+                          >
+                            <Check className="h-4 w-4" />
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </motion.button>
                   );
                 })
               )}
@@ -260,17 +300,18 @@ export function ModelPickerSheet({
 
             {/* Footer Action */}
             <div className="border-t border-zinc-100 dark:border-zinc-800/80 px-4 py-3 pb-safe bg-white dark:bg-[#0B0F17]">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.98 }}
                 onClick={() => {
                   onClose();
                   onOpenProviders();
                 }}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-xs font-semibold text-zinc-800 dark:text-zinc-200 active:scale-[0.98] transition-transform"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors"
               >
                 <Cpu className="h-4 w-4" />
                 <span>Kelola Provider & Login Akun</span>
-              </button>
+              </motion.button>
             </div>
           </motion.div>
         </div>

@@ -118,3 +118,108 @@ export function formatRelativeTime(timestampMs?: number): string {
   if (days < 7) return `${days}d ago`;
   return new Date(timestampMs).toLocaleDateString();
 }
+
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface QuestionInfo {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multiple?: boolean;
+  custom?: boolean;
+}
+
+export interface PendingQuestionRequest {
+  id: string;
+  sessionID: string;
+  questions: QuestionInfo[];
+  tool?: {
+    messageID: string;
+    callID: string;
+  };
+}
+
+export interface PendingPermissionRequest {
+  id: string;
+  sessionID: string;
+  permission: string;
+  patterns: string[];
+  metadata: Record<string, unknown>;
+  always: string[];
+  tool?: {
+    messageID: string;
+    callID: string;
+  };
+}
+
+function buildDirectoryQuery(directory?: string | null): string {
+  if (!directory) return '';
+  return `?directory=${encodeURIComponent(directory)}`;
+}
+
+export async function listPendingQuestions(directory?: string | null): Promise<PendingQuestionRequest[]> {
+  const res = await fetch(`${OPENCODE_BASE_URL}/question${buildDirectoryQuery(directory)}`);
+  if (!res.ok) return [];
+  const data = (await res.json()) as unknown;
+  return Array.isArray(data) ? (data as PendingQuestionRequest[]) : [];
+}
+
+export async function replyToQuestion(
+  requestID: string,
+  answers: string[][],
+  directory?: string | null,
+): Promise<void> {
+  const res = await fetch(
+    `${OPENCODE_BASE_URL}/question/${encodeURIComponent(requestID)}/reply${buildDirectoryQuery(directory)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers }),
+    },
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Gagal mengirim jawaban (${res.status})`);
+  }
+}
+
+export async function rejectQuestion(requestID: string, directory?: string | null): Promise<void> {
+  const res = await fetch(
+    `${OPENCODE_BASE_URL}/question/${encodeURIComponent(requestID)}/reject${buildDirectoryQuery(directory)}`,
+    { method: 'POST' },
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Gagal melewati pertanyaan (${res.status})`);
+  }
+}
+
+export async function listPendingPermissions(directory?: string | null): Promise<PendingPermissionRequest[]> {
+  const res = await fetch(`${OPENCODE_BASE_URL}/permission${buildDirectoryQuery(directory)}`);
+  if (!res.ok) return [];
+  const data = (await res.json()) as unknown;
+  return Array.isArray(data) ? (data as PendingPermissionRequest[]) : [];
+}
+
+export async function replyToPermission(
+  requestID: string,
+  reply: 'once' | 'always' | 'reject',
+  message?: string,
+  directory?: string | null,
+): Promise<void> {
+  const res = await fetch(
+    `${OPENCODE_BASE_URL}/permission/${encodeURIComponent(requestID)}/reply${buildDirectoryQuery(directory)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reply, ...(message ? { message } : {}) }),
+    },
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Gagal mengirim izin (${res.status})`);
+  }
+}

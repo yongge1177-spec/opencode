@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Archive,
   ArrowLeft,
@@ -21,22 +21,29 @@ import {
   Music,
   Palette,
   Paperclip,
-  Plug,
   Plus,
   RefreshCw,
   ShoppingBag,
-  Smartphone,
   Sparkles,
   Square,
   SquarePen,
+  Workflow,
   X,
   Zap,
 } from 'lucide-react';
 import { BrandLogo, getBrandMeta } from './components/BrandLogo';
-import { ExtensionsSheet, type OpenCodeAgentItem } from './components/ExtensionsSheet';
+import {
+  ExtensionsSheet,
+  type OpenCodeAgentItem,
+  type OpenCodeCatalogPluginItem,
+  type OpenCodePluginItem,
+} from './components/ExtensionsSheet';
+import { HorusLogo } from './components/HorusLogo';
+import { InteractivePromptCard } from './components/InteractivePromptCard';
 import { MessageItem } from './components/MessageItem';
-import { MobileLinkSheet } from './components/MobileLinkSheet';
+import { MiniTerminalPreview } from './components/MiniTerminalPreview';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
+import { PluginLogo } from './components/PluginLogo';
 import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
@@ -48,16 +55,23 @@ import {
 } from './lib/artifacts';
 import {
   extractModelOptions,
+  listPendingPermissions,
+  listPendingQuestions,
   opencode,
+  rejectQuestion,
+  replyToPermission,
+  replyToQuestion,
   type ChatMessageEntry,
   type Event,
   type ModelOption,
   type Part,
+  type PendingPermissionRequest,
+  type PendingQuestionRequest,
   type ProviderListResponse,
   type Session,
 } from './lib/opencode';
 
-type HorusMode = 'build' | 'fast' | 'plan';
+type HorusMode = 'build' | 'fast' | 'plan' | 'automation';
 
 interface PendingAttachment {
   id: string;
@@ -66,6 +80,19 @@ interface PendingAttachment {
   size: number;
   dataUrl: string;
   isImage: boolean;
+  file?: File;
+}
+
+const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
+const INLINE_PROMPT_FILE_LIMIT = 8 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb < 100 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
 interface IdeaPreset {
@@ -116,11 +143,17 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
-    'You are Horus, a senior mobile-first software and web builder with live internet access (websearch, browse_search, webfetch, browse_read, search_packages, fetch_asset, check_web_project) and a squad of 20 specialized subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer) callable via the `task` tool. For full-stack, multi-screen, or complex applications, coordinate relevant subagents via `task` in small waves of 2-3 parallel calls at a time (e.g. architecture/design -> frontend/backend -> QA) to deliver cohesive high-craft builds without hitting provider rate limits; for quick single-file edits, handle them directly. If the user explicitly tags or mentions @agent-name, delegate to those specialists via `task`. Always separate code cleanly by responsibility into distinct files inside the current workspace—never dump large CSS and JS inline inside one giant index.html file unless requested. Use relative paths (./styles.css, ./app.js, ./uploads/...), verify web projects with check_web_project, and summarize concisely without dumping raw code walls.',
+    'You are Horus, a senior mobile-first software and web builder with deep live internet superpowers:\n' +
+    '- FULL WEBSITE INSPECTION (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts", `browse_search`): Inspect any public website completely—DOM structure, raw HTML, inline & linked external CSS stylesheets, inline & external JavaScript files, design tokens (colors, CSS variables, fonts), and hydration payloads (`__NEXT_DATA__`, `__PWS_DATA__`, JSON-LD).\n' +
+    '- ASSET EXTRACTION & BATCH DOWNLOAD (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`): Scan any website + its CSS for images, srcset, CSS background URLs, favicons, inline `<svg>`, and fonts, then download them in parallel directly into `./assets/`.\n' +
+    '- INTERNET & PINTEREST IMAGE SEARCH + CHAT SHARING (`search_images`): Search real photos, design inspirations, and Pinterest pins (`source: "pinterest"|"all"|"web"|"stock"`). Whenever sharing visuals or references in chat, render them directly using a fenced ```horus-images JSON block (`[{"title":"...","url":"https://...","source":"...","sourceUrl":"..."}]`) or Markdown `![Title | Source](url)`.\n' +
+    '- SPECIALIST SQUAD: Coordinate our 20 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.',
   fast:
-    'You are Horus, a fast and helpful AI engineering assistant with live internet browsing and search tools (websearch, browse_search, webfetch, browse_read, search_packages) plus specialized subagents callable via `task` when requested (@agent-name). Browse or search the web freely whenever current info, docs, news, or package details are needed. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
+    'You are Horus, a fast and capable AI engineering assistant with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable" to see HTML, CSS, JS, and DOM), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name). When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
   plan:
-    'You are Horus in Planning mode. You have live web browsing/search tools and specialized planning/architecture subagents (@product-planner, @system-architect, @ux-strategist) if needed before proposing a plan. Outline a concise step-by-step architecture, separated file structure (e.g. index.html, styles.css, app.js or modular src files), and UX plan, then ask if the user wants to proceed or refine anything.',
+    'You are Horus in Interactive UI & Architecture Planning mode (do NOT write project files yet or download asset files). You CAN use `browse_search`, `inspect_website`, and `search_images` (including `source: "pinterest"`) to gather real design references and share visual examples via ```horus-images when helpful. When the user proposes an app or website idea, guide them visually in two clear phases:\n1. VISUAL EXPLORATION: Present 2-3 distinct visual UI layout references using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks containing compact, clean, self-contained HTML+CSS UI mockups (no <script> tags, pure HTML+inline/style CSS showing the actual header, cards, buttons, and typography of that UI concept), PLUS 3-4 curated color palette options using a fenced ```horus-palette block containing JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then immediately call the `question` tool to ask the user to choose their preferred UI Reference, Color Palette (include the hex codes in option descriptions so color swatches appear), and key features/layout preferences.\n2. FINAL PLAN: Once the user chooses or replies, present a crisp finalized Design Brief (chosen UI layout, hex palette tokens, typography, separated file structure like index.html, styles.css, app.js, and UX flow) and ask if they want to refine anything or start building.',
+  automation:
+    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (live web/HTML/CSS/JS inspection via `inspect_website` & `extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch` / `search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `backend_service_request`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, and share visual previews or internet/Pinterest images cleanly using ```horus-images when relevant.',
 };
 
 export default function App() {
@@ -141,7 +174,6 @@ export default function App() {
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [mobileLinkOpen, setMobileLinkOpen] = useState(false);
   const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [extensionsTab, setExtensionsTab] = useState<'agents' | 'skills' | 'plugins'>('agents');
   const [extensionCounts, setExtensionCounts] = useState<{
@@ -154,9 +186,13 @@ export default function App() {
     plugins: 0,
   });
   const [agentOptions, setAgentOptions] = useState<OpenCodeAgentItem[]>([]);
+  const [pluginCatalogOptions, setPluginCatalogOptions] = useState<OpenCodeCatalogPluginItem[]>([]);
+  const [customPluginOptions, setCustomPluginOptions] = useState<OpenCodePluginItem[]>([]);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [activeSkillTags, setActiveSkillTags] = useState<string[]>([]);
   const [activeAgentTags, setActiveAgentTags] = useState<string[]>([]);
+  const [activePluginTags, setActivePluginTags] = useState<Array<{ id: string; name: string }>>([]);
+  const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [ideaOffset, setIdeaOffset] = useState(0);
 
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -171,6 +207,8 @@ export default function App() {
   const [inputText, setInputText] = useState('');
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
   const [workspaceHtmlCount, setWorkspaceHtmlCount] = useState(0);
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionRequest[]>([]);
+  const [pendingPermissions, setPendingPermissions] = useState<PendingPermissionRequest[]>([]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,
@@ -355,6 +393,53 @@ export default function App() {
     return [];
   }, []);
 
+  const syncPendingPrompts = useCallback(async (dirOverride?: string | null) => {
+    const targetDir = dirOverride !== undefined ? dirOverride : activeDirectoryRef.current;
+    try {
+      const [qs, ps] = await Promise.all([
+        listPendingQuestions(targetDir),
+        listPendingPermissions(targetDir),
+      ]);
+      setPendingQuestions(qs);
+      setPendingPermissions(ps);
+    } catch {
+      // ignore transient poll failures
+    }
+  }, []);
+
+  const refreshExtensionsData = useCallback(async () => {
+    try {
+      const [aRes, sRes, pRes] = await Promise.all([
+        fetch('/api/opencode-ext/agents'),
+        fetch('/api/opencode-ext/skills'),
+        fetch('/api/opencode-ext/plugins'),
+      ]);
+      const aData = aRes.ok ? ((await aRes.json()) as { agents?: OpenCodeAgentItem[] }) : {};
+      const sData = sRes.ok ? ((await sRes.json()) as { skills?: unknown[] }) : {};
+      const pData = pRes.ok
+        ? ((await pRes.json()) as {
+            plugins?: OpenCodePluginItem[];
+            mcpServers?: OpenCodePluginItem[];
+            catalog?: OpenCodeCatalogPluginItem[];
+          })
+        : {};
+      if (aData.agents) {
+        setAgentOptions(aData.agents);
+      }
+      const catalogList = pData.catalog || [];
+      const customList = [...(pData.plugins || []), ...(pData.mcpServers || [])];
+      setPluginCatalogOptions(catalogList);
+      setCustomPluginOptions(customList);
+      setExtensionCounts({
+        agents: aData.agents?.length || 0,
+        skills: sData.skills?.length || 0,
+        plugins: catalogList.filter((c) => c.enabled).length + customList.length,
+      });
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const initSessions = async () => {
@@ -371,6 +456,7 @@ export default function App() {
             setSessions(sorted);
           }
           void refreshWorkspaceMeta();
+          void syncPendingPrompts();
           return;
         } catch {
           await new Promise((r) => setTimeout(r, 900));
@@ -394,35 +480,11 @@ export default function App() {
     };
     void initSessions();
     void initProviders();
-    const loadExtCounts = async () => {
-      try {
-        const [aRes, sRes, pRes] = await Promise.all([
-          fetch('/api/opencode-ext/agents'),
-          fetch('/api/opencode-ext/skills'),
-          fetch('/api/opencode-ext/plugins'),
-        ]);
-        const aData = aRes.ok ? ((await aRes.json()) as { agents?: OpenCodeAgentItem[] }) : {};
-        const sData = sRes.ok ? ((await sRes.json()) as { skills?: unknown[] }) : {};
-        const pData = pRes.ok
-          ? ((await pRes.json()) as { plugins?: unknown[]; mcpServers?: unknown[] })
-          : {};
-        if (aData.agents) {
-          setAgentOptions(aData.agents);
-        }
-        setExtensionCounts({
-          agents: aData.agents?.length || 0,
-          skills: sData.skills?.length || 0,
-          plugins: (pData.plugins?.length || 0) + (pData.mcpServers?.length || 0),
-        });
-      } catch {
-        // ignore
-      }
-    };
-    void loadExtCounts();
+    void refreshExtensionsData();
     return () => {
       active = false;
     };
-  }, [refreshWorkspaceMeta]);
+  }, [refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -575,6 +637,47 @@ export default function App() {
               }
             } else if (ev.type === 'file.edited' || ev.type === 'file.watcher.updated') {
               void refreshWorkspaceMeta();
+            } else {
+              const rawType = (ev as { type: string }).type;
+              const rawProps = (ev as { properties?: Record<string, unknown> }).properties || {};
+              if (rawType === 'question.asked' || rawType === 'question.v2.asked') {
+                const req = rawProps as unknown as PendingQuestionRequest;
+                if (req?.id && Array.isArray(req.questions)) {
+                  if (req.sessionID === activeSessionRef.current) {
+                    lastEventAtRef.current = Date.now();
+                  }
+                  setPendingQuestions((prev) => {
+                    const filtered = prev.filter((item) => item.id !== req.id);
+                    return [...filtered, req];
+                  });
+                }
+              } else if (
+                rawType === 'question.replied' ||
+                rawType === 'question.v2.replied' ||
+                rawType === 'question.rejected' ||
+                rawType === 'question.v2.rejected'
+              ) {
+                const requestID = typeof rawProps.requestID === 'string' ? rawProps.requestID : '';
+                if (requestID) {
+                  setPendingQuestions((prev) => prev.filter((item) => item.id !== requestID));
+                }
+              } else if (rawType === 'permission.asked' || rawType === 'permission.v2.asked') {
+                const perm = rawProps as unknown as PendingPermissionRequest;
+                if (perm?.id) {
+                  if (perm.sessionID === activeSessionRef.current) {
+                    lastEventAtRef.current = Date.now();
+                  }
+                  setPendingPermissions((prev) => {
+                    const filtered = prev.filter((item) => item.id !== perm.id);
+                    return [...filtered, perm];
+                  });
+                }
+              } else if (rawType === 'permission.replied' || rawType === 'permission.v2.replied') {
+                const requestID = typeof rawProps.requestID === 'string' ? rawProps.requestID : '';
+                if (requestID) {
+                  setPendingPermissions((prev) => prev.filter((item) => item.id !== requestID));
+                }
+              }
             }
           }
         } catch {
@@ -605,6 +708,7 @@ export default function App() {
         const statusMap = statusRes.data as Record<string, { type?: string }> | undefined;
         const sessionStatus = statusMap?.[sid];
         const latest = await loadSessionMessages(sid, dir);
+        await syncPendingPrompts(dir);
         const lastMsg = latest[latest.length - 1];
         const assistantCompleted =
           lastMsg?.info.role === 'assistant' &&
@@ -628,7 +732,7 @@ export default function App() {
       }
     }, 2500);
     return () => window.clearInterval(interval);
-  }, [isBusy, activeSessionId, loadSessionMessages, refreshWorkspaceMeta]);
+  }, [isBusy, activeSessionId, loadSessionMessages, refreshWorkspaceMeta, syncPendingPrompts]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -658,6 +762,7 @@ export default function App() {
     await Promise.all([
       loadSessionMessages(id, targetDir),
       refreshWorkspaceMeta(targetDir),
+      syncPendingPrompts(targetDir),
     ]);
   };
 
@@ -721,20 +826,28 @@ export default function App() {
 
     const staged: PendingAttachment[] = [];
     for (const file of list) {
-      if (file.size > 15 * 1024 * 1024) {
-        setErrorBanner(`Ukuran file "${file.name}" melebihi batas 15 MB.`);
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setErrorBanner(`Ukuran file "${file.name}" melebihi batas 200 MB.`);
         continue;
       }
       try {
-        const dataUrl = await readAsDataUrl(file);
-        const mime = file.type || 'application/octet-stream';
+        const lowerName = (file.name || '').toLowerCase();
+        const mime =
+          file.type ||
+          (lowerName.endsWith('.apk')
+            ? 'application/vnd.android.package-archive'
+            : 'application/octet-stream');
+        const isImage = mime.startsWith('image/');
+        const shouldReadDataUrl = isImage || file.size <= INLINE_PROMPT_FILE_LIMIT;
+        const dataUrl = shouldReadDataUrl ? await readAsDataUrl(file) : '';
         staged.push({
           id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           name: file.name || `lampiran-${Date.now()}`,
           mime,
           size: file.size,
           dataUrl,
-          isImage: mime.startsWith('image/'),
+          isImage,
+          file,
         });
       } catch {
         setErrorBanner(`Tidak bisa membaca file "${file.name}".`);
@@ -746,25 +859,41 @@ export default function App() {
     }
   }, []);
 
-  const handleSendMessage = async (overrideText?: string) => {
+  const handleSendMessage = async (overrideText?: string, overrideMode?: HorusMode) => {
+    const activeMode = overrideMode || mode;
     const rawPrompt = (overrideText ?? inputText).trim();
     const attachmentsToSend = overrideText ? [] : pendingAttachments;
     const skillsToSend = overrideText ? [] : activeSkillTags;
     const taggedAgentsToSend = overrideText ? [] : activeAgentTags;
+    const taggedPluginsToSend = overrideText ? [] : activePluginTags;
 
-    if ((!rawPrompt && attachmentsToSend.length === 0) || isBusy) return;
+    if ((!rawPrompt && attachmentsToSend.length === 0 && taggedPluginsToSend.length === 0) || isBusy) return;
 
     const promptText =
       rawPrompt ||
-      (attachmentsToSend.every((a) => a.isImage)
-        ? 'Tolong lihat gambar terlampir dan bantu buatkan atau proses sesuai kebutuhan.'
-        : 'Tolong periksa file terlampir di workspace ini.');
+      (taggedPluginsToSend.length > 0
+        ? `Gunakan plugin ${taggedPluginsToSend.map((p) => p.name).join(', ')} untuk membantu proyek ini.`
+        : attachmentsToSend.every((a) => a.isImage)
+          ? 'Tolong lihat gambar terlampir dan bantu buatkan atau proses sesuai kebutuhan.'
+          : 'Tolong periksa file terlampir di workspace ini.');
 
     const knownAgentSet = new Set(agentOptions.map((a) => a.name));
     const inlineMentions = Array.from(promptText.matchAll(/@([a-z0-9][a-z0-9-]*)/gi))
       .map((m) => m[1].toLowerCase())
       .filter((name) => knownAgentSet.has(name));
     const agentsToSend = Array.from(new Set([...taggedAgentsToSend, ...inlineMentions]));
+
+    const activeCatalogMap = new Map(
+      pluginCatalogOptions.filter((p) => p.enabled).map((p) => [p.id.toLowerCase(), { id: p.id, name: p.name }]),
+    );
+    const inlineSlashPlugins = Array.from(promptText.matchAll(/(?:^|\s)\/([a-z0-9][a-z0-9-]*)/gi))
+      .map((m) => activeCatalogMap.get(m[1].toLowerCase()))
+      .filter((p): p is { id: string; name: string } => Boolean(p));
+    const pluginsMap = new Map<string, { id: string; name: string }>();
+    for (const p of [...taggedPluginsToSend, ...inlineSlashPlugins]) {
+      pluginsMap.set(p.id, p);
+    }
+    const pluginsToSend = Array.from(pluginsMap.values());
 
     setErrorBanner(null);
     setPreviewReadyBanner(false);
@@ -775,6 +904,7 @@ export default function App() {
       setPendingAttachments([]);
       setActiveSkillTags([]);
       setActiveAgentTags([]);
+      setActivePluginTags([]);
     }
     setIsBusy(true);
 
@@ -814,55 +944,138 @@ export default function App() {
         name: string;
         relativePath: string;
         mime: string;
+        size: number;
       }> = [];
 
       if (attachmentsToSend.length > 0 && targetDirectory) {
-        const uploadRes = await fetch('/api/workspace/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            directory: targetDirectory,
+        const streamCandidates = attachmentsToSend.filter((a) => Boolean(a.file));
+        const legacyBase64Candidates = attachmentsToSend.filter((a) => !a.file && Boolean(a.dataUrl));
+
+        for (const att of streamCandidates) {
+          const params = new URLSearchParams({
+            dir: targetDirectory,
             folder: 'uploads',
-            files: attachmentsToSend.map((a) => ({
-              name: a.name,
-              mime: a.mime,
-              base64: a.dataUrl,
-            })),
-          }),
-        });
-        if (uploadRes.ok) {
-          const uploadData = (await uploadRes.json()) as {
-            uploaded?: Array<{ name: string; relativePath: string; mime: string }>;
+            name: att.name,
+            mime: att.mime,
+          });
+          const streamRes = await fetch(`/api/workspace/upload-stream?${params.toString()}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: att.file,
+          });
+          if (!streamRes.ok) {
+            const errJson = (await streamRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(errJson.error || `Gagal mengunggah file "${att.name}".`);
+          }
+          const streamData = (await streamRes.json()) as {
+            uploaded?: { name: string; relativePath: string; mime: string; size: number };
           };
-          uploadedFiles = uploadData.uploaded || [];
+          if (streamData.uploaded) {
+            uploadedFiles.push(streamData.uploaded);
+          }
+        }
+
+        if (legacyBase64Candidates.length > 0) {
+          const uploadRes = await fetch('/api/workspace/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              directory: targetDirectory,
+              folder: 'uploads',
+              files: legacyBase64Candidates.map((a) => ({
+                name: a.name,
+                mime: a.mime,
+                base64: a.dataUrl,
+              })),
+            }),
+          });
+          if (uploadRes.ok) {
+            const uploadData = (await uploadRes.json()) as {
+              uploaded?: Array<{ name: string; relativePath: string; mime: string; size: number }>;
+            };
+            uploadedFiles = [...uploadedFiles, ...(uploadData.uploaded || [])];
+          }
+        }
+
+        if (uploadedFiles.length > 0) {
           void refreshWorkspaceMeta(targetDirectory);
         }
       }
 
-      const skillPrefix =
-        skillsToSend.length > 0
-          ? `[Gunakan skill OpenCode: ${skillsToSend.join(', ')}]\n\n`
-          : '';
-      const agentPrefix =
+      const persistedFileTags = attachmentsToSend
+        .filter((a) => !a.isImage)
+        .map((a) => ({
+          name: a.name,
+          mime: a.mime,
+          size: a.size,
+        }));
+
+      const internalInstructions = [
+        pluginsToSend.length > 0
+          ? `[Gunakan plugin aktif: ${pluginsToSend.map((p) => `${p.name} (id: ${p.id})`).join(', ')}. Baca panduan & konfigurasi plugin via tool backend_plugins_list bila tersedia dan terapkan integrasi/fiturnya secara langsung.]`
+          : '',
         agentsToSend.length > 0
-          ? `[Panggil & delegasikan ke subagent spesialis via task tool: ${agentsToSend.map((a) => `@${a}`).join(', ')}]\n`
-          : '';
-      const uploadNotes =
+          ? `[Panggil & delegasikan ke subagent spesialis via task tool: ${agentsToSend.map((a) => `@${a}`).join(', ')}]`
+          : '',
+        skillsToSend.length > 0
+          ? `[Gunakan skill OpenCode: ${skillsToSend.join(', ')}]`
+          : '',
         uploadedFiles.length > 0
-          ? `\n\n[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => f.relativePath).join(', ')}]`
-          : '';
+          ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)})`).join(', ')}]`
+          : '',
+      ].filter(Boolean);
+
+      const hasTagMetadata =
+        pluginsToSend.length > 0 ||
+        skillsToSend.length > 0 ||
+        taggedAgentsToSend.length > 0 ||
+        persistedFileTags.length > 0;
+      const tagMetadata = {
+        ...(pluginsToSend.length > 0 ? { horusPlugins: pluginsToSend } : {}),
+        ...(skillsToSend.length > 0 ? { horusSkills: skillsToSend } : {}),
+        ...(taggedAgentsToSend.length > 0 ? { horusAgents: taggedAgentsToSend } : {}),
+        ...(persistedFileTags.length > 0 ? { horusFiles: persistedFileTags } : {}),
+      };
 
       const promptParts: Array<
-        | { type: 'text'; text: string }
+        | {
+            type: 'text';
+            text: string;
+            synthetic?: boolean;
+            ignored?: boolean;
+            metadata?: Record<string, unknown>;
+          }
         | { type: 'file'; mime: string; filename: string; url: string }
         | { type: 'agent'; name: string }
-      > = [
-        { type: 'text', text: `${agentPrefix}${skillPrefix}${promptText}${uploadNotes}` },
-        ...agentsToSend.map((name) => ({ type: 'agent' as const, name })),
-      ];
+      > = [];
+
+      if (rawPrompt) {
+        promptParts.push({ type: 'text', text: rawPrompt });
+      } else {
+        promptParts.push({
+          type: 'text',
+          synthetic: true,
+          text: promptText,
+          ...(hasTagMetadata ? { metadata: tagMetadata } : {}),
+        });
+      }
+
+      if (rawPrompt && hasTagMetadata) {
+        promptParts.push({
+          type: 'text',
+          synthetic: true,
+          ignored: true,
+          text: '[horus-tags]',
+          metadata: tagMetadata,
+        });
+      }
+
+      for (const name of agentsToSend) {
+        promptParts.push({ type: 'agent', name });
+      }
 
       for (const att of attachmentsToSend) {
-        if (att.size <= 8 * 1024 * 1024) {
+        if (att.size <= INLINE_PROMPT_FILE_LIMIT && att.dataUrl) {
           promptParts.push({
             type: 'file',
             mime: att.mime,
@@ -872,28 +1085,43 @@ export default function App() {
         }
       }
 
-      const displayAgentText =
-        taggedAgentsToSend.length > 0
-          ? `${taggedAgentsToSend.map((a) => `@${a}`).join(' ')} `
-          : '';
-
       const optimisticParts: Part[] = [
-        ...attachmentsToSend.map((att, idx) => ({
-          id: `${optimisticId}-file-${idx}`,
-          sessionID: targetSessionId!,
-          messageID: optimisticId,
-          type: 'file' as const,
-          mime: att.mime,
-          filename: att.name,
-          url: att.dataUrl,
-        })) as Part[],
-        {
-          id: `${optimisticId}-part`,
-          sessionID: targetSessionId!,
-          messageID: optimisticId,
-          type: 'text',
-          text: `${displayAgentText}${skillPrefix}${promptText}`,
-        } as Part,
+        ...attachmentsToSend
+          .filter((att) => att.isImage && Boolean(att.dataUrl))
+          .map((att, idx) => ({
+            id: `${optimisticId}-file-${idx}`,
+            sessionID: targetSessionId!,
+            messageID: optimisticId,
+            type: 'file' as const,
+            mime: att.mime,
+            filename: att.name,
+            url: att.dataUrl,
+          })) as Part[],
+        ...(hasTagMetadata
+          ? ([
+              {
+                id: `${optimisticId}-tags`,
+                sessionID: targetSessionId!,
+                messageID: optimisticId,
+                type: 'text',
+                synthetic: true,
+                ignored: true,
+                text: '[horus-tags]',
+                metadata: tagMetadata,
+              },
+            ] as Part[])
+          : []),
+        ...(rawPrompt
+          ? ([
+              {
+                id: `${optimisticId}-part`,
+                sessionID: targetSessionId!,
+                messageID: optimisticId,
+                type: 'text',
+                text: rawPrompt,
+              },
+            ] as Part[])
+          : []),
       ];
 
       setMessages((prev) => [
@@ -913,12 +1141,17 @@ export default function App() {
       const modelID = modelRest.join('/');
       const modelParam = providerID && modelID ? { providerID, modelID } : undefined;
 
+      const combinedSystemPrompt =
+        internalInstructions.length > 0
+          ? `${MODE_SYSTEM_PROMPTS[activeMode]}\n\nKONTEKS PESAN PENGGUNA SAAT INI:\n${internalInstructions.join('\n')}`
+          : MODE_SYSTEM_PROMPTS[activeMode];
+
       const promptRes = await opencode.session.promptAsync({
         path: { id: targetSessionId },
         query: targetDirectory ? { directory: targetDirectory } : undefined,
         body: {
           model: modelParam,
-          system: MODE_SYSTEM_PROMPTS[mode],
+          system: combinedSystemPrompt,
           parts: promptParts,
         },
       });
@@ -934,14 +1167,99 @@ export default function App() {
         setPendingAttachments(attachmentsToSend);
         setActiveSkillTags(skillsToSend);
         setActiveAgentTags(taggedAgentsToSend);
+        setActivePluginTags(taggedPluginsToSend);
       }
       setIsBusy(false);
       setErrorBanner(err instanceof Error ? err.message : 'Gagal mengirim pesan ke Horus.');
     }
   };
 
+  const activeQuestionRequest = useMemo(() => {
+    if (!activeSessionId) return null;
+    return pendingQuestions.find((q) => q.sessionID === activeSessionId) || null;
+  }, [pendingQuestions, activeSessionId]);
+
+  const activePermissionRequest = useMemo(() => {
+    if (!activeSessionId) return null;
+    return pendingPermissions.find((p) => p.sessionID === activeSessionId) || null;
+  }, [pendingPermissions, activeSessionId]);
+
+  const handleReplyQuestion = useCallback(
+    async (requestID: string, answers: string[][]) => {
+      const target = pendingQuestions.find((q) => q.id === requestID);
+      const dir =
+        (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
+        activeDirectoryRef.current;
+      setErrorBanner(null);
+      setPendingQuestions((prev) => prev.filter((q) => q.id !== requestID));
+      try {
+        await replyToQuestion(requestID, answers, dir);
+        lastEventAtRef.current = Date.now();
+        setIsBusy(true);
+      } catch (err) {
+        if (target) {
+          setPendingQuestions((prev) => [...prev, target]);
+        }
+        setErrorBanner(
+          err instanceof Error ? err.message : 'Gagal mengirim jawaban ke Horus.',
+        );
+      }
+    },
+    [pendingQuestions, sessionDirMap],
+  );
+
+  const handleRejectQuestion = useCallback(
+    async (requestID: string) => {
+      const target = pendingQuestions.find((q) => q.id === requestID);
+      const dir =
+        (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
+        activeDirectoryRef.current;
+      setErrorBanner(null);
+      setPendingQuestions((prev) => prev.filter((q) => q.id !== requestID));
+      try {
+        await rejectQuestion(requestID, dir);
+        lastEventAtRef.current = Date.now();
+        setIsBusy(true);
+      } catch (err) {
+        if (target) {
+          setPendingQuestions((prev) => [...prev, target]);
+        }
+        setErrorBanner(
+          err instanceof Error ? err.message : 'Gagal melewati pertanyaan.',
+        );
+      }
+    },
+    [pendingQuestions, sessionDirMap],
+  );
+
+  const handleReplyPermission = useCallback(
+    async (requestID: string, reply: 'once' | 'always' | 'reject') => {
+      const target = pendingPermissions.find((p) => p.id === requestID);
+      const dir =
+        (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
+        activeDirectoryRef.current;
+      setErrorBanner(null);
+      setPendingPermissions((prev) => prev.filter((p) => p.id !== requestID));
+      try {
+        await replyToPermission(requestID, reply, undefined, dir);
+        lastEventAtRef.current = Date.now();
+        setIsBusy(true);
+      } catch (err) {
+        if (target) {
+          setPendingPermissions((prev) => [...prev, target]);
+        }
+        setErrorBanner(
+          err instanceof Error ? err.message : 'Gagal mengirim konfirmasi izin.',
+        );
+      }
+    },
+    [pendingPermissions, sessionDirMap],
+  );
+
   const handleStop = async () => {
     if (!activeSessionId) return;
+    setPendingQuestions((prev) => prev.filter((q) => q.sessionID !== activeSessionId));
+    setPendingPermissions((prev) => prev.filter((p) => p.sessionID !== activeSessionId));
     try {
       await opencode.session.abort({
         path: { id: activeSessionId },
@@ -1021,6 +1339,57 @@ export default function App() {
     [],
   );
 
+  const slashMatch = useMemo(() => /(?:^|\s)\/([a-z0-9-]*)$/i.exec(inputText), [inputText]);
+
+  const activeSlashPluginList = useMemo(() => {
+    const catalogItems = pluginCatalogOptions
+      .filter((p) => p.enabled)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        category: p.category as string,
+        description: p.description,
+        configured: p.configured,
+        packages: p.packages,
+      }));
+    const customItems = customPluginOptions.map((p) => ({
+      id: p.id,
+      name: p.label,
+      category: p.kind.toUpperCase(),
+      description: p.detail || `Plugin ${p.kind} aktif di OpenCode`,
+      configured: true,
+      packages: [] as string[],
+    }));
+    return [...catalogItems, ...customItems];
+  }, [pluginCatalogOptions, customPluginOptions]);
+
+  const filteredSlashPlugins = useMemo(() => {
+    if (!slashMatch) return [];
+    const q = (slashMatch[1] || '').toLowerCase();
+    return activeSlashPluginList.filter(
+      (p) =>
+        !q ||
+        p.id.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.packages.some((pkg) => pkg.toLowerCase().includes(q)),
+    );
+  }, [slashMatch, activeSlashPluginList]);
+
+  useEffect(() => {
+    setSlashSelectedIndex(0);
+  }, [slashMatch?.[1], filteredSlashPlugins.length]);
+
+  const handleSelectSlashPlugin = useCallback(
+    (plugin: { id: string; name: string }) => {
+      setInputText((prev) => prev.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')));
+      setActivePluginTags((prev) => (prev.some((p) => p.id === plugin.id) ? prev : [...prev, plugin]));
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    },
+    [],
+  );
+
   const rotatedIdeas = useMemo(() => {
     const out: IdeaPreset[] = [];
     for (let i = 0; i < ALL_IDEA_PRESETS.length; i += 1) {
@@ -1033,10 +1402,12 @@ export default function App() {
     build: { label: 'Build', desc: 'Build apps & websites cleanly', icon: Hammer },
     fast: { label: 'Fast', desc: 'Quick coding & answers', icon: Zap },
     plan: { label: 'Plan', desc: 'Step-by-step architecture', icon: Lightbulb },
+    automation: { label: 'Automation', desc: 'Autopilot build & workflow', icon: Workflow },
   };
   const ActiveModeIcon = modeConfig[mode].icon;
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="flex h-[100dvh] w-full overflow-hidden bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
       <WorkspaceSidebar
         open={sidebarOpen}
@@ -1054,7 +1425,6 @@ export default function App() {
           setExtensionsTab('plugins');
           setExtensionsOpen(true);
         }}
-        onOpenMobileLink={() => setMobileLinkOpen(true)}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
         theme={theme}
@@ -1073,56 +1443,58 @@ export default function App() {
         {/* Top Minimalist Mobile Header */}
         <header className="z-20 flex items-center justify-between px-4 pt-3 pb-2 bg-white/90 dark:bg-[#0B0F17]/90 backdrop-blur-md">
           <div className="flex items-center gap-2.5">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={() => setSidebarOpen(true)}
               aria-label="Open menu"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100"
             >
               <span className="flex flex-col gap-1.5" aria-hidden="true">
                 <span className="h-[2px] w-4 rounded-full bg-current" />
                 <span className="h-[2px] w-4 rounded-full bg-current" />
               </span>
-            </button>
+            </motion.button>
 
-            <span className="font-display text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Horus
-            </span>
+            <div className="flex items-center gap-2">
+              <HorusLogo className="h-8 w-8" />
+              <span className="font-[Montserrat,var(--font-display)] text-[20px] font-black uppercase tracking-tight text-zinc-950 dark:text-white leading-none">
+                HORUS
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
             {(artifacts.length > 0 || workspaceHtmlCount > 0) && (
-              <button
+              <motion.button
                 type="button"
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                whileTap={{ scale: 0.93 }}
                 onClick={() => {
                   setPreviewReadyBanner(false);
                   setWorkspaceTab('preview');
                   setShowWorkspacePanel(true);
                 }}
-                className="hidden md:inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+                className="hidden md:inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100"
               >
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <span className="relative flex h-2 w-2 items-center justify-center">
+                  <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-horus-pulse-ring" />
+                  <span className="relative h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
                 <span>Preview</span>
-              </button>
+              </motion.button>
             )}
 
-            <button
+            <motion.button
               type="button"
-              onClick={() => setMobileLinkOpen(true)}
-              aria-label="Tautan ke HP"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
-            >
-              <Smartphone className="h-4.5 w-4.5" />
-            </button>
-
-            <button
-              type="button"
+              whileTap={{ scale: 0.92 }}
               onClick={handleNewChat}
               aria-label="New conversation"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100"
             >
               <SquarePen className="h-4.5 w-4.5" />
-            </button>
+            </motion.button>
           </div>
         </header>
 
@@ -1166,100 +1538,170 @@ export default function App() {
             <div className="mx-auto flex h-full max-w-2xl flex-col justify-between pb-3">
               {/* Centered Brand / Build App Hero (Clean Typography, zero custom SVG clutter) */}
               <div className="flex flex-1 flex-col items-center justify-center py-6">
-                {mode === 'build' ? (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.94 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: 0.25 }}
-                    className="flex flex-col items-center gap-2.5"
-                  >
-                    <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
-                      H
-                    </div>
-                    <h1 className="font-display text-lg font-medium text-zinc-900 dark:text-zinc-100">
-                      Build App
-                    </h1>
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.94 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: 0.25 }}
-                    className="flex flex-col items-center"
-                  >
-                    <span className="font-display text-4xl font-bold tracking-tight text-zinc-200 dark:text-zinc-800 select-none">
-                      Horus
-                    </span>
-                  </motion.div>
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {mode === 'build' ? (
+                    <motion.div
+                      key="hero-build"
+                      initial={{ opacity: 0, scale: 0.92, y: 6 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.94, y: -6 }}
+                      transition={{ duration: 0.2 }}
+                      className="flex flex-col items-center gap-2.5"
+                    >
+                      <HorusLogo className="h-16 w-16 animate-horus-float" />
+                      <h1 className="font-display text-lg font-medium text-zinc-900 dark:text-zinc-100">
+                        Build App
+                      </h1>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key={`hero-${mode}`}
+                      initial={{ opacity: 0, scale: 0.92, y: 6 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.94, y: -6 }}
+                      transition={{ duration: 0.2 }}
+                      className="flex flex-col items-center gap-2"
+                    >
+                      <HorusLogo className="h-14 w-14" />
+                      <span className="font-[Montserrat,var(--font-display)] text-3xl font-black uppercase tracking-tight text-zinc-300 dark:text-zinc-700 select-none leading-none">
+                        HORUS
+                      </span>
+                      {mode === 'automation' && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                          <Workflow className="h-3.5 w-3.5" />
+                          <span>Autopilot Mode</span>
+                        </span>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
               {/* Quick Actions / Carousel directly above composer */}
-              {mode === 'build' ? (
-                <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2">
-                  <button
-                    type="button"
-                    onClick={() => setIdeaOffset((o) => (o + 1) % ALL_IDEA_PRESETS.length)}
-                    aria-label="Shuffle app ideas"
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 transition-transform active:rotate-90"
+              <AnimatePresence mode="wait" initial={false}>
+                {mode === 'build' ? null : mode === 'automation' ? (
+                  <motion.div
+                    key="qa-automation"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.18 }}
+                    className="flex flex-col items-start gap-2.5 py-2"
                   >
-                    <RefreshCw className="h-4.5 w-4.5" />
-                  </button>
-
-                  {rotatedIdeas.map((idea) => {
-                    const Icon = idea.icon;
-                    return (
-                      <button
-                        key={idea.id}
-                        type="button"
-                        onClick={() => void handleSendMessage(idea.prompt)}
-                        className="inline-flex h-12 shrink-0 items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
-                      >
-                        <Icon className={`h-4.5 w-4.5 ${idea.accent}`} />
-                        <span>{idea.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex flex-col items-start gap-2.5 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setMode('build')}
-                    className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.02 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() =>
+                        void handleSendMessage(
+                          'Bangun full-stack dashboard & workflow automation app secara autopilot lengkap dengan frontend terpisah, backend API, dan verifikasi otomatis.',
+                        )
+                      }
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <Workflow className="h-4.5 w-4.5 text-emerald-600 dark:text-emerald-400" />
+                      Autopilot App &amp; Workflow
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.05 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() =>
+                        void handleSendMessage(
+                          'Buatkan script & endpoint otomasi webhook + scheduler cron yang aman, modular, lengkap dengan unit test dan verifikasi otomatis.',
+                        )
+                      }
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <Bot className="h-4.5 w-4.5 text-zinc-500" />
+                      Webhook &amp; Cron Bot
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.08 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => {
+                        setWorkspaceTab('preview');
+                        setShowWorkspacePanel(true);
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <Sparkles className="h-4.5 w-4.5 text-zinc-500" />
+                      Preview & Artifacts
+                    </motion.button>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key={`qa-${mode}`}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.18 }}
+                    className="flex flex-col items-start gap-2.5 py-2"
                   >
-                    <Hammer className="h-4.5 w-4.5 text-zinc-500" />
-                    Build App
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWorkspaceTab('preview');
-                      setShowWorkspacePanel(true);
-                    }}
-                    className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
-                  >
-                    <Sparkles className="h-4.5 w-4.5 text-zinc-500" />
-                    Preview & Artifacts
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWorkspaceTab('files');
-                      setShowWorkspacePanel(true);
-                    }}
-                    className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
-                  >
-                    <FolderOpen className="h-4.5 w-4.5 text-zinc-500" />
-                    Files & ZIP
-                  </button>
-                </div>
-              )}
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.02 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => setMode('build')}
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <Hammer className="h-4.5 w-4.5 text-zinc-500" />
+                      Build App
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.05 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => {
+                        setWorkspaceTab('preview');
+                        setShowWorkspacePanel(true);
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <Sparkles className="h-4.5 w-4.5 text-zinc-500" />
+                      Preview & Artifacts
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.16, delay: 0.08 }}
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.96 }}
+                      onClick={() => {
+                        setWorkspaceTab('files');
+                        setShowWorkspacePanel(true);
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      <FolderOpen className="h-4.5 w-4.5 text-zinc-500" />
+                      Files & ZIP
+                    </motion.button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           ) : (
             <div className="mx-auto max-w-2xl space-y-5 pt-3 pb-6">
               {displayMessages.map((item, idx) => {
                 const isLast = idx === displayMessages.length - 1;
+                const isLastAssistant = isLast && item.entry.info.role === 'assistant';
                 return (
                   <MessageItem
                     key={item.key}
@@ -1268,7 +1710,27 @@ export default function App() {
                     artifacts={artifacts}
                     onOpenArtifact={handleOpenArtifact}
                     onOpenThoughts={(id) => setThoughtsMessageId(id)}
-                    isStreaming={isBusy && isLast && item.entry.info.role === 'assistant'}
+                    isStreaming={isBusy && isLastAssistant}
+                    onSelectDesignChoice={(choiceText) => {
+                      if (!isBusy) {
+                        void handleSendMessage(choiceText);
+                      }
+                    }}
+                    showBuildFromPlanButton={
+                      mode === 'plan' &&
+                      isLastAssistant &&
+                      !isBusy &&
+                      !activeQuestionRequest &&
+                      !activePermissionRequest
+                    }
+                    onStartBuildFromPlan={() => {
+                      setMode('build');
+                      void handleSendMessage(
+                        'Lanjutkan build sekarang sesuai rencana, referensi UI, dan palet warna yang sudah kita pilih.',
+                        'build',
+                      );
+                    }}
+                    disableInteractiveActions={isBusy}
                   />
                 );
               })}
@@ -1291,6 +1753,18 @@ export default function App() {
 
         {/* Bottom Floating Composer Area */}
         <div className="relative z-30 mx-auto w-full max-w-2xl px-3.5 pt-1 pb-2 md:pb-safe">
+          <AnimatePresence>
+            {(activePermissionRequest || activeQuestionRequest) && (
+              <InteractivePromptCard
+                questionRequest={activeQuestionRequest}
+                permissionRequest={activePermissionRequest}
+                onReplyQuestion={handleReplyQuestion}
+                onRejectQuestion={handleRejectQuestion}
+                onReplyPermission={handleReplyPermission}
+              />
+            )}
+          </AnimatePresence>
+
           {/* Mobile Floating Auto-Preview Ready Pill */}
           <AnimatePresence>
             {previewReadyBanner && !showWorkspacePanel && (
@@ -1349,7 +1823,7 @@ export default function App() {
             }}
           />
 
-          {/* + Add Files, Photos, Skills & Plugins Popover */}
+          {/* + Add Photos & Files Popover */}
           <AnimatePresence>
             {plusMenuOpen && (
               <motion.div
@@ -1357,7 +1831,7 @@ export default function App() {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 8, scale: 0.96 }}
                 transition={{ duration: 0.16 }}
-                className="absolute bottom-full left-3.5 mb-2.5 w-64 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-xl"
+                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-xl"
               >
                 <button
                   type="button"
@@ -1368,7 +1842,7 @@ export default function App() {
                   className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
                   <ImagePlus className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Foto & Gambar
+                  Foto &amp; Gambar
                 </button>
                 <button
                   type="button"
@@ -1380,66 +1854,6 @@ export default function App() {
                 >
                   <FilePlus2 className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
                   Tambah File
-                </button>
-
-                <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    setExtensionsTab('agents');
-                    setExtensionsOpen(true);
-                  }}
-                  className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <span className="flex items-center gap-3">
-                    <Bot className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                    Agents
-                  </span>
-                  {extensionCounts.agents > 0 && (
-                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
-                      {extensionCounts.agents}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    setExtensionsTab('skills');
-                    setExtensionsOpen(true);
-                  }}
-                  className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <span className="flex items-center gap-3">
-                    <Sparkles className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                    Skills
-                  </span>
-                  {extensionCounts.skills > 0 && (
-                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
-                      {extensionCounts.skills}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    setExtensionsTab('plugins');
-                    setExtensionsOpen(true);
-                  }}
-                  className="flex min-h-[46px] w-full items-center justify-between rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <span className="flex items-center gap-3">
-                    <Plug className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                    Plugin
-                  </span>
-                  {extensionCounts.plugins > 0 && (
-                    <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
-                      {extensionCounts.plugins}
-                    </span>
-                  )}
                 </button>
               </motion.div>
             )}
@@ -1455,37 +1869,39 @@ export default function App() {
                 transition={{ duration: 0.16 }}
                 className="absolute bottom-full left-3.5 right-3.5 sm:right-auto sm:w-80 mb-2.5 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 shadow-xl space-y-1"
               >
-                {(['build', 'fast', 'plan'] as HorusMode[]).map((m) => {
-                  const cfg = modeConfig[m];
-                  const Icon = cfg.icon;
-                  const active = mode === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => {
-                        setMode(m);
-                        setModeMenuOpen(false);
-                      }}
-                      className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2 text-left transition-colors ${
-                        active
-                          ? 'bg-[#F4F4F5] dark:bg-zinc-800'
-                          : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <Icon className="h-5 w-5 text-zinc-700 dark:text-zinc-200" />
-                        <div>
-                          <p className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
-                            {cfg.label}
-                          </p>
-                          <p className="text-xs text-zinc-500 dark:text-zinc-400">{cfg.desc}</p>
+                <div className="max-h-[172px] overflow-y-auto space-y-1 pr-0.5">
+                  {(['build', 'fast', 'plan', 'automation'] as HorusMode[]).map((m) => {
+                    const cfg = modeConfig[m];
+                    const Icon = cfg.icon;
+                    const active = mode === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setMode(m);
+                          setModeMenuOpen(false);
+                        }}
+                        className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2 text-left transition-colors ${
+                          active
+                            ? 'bg-[#F4F4F5] dark:bg-zinc-800'
+                            : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <Icon className="h-5 w-5 text-zinc-700 dark:text-zinc-200" />
+                          <div>
+                            <p className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+                              {cfg.label}
+                            </p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">{cfg.desc}</p>
+                          </div>
                         </div>
-                      </div>
-                      {active && <Check className="h-4.5 w-4.5 text-zinc-900 dark:text-white" />}
-                    </button>
-                  );
-                })}
+                        {active && <Check className="h-4.5 w-4.5 text-zinc-900 dark:text-white" />}
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800 pt-2 px-1">
                   <button
@@ -1518,9 +1934,107 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* /plugin Quick Autocomplete Popover */}
+          <AnimatePresence>
+            {!plusMenuOpen && !modeMenuOpen && Boolean(slashMatch) && (
+              <motion.div
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                transition={{ duration: 0.14 }}
+                className="mb-2 max-h-64 overflow-y-auto rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1.5 shadow-xl"
+              >
+                <div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-medium text-zinc-400">
+                  <span>Gunakan Plugin Aktif ({filteredSlashPlugins.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtensionsTab('plugins');
+                      setExtensionsOpen(true);
+                    }}
+                    className="text-zinc-600 dark:text-zinc-300 hover:underline"
+                  >
+                    Kelola plugin
+                  </button>
+                </div>
+
+                {filteredSlashPlugins.length === 0 ? (
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img
+                        src={activeSlashPluginList.length === 0 ? '/assets/mascots/cat-sleepy.png' : '/assets/mascots/cat-search.png'}
+                        alt="Maskot Horus"
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 shrink-0 object-contain"
+                      />
+                      <span className="truncate">
+                        {activeSlashPluginList.length === 0
+                          ? 'Belum ada plugin aktif nih..'
+                          : 'Plugin-nya nggak ketemu nih..'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtensionsTab('plugins');
+                        setExtensionsOpen(true);
+                      }}
+                      className="shrink-0 rounded-full bg-zinc-900 dark:bg-white px-3 py-1 text-[11px] font-semibold text-white dark:text-zinc-900"
+                    >
+                      Buka Plugin
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {filteredSlashPlugins.map((pl, idx) => {
+                      const highlighted = idx === Math.min(slashSelectedIndex, filteredSlashPlugins.length - 1);
+                      return (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => handleSelectSlashPlugin({ id: pl.id, name: pl.name })}
+                          className={`flex min-h-[48px] w-full items-center justify-between gap-2.5 rounded-2xl px-3 py-1.5 text-left transition-colors ${
+                            highlighted
+                              ? 'bg-zinc-100 dark:bg-zinc-800'
+                              : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950">
+                              <PluginLogo id={pl.id} className="h-4.5 w-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                  /{pl.id}
+                                </span>
+                                <span className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                                  · {pl.name}
+                                </span>
+                                {pl.configured && (
+                                  <span className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                                )}
+                              </div>
+                              <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {pl.description}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                            {pl.category}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* @agent Quick Autocomplete Popover */}
           <AnimatePresence>
-            {!plusMenuOpen && !modeMenuOpen && filteredMentionAgents.length > 0 && (
+            {!plusMenuOpen && !modeMenuOpen && !slashMatch && filteredMentionAgents.length > 0 && (
               <motion.div
                 initial={{ opacity: 0, y: 8, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1570,87 +2084,177 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* Floating Mini Code, JSON & Terminal Stream Card */}
+          <AnimatePresence>
+            {isBusy && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9, y: 4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.9, y: 4 }}
+                transition={{ duration: 0.16 }}
+                onClick={() => {
+                  setWorkspaceTab('virtual-pc');
+                  setShowWorkspacePanel(true);
+                }}
+                className="mb-2 inline-flex h-14 w-20 shrink-0 cursor-pointer flex-col rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 shadow-lg overflow-hidden relative group"
+                title="Komputer Horus"
+              >
+                <MiniTerminalPreview
+                  messages={messages}
+                  isBusy={isBusy}
+                  mode={mode}
+                  selectedModel={selectedModel}
+                  sessionId={activeSessionId}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Floating Composer Card */}
           <div className="rounded-[28px] border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 pt-3 pb-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-            {(pendingAttachments.length > 0 || activeSkillTags.length > 0 || activeAgentTags.length > 0) && (
-              <div className="mb-2 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                {activeAgentTags.map((agentName) => (
-                  <span
-                    key={`ag-${agentName}`}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
-                  >
-                    <Bot className="h-3 w-3" />
-                    <span>@{agentName}</span>
-                    <button
-                      type="button"
-                      aria-label={`Hapus agent ${agentName}`}
-                      onClick={() => setActiveAgentTags((prev) => prev.filter((a) => a !== agentName))}
-                      className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+            <AnimatePresence>
+              {(pendingAttachments.length > 0 ||
+                activeSkillTags.length > 0 ||
+                activeAgentTags.length > 0 ||
+                activePluginTags.length > 0) && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-hidden"
+                >
+                  <div className="mb-2 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    <AnimatePresence initial={false}>
+                      {activePluginTags.map((plugin) => (
+                        <motion.span
+                          key={`pl-${plugin.id}`}
+                          layout
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.8 }}
+                          transition={{ duration: 0.14 }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                        >
+                          <PluginLogo id={plugin.id} className="h-3.5 w-3.5" />
+                          <span>/{plugin.name}</span>
+                          <button
+                            type="button"
+                            aria-label={`Hapus plugin ${plugin.name}`}
+                            onClick={() => setActivePluginTags((prev) => prev.filter((p) => p.id !== plugin.id))}
+                            className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </motion.span>
+                      ))}
 
-                {activeSkillTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-2.5 py-1 text-xs font-semibold text-white dark:text-zinc-900"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>{tag}</span>
-                    <button
-                      type="button"
-                      aria-label={`Hapus skill ${tag}`}
-                      onClick={() => setActiveSkillTags((prev) => prev.filter((t) => t !== tag))}
-                      className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                      {activeAgentTags.map((agentName) => (
+                        <motion.span
+                          key={`ag-${agentName}`}
+                          layout
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.8 }}
+                          transition={{ duration: 0.14 }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-200"
+                        >
+                          <Bot className="h-3 w-3" />
+                          <span>@{agentName}</span>
+                          <button
+                            type="button"
+                            aria-label={`Hapus agent ${agentName}`}
+                            onClick={() => setActiveAgentTags((prev) => prev.filter((a) => a !== agentName))}
+                            className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </motion.span>
+                      ))}
 
-                {pendingAttachments.map((att) =>
-                  att.isImage ? (
-                    <div key={att.id} className="relative h-14 w-14 shrink-0">
-                      <img
-                        src={att.dataUrl}
-                        alt={att.name}
-                        className="h-14 w-14 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 object-cover"
-                      />
-                      <button
-                        type="button"
-                        aria-label={`Hapus ${att.name}`}
-                        onClick={() =>
-                          setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                        }
-                        className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-xs"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      key={att.id}
-                      className="inline-flex h-10 shrink-0 items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs font-medium text-zinc-800 dark:text-zinc-100"
-                    >
-                      <Paperclip className="h-3.5 w-3.5 text-zinc-500" />
-                      <span className="max-w-[130px] truncate">{att.name}</span>
-                      <button
-                        type="button"
-                        aria-label={`Hapus ${att.name}`}
-                        onClick={() =>
-                          setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                        }
-                        className="rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
+                      {activeSkillTags.map((tag) => (
+                        <motion.span
+                          key={tag}
+                          layout
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.8 }}
+                          transition={{ duration: 0.14 }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-2.5 py-1 text-xs font-semibold text-white dark:text-zinc-900"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>{tag}</span>
+                          <button
+                            type="button"
+                            aria-label={`Hapus skill ${tag}`}
+                            onClick={() => setActiveSkillTags((prev) => prev.filter((t) => t !== tag))}
+                            className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </motion.span>
+                      ))}
+
+                      {pendingAttachments.map((att) =>
+                        att.isImage ? (
+                          <motion.div
+                            key={att.id}
+                            layout
+                            initial={{ opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.8 }}
+                            transition={{ duration: 0.14 }}
+                            className="relative h-14 w-14 shrink-0"
+                          >
+                            <img
+                              src={att.dataUrl}
+                              alt={att.name}
+                              className="h-14 w-14 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 object-cover"
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Hapus ${att.name}`}
+                              onClick={() =>
+                                setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                              }
+                              className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-xs"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </motion.div>
+                        ) : (
+                          <motion.div
+                            key={att.id}
+                            layout
+                            initial={{ opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.8 }}
+                            transition={{ duration: 0.14 }}
+                            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-700 bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+                          >
+                            <Paperclip className="h-3.5 w-3.5 text-zinc-500" />
+                            <span className="max-w-[140px] truncate">{att.name}</span>
+                            <span className="text-[11px] font-normal text-zinc-400 dark:text-zinc-500">
+                              {formatFileSize(att.size)}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Hapus ${att.name}`}
+                              onClick={() =>
+                                setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                              }
+                              className="rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </motion.div>
+                        ),
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             <textarea
               ref={textareaRef}
@@ -1664,6 +2268,36 @@ export default function App() {
                 }
               }}
               onKeyDown={(e) => {
+                if (slashMatch && filteredSlashPlugins.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashSelectedIndex((prev) => (prev + 1) % filteredSlashPlugins.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashSelectedIndex((prev) =>
+                      prev <= 0 ? filteredSlashPlugins.length - 1 : prev - 1,
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const picked =
+                      filteredSlashPlugins[Math.min(slashSelectedIndex, filteredSlashPlugins.length - 1)];
+                    if (picked) {
+                      handleSelectSlashPlugin({ id: picked.id, name: picked.name });
+                    }
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setInputText((prev) =>
+                      prev.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')),
+                    );
+                    return;
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleSendMessage();
@@ -1674,42 +2308,58 @@ export default function App() {
                   ? 'Type to Build...'
                   : mode === 'plan'
                     ? 'What should we plan?'
-                    : 'Tanya apa saja'
+                    : mode === 'automation'
+                      ? 'Describe task or workflow to automate...'
+                      : 'Tanya apa saja'
               }
               className="max-h-36 w-full resize-none bg-transparent px-1.5 pb-2 text-[16px] leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
             />
 
             <div className="flex items-center justify-between gap-1.5 pt-1">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.9 }}
                   aria-label="Open tools menu"
                   onClick={() => {
                     setModeMenuOpen(false);
                     setMobileMoreOpen(false);
                     setPlusMenuOpen((prev) => !prev);
                   }}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 transition-transform active:scale-95"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100"
                 >
-                  {plusMenuOpen ? <X className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-                </button>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span
+                      key={plusMenuOpen ? 'close' : 'open'}
+                      initial={{ opacity: 0, rotate: -45, scale: 0.7 }}
+                      animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                      exit={{ opacity: 0, rotate: 45, scale: 0.7 }}
+                      transition={{ duration: 0.14 }}
+                      className="flex items-center justify-center"
+                    >
+                      {plusMenuOpen ? <X className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+                    </motion.span>
+                  </AnimatePresence>
+                </motion.button>
 
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => {
                     setPlusMenuOpen(false);
                     setMobileMoreOpen(false);
                     setModeMenuOpen((prev) => !prev);
                   }}
-                  className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-sm font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
+                  className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-sm font-medium text-zinc-900 dark:text-zinc-100"
                 >
                   <ActiveModeIcon className="h-4 w-4 text-zinc-700 dark:text-zinc-200" />
                   <span>{modeConfig[mode].label}</span>
-                  <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
-                </button>
+                  <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform duration-200 ${modeMenuOpen ? 'rotate-180' : ''}`} />
+                </motion.button>
 
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => {
                     setPlusMenuOpen(false);
                     setModeMenuOpen(false);
@@ -1717,7 +2367,7 @@ export default function App() {
                     setModelPickerOpen(true);
                   }}
                   aria-label="Pilih model AI"
-                  className="inline-flex h-11 min-w-0 flex-1 max-w-[180px] sm:max-w-[220px] items-center gap-1.5 overflow-hidden rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100 transition-transform active:scale-95"
+                  className="inline-flex h-11 min-w-0 flex-1 max-w-[180px] sm:max-w-[220px] items-center gap-1.5 overflow-hidden rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100"
                 >
                   <BrandLogo
                     brand={selectedModelOption?.brand || 'opencode'}
@@ -1727,46 +2377,61 @@ export default function App() {
                     {selectedModelOption ? selectedModelOption.modelName : 'Model'}
                   </span>
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                </button>
+                </motion.button>
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.92 }}
                   aria-label="Open artifacts and files"
                   onClick={() => {
                     setWorkspaceTab(artifacts.some((a) => a.isPreviewable) || workspaceHtmlCount > 0 ? 'preview' : 'files');
                     setShowWorkspacePanel(true);
                   }}
-                  className="hidden sm:flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 transition-transform active:scale-95"
+                  className="hidden sm:flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
                 >
                   <Layers className="h-4.5 w-4.5" />
-                </button>
+                </motion.button>
 
-                {isBusy ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleStop()}
-                    aria-label="Stop generation"
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 transition-transform active:scale-95"
-                  >
-                    <Square className="h-4 w-4 fill-current" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!inputText.trim() && pendingAttachments.length === 0}
-                    onClick={() => void handleSendMessage()}
-                    aria-label="Send prompt"
-                    className={`flex h-11 w-11 items-center justify-center rounded-full transition-all active:scale-95 ${
-                      inputText.trim() || pendingAttachments.length > 0
-                        ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
-                        : 'bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600'
-                    }`}
-                  >
-                    <ArrowUp className="h-5 w-5" />
-                  </button>
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {isBusy ? (
+                    <motion.button
+                      key="stop-btn"
+                      type="button"
+                      initial={{ opacity: 0, scale: 0.8 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.8 }}
+                      transition={{ duration: 0.14 }}
+                      whileTap={{ scale: 0.9 }}
+                      onClick={() => void handleStop()}
+                      aria-label="Stop generation"
+                      className="flex h-11 w-11 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900"
+                    >
+                      <Square className="h-4 w-4 fill-current" />
+                    </motion.button>
+                  ) : (
+                    <motion.button
+                      key="send-btn"
+                      type="button"
+                      initial={{ opacity: 0, scale: 0.8 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.8 }}
+                      transition={{ duration: 0.14 }}
+                      whileTap={{ scale: 0.9 }}
+                      disabled={!inputText.trim() && pendingAttachments.length === 0 && activePluginTags.length === 0}
+                      onClick={() => void handleSendMessage()}
+                      aria-label="Send prompt"
+                      className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
+                        inputText.trim() || pendingAttachments.length > 0 || activePluginTags.length > 0
+                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
+                          : 'bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600'
+                      }`}
+                    >
+                      <ArrowUp className="h-5 w-5" />
+                    </motion.button>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
           </div>
@@ -1774,28 +2439,37 @@ export default function App() {
         </div>
 
         {/* Mobile Full-Screen Workspace View (Preview / Files / Artifacts / Providers) */}
-        {showWorkspacePanel && (
-          <div className="flex flex-1 min-h-0 flex-col md:hidden">
-            <WorkspacePanel
-              activeTab={workspaceTab}
-              onTabChange={setWorkspaceTab}
-              onClose={() => setShowWorkspacePanel(false)}
-              sessionDirectory={activeSessionDirectory}
-              sessionTitle={activeSession?.title}
-              artifacts={artifacts}
-              selectedArtifactId={selectedArtifactId}
-              onSelectArtifact={setSelectedArtifactId}
-              providerData={providerData}
-              onProvidersUpdated={loadProviders}
-              workspaceRefreshKey={workspaceRefreshKey}
-              isMobileFullscreen
-              onQuickRevision={(prompt) => {
-                setShowWorkspacePanel(false);
-                void handleSendMessage(prompt);
-              }}
-            />
-          </div>
-        )}
+        <AnimatePresence>
+          {showWorkspacePanel && (
+            <motion.div
+              key="mobile-ws-panel"
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 18 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-1 min-h-0 flex-col md:hidden"
+            >
+              <WorkspacePanel
+                activeTab={workspaceTab}
+                onTabChange={setWorkspaceTab}
+                onClose={() => setShowWorkspacePanel(false)}
+                sessionDirectory={activeSessionDirectory}
+                sessionTitle={activeSession?.title}
+                artifacts={artifacts}
+                selectedArtifactId={selectedArtifactId}
+                onSelectArtifact={setSelectedArtifactId}
+                providerData={providerData}
+                onProvidersUpdated={loadProviders}
+                workspaceRefreshKey={workspaceRefreshKey}
+                isMobileFullscreen
+                onQuickRevision={(prompt) => {
+                  setShowWorkspacePanel(false);
+                  void handleSendMessage(prompt);
+                }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Backdrop for Mobile More Menu */}
         {mobileMoreOpen && (
@@ -1862,23 +2536,13 @@ export default function App() {
                   <Archive className="h-4 w-4 text-zinc-500" />
                   Download ZIP
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    setMobileLinkOpen(true);
-                  }}
-                  className="flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-3.5 text-sm font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <Smartphone className="h-4 w-4 text-zinc-500" />
-                  Tautan ke HP (APK)
-                </button>
               </motion.div>
             )}
           </AnimatePresence>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             aria-label={showWorkspacePanel ? 'Kembali ke Chat' : 'Buka menu sidebar'}
             onClick={() => {
               setMobileMoreOpen(false);
@@ -1891,62 +2555,87 @@ export default function App() {
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-700 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors"
           >
             <ArrowLeft className="h-5 w-5" />
-          </button>
+          </motion.button>
 
           <div className="flex items-center rounded-full bg-[#F4F4F5] dark:bg-zinc-900 p-1">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => {
                 setMobileMoreOpen(false);
                 setShowWorkspacePanel(false);
               }}
-              className={`min-h-[36px] rounded-full px-4 text-[13.5px] font-medium transition-all ${
+              className={`relative min-h-[36px] rounded-full px-4 text-[13.5px] font-medium transition-colors ${
                 !showWorkspacePanel
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  ? 'text-zinc-900 dark:text-white'
                   : 'text-zinc-500 dark:text-zinc-400'
               }`}
             >
-              Chat
-            </button>
-            <button
+              {!showWorkspacePanel && (
+                <motion.span
+                  layoutId="mobile-dock-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-full bg-white dark:bg-zinc-800 shadow-xs"
+                />
+              )}
+              <span className="relative z-10">Chat</span>
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               onClick={() => {
                 setMobileMoreOpen(false);
                 setPreviewReadyBanner(false);
                 setWorkspaceTab('preview');
                 setShowWorkspacePanel(true);
               }}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-medium transition-all ${
+              className={`relative inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-medium transition-colors ${
                 showWorkspacePanel && workspaceTab === 'preview'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  ? 'text-zinc-900 dark:text-white'
                   : 'text-zinc-500 dark:text-zinc-400'
               }`}
             >
-              {(previewableCount > 0 || workspaceHtmlCount > 0) && !(showWorkspacePanel && workspaceTab === 'preview') && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              {showWorkspacePanel && workspaceTab === 'preview' && (
+                <motion.span
+                  layoutId="mobile-dock-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-full bg-white dark:bg-zinc-800 shadow-xs"
+                />
               )}
-              <span>Preview</span>
-            </button>
-            <button
+              {(previewableCount > 0 || workspaceHtmlCount > 0) && !(showWorkspacePanel && workspaceTab === 'preview') && (
+                <span className="relative z-10 h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              )}
+              <span className="relative z-10">Preview</span>
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.95 }}
               aria-label="Files & Artifacts"
               onClick={() => {
                 setMobileMoreOpen(false);
                 setWorkspaceTab('files');
                 setShowWorkspacePanel(true);
               }}
-              className={`flex min-h-[36px] items-center justify-center rounded-full px-3.5 transition-all ${
+              className={`relative flex min-h-[36px] items-center justify-center rounded-full px-3.5 transition-colors ${
                 showWorkspacePanel && workspaceTab !== 'preview'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                  ? 'text-zinc-900 dark:text-white'
                   : 'text-zinc-500 dark:text-zinc-400'
               }`}
             >
-              <Folder className="h-4.5 w-4.5" />
-            </button>
+              {showWorkspacePanel && workspaceTab !== 'preview' && (
+                <motion.span
+                  layoutId="mobile-dock-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-full bg-white dark:bg-zinc-800 shadow-xs"
+                />
+              )}
+              <Folder className="relative z-10 h-4.5 w-4.5" />
+            </motion.button>
           </div>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             aria-label="Menu lainnya"
             onClick={() => {
               setPlusMenuOpen(false);
@@ -1956,7 +2645,7 @@ export default function App() {
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-700 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800 transition-colors"
           >
             <MoreHorizontal className="h-5 w-5" />
-          </button>
+          </motion.button>
         </nav>
       </div>
 
@@ -2012,14 +2701,18 @@ export default function App() {
         onClose={() => setThoughtsMessageId(null)}
       />
 
-      <MobileLinkSheet
-        open={mobileLinkOpen}
-        onClose={() => setMobileLinkOpen(false)}
-      />
-
       <PluginsFullScreenView
         open={extensionsOpen && extensionsTab === 'plugins'}
-        onClose={() => setExtensionsOpen(false)}
+        onClose={() => {
+          setExtensionsOpen(false);
+          void refreshExtensionsData();
+        }}
+        onUsePlugin={(pluginId, pluginName) => {
+          setActivePluginTags((prev) =>
+            prev.some((p) => p.id === pluginId) ? prev : [...prev, { id: pluginId, name: pluginName }],
+          );
+          void refreshExtensionsData();
+        }}
       />
 
       <ExtensionsSheet
@@ -2027,12 +2720,7 @@ export default function App() {
         initialTab={extensionsTab}
         onClose={() => {
           setExtensionsOpen(false);
-          void fetch('/api/opencode-ext/agents')
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d: { agents?: OpenCodeAgentItem[] } | null) => {
-              if (d?.agents) setAgentOptions(d.agents);
-            })
-            .catch(() => undefined);
+          void refreshExtensionsData();
         }}
         onCountsUpdated={setExtensionCounts}
         onUseAgent={(agentName) => {
@@ -2042,8 +2730,15 @@ export default function App() {
         onUseSkill={(skillName) => {
           setActiveSkillTags((prev) => (prev.includes(skillName) ? prev : [...prev, skillName]));
         }}
+        onUsePlugin={(pluginId, pluginName) => {
+          setActivePluginTags((prev) =>
+            prev.some((p) => p.id === pluginId) ? prev : [...prev, { id: pluginId, name: pluginName }],
+          );
+          setTimeout(() => textareaRef.current?.focus(), 60);
+        }}
       />
     </div>
+    </MotionConfig>
   );
 }
 

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export type PluginCatalogCategory =
+  | 'Design & Editing'
   | 'Backend & DB'
   | 'Code & Git'
   | 'Auth & Pay'
@@ -38,6 +39,48 @@ export const HORUS_BACKEND_PLUGIN_FILE = path.join(
 );
 
 export const HORUS_PLUGIN_CATALOG: HorusCatalogPluginDef[] = [
+  {
+    id: 'figma',
+    name: 'Figma',
+    category: 'Design & Editing',
+    description: 'Akses file desain Figma, design tokens, komponen UI, ekspor SVG/PNG & inspeksi layer via Figma API.',
+    packages: ['figma-api'],
+    docsUrl: 'https://www.figma.com/developers/api',
+    defaultEnabled: true,
+    configFields: [
+      { key: 'accessToken', label: 'Figma Personal Access Token (Opsional)', placeholder: 'figd_...', secret: true },
+      { key: 'fileKey', label: 'Default File Key (Opsional)', placeholder: 'Contoh: aBcDeF123456' },
+    ],
+    guidance:
+      'Gunakan Figma REST API (`https://api.figma.com/v1/files/:key`) via tool `backend_service_request` bila token dikonfigurasi, atau ubah spesifikasi desain, token warna, tipografi, dan komponen UI menjadi kode React + Tailwind yang presisi.',
+  },
+  {
+    id: 'canva',
+    name: 'Canva',
+    category: 'Design & Editing',
+    description: 'Desain grafis, template media sosial, brand kit, aset & autofill desain via Canva Connect API.',
+    packages: ['@canva/design'],
+    docsUrl: 'https://www.canva.dev/docs/connect/',
+    defaultEnabled: true,
+    configFields: [
+      { key: 'accessToken', label: 'Canva Connect Access Token (Opsional)', placeholder: 'cnv_...', secret: true },
+      { key: 'brandTemplateId', label: 'Brand Template ID (Opsional)', placeholder: 'DAG...' },
+    ],
+    guidance:
+      'Gunakan Canva Connect API (`https://api.canva.com/rest/v1/...`) via `backend_service_request` bila token tersedia, atau bangun editor grafis berbasis kanvas (template, teks, layer, stiker, ekspor PNG/PDF).',
+  },
+  {
+    id: 'capcut',
+    name: 'CapCut',
+    category: 'Design & Editing',
+    description: 'Editor video multi-track & pemroses video nyata (potong klip, ubah rasio 9:16/16:9/1:1, filter warna, teks overlay, kecepatan, audio & ekspor MP4).',
+    packages: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
+    docsUrl: 'https://www.capcut.com',
+    defaultEnabled: true,
+    configFields: [],
+    guidance:
+      'Gunakan tool `capcut_video_edit` untuk langsung mengedit file video yang diunggah di workspace (inspect, trim, aspect_ratio 9:16/16:9/1:1/4:5, filter warna, speed, overlay_text, mute, extract_audio, concat) dan simpan hasilnya di `exports/`. Untuk aplikasi web, bangun UI editor timeline ala CapCut.',
+  },
   {
     id: 'github',
     name: 'GitHub',
@@ -350,6 +393,9 @@ export interface CatalogPluginView {
   docsUrl: string;
   enabled: boolean;
   configured: boolean;
+  oauthSupported: boolean;
+  oauthConnected: boolean;
+  oauthAccount: string;
   configFields: Array<
     PluginConfigField & {
       hasValue: boolean;
@@ -358,6 +404,8 @@ export interface CatalogPluginView {
     }
   >;
 }
+
+export const OAUTH_SUPPORTED_PLUGIN_IDS = new Set(['figma', 'canva', 'github']);
 
 function maskSecret(val: string): string {
   const s = val.trim();
@@ -426,6 +474,9 @@ export function listHorusCatalogPlugins(): CatalogPluginView[] {
       };
     });
     const configured = fields.some((f) => f.hasValue);
+    const oauthSupported = OAUTH_SUPPORTED_PLUGIN_IDS.has(def.id);
+    const oauthAccount = (saved.oauthAccount || '').trim();
+    const oauthConnected = oauthSupported && Boolean(saved.oauthConnected === 'true' || oauthAccount);
 
     return {
       id: def.id,
@@ -436,6 +487,9 @@ export function listHorusCatalogPlugins(): CatalogPluginView[] {
       docsUrl: def.docsUrl,
       enabled: enabledSet.has(def.id),
       configured,
+      oauthSupported,
+      oauthConnected,
+      oauthAccount,
       configFields: fields,
     };
   });
@@ -481,6 +535,50 @@ export function setHorusCatalogPluginState(params: {
   return listHorusCatalogPlugins().find((p) => p.id === def.id) || null;
 }
 
+export function savePluginOAuthCredentials(params: {
+  id: string;
+  tokenField: string;
+  accessToken: string;
+  refreshToken?: string;
+  accountLabel?: string;
+}): CatalogPluginView | null {
+  const def = HORUS_PLUGIN_CATALOG.find((p) => p.id === params.id);
+  if (!def) return null;
+
+  const state = readHorusPluginsState();
+  const nextSet = new Set(state.enabledIds);
+  nextSet.add(def.id);
+
+  const prevFields = { ...(state.configs[def.id] || {}) };
+  prevFields[params.tokenField] = params.accessToken.trim();
+  if (params.refreshToken) {
+    prevFields.oauthRefreshToken = params.refreshToken.trim();
+  }
+  prevFields.oauthConnected = 'true';
+  prevFields.oauthAccount = (params.accountLabel || `${def.name} Account`).trim();
+
+  state.configs[def.id] = prevFields;
+  state.enabledIds = Array.from(nextSet);
+  writeHorusPluginsState(state);
+  return listHorusCatalogPlugins().find((p) => p.id === def.id) || null;
+}
+
+export function clearPluginOAuthCredentials(id: string, tokenField: string): CatalogPluginView | null {
+  const def = HORUS_PLUGIN_CATALOG.find((p) => p.id === id);
+  if (!def) return null;
+
+  const state = readHorusPluginsState();
+  const prevFields = { ...(state.configs[def.id] || {}) };
+  delete prevFields[tokenField];
+  delete prevFields.oauthRefreshToken;
+  delete prevFields.oauthConnected;
+  delete prevFields.oauthAccount;
+
+  state.configs[def.id] = prevFields;
+  writeHorusPluginsState(state);
+  return listHorusCatalogPlugins().find((p) => p.id === def.id) || null;
+}
+
 export function ensureHorusBackendPlugin(): void {
   readHorusPluginsState();
   fs.mkdirSync(path.dirname(HORUS_BACKEND_PLUGIN_FILE), { recursive: true });
@@ -500,10 +598,13 @@ export function ensureHorusBackendPlugin(): void {
 
   const pluginSource = `import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const STATE_FILE = path.join(os.homedir(), ".config", "opencode", "horus-plugins.json");
 
 const CATALOG = ${catalogMeta};
@@ -520,6 +621,8 @@ function loadState() {
 }
 
 const ALLOWED_SERVICE_HOSTS = {
+  figma: ["api.figma.com"],
+  canva: ["api.canva.com"],
   github: ["api.github.com"],
   supabase: [],
   firebase: ["firestore.googleapis.com", "identitytoolkit.googleapis.com"],
@@ -562,7 +665,7 @@ export default (async () => {
                 guidance: item.guidance,
                 configuredFields: configuredKeys,
                 projectUrl: cfg.url || cfg.restUrl || undefined,
-                projectId: cfg.projectId || cfg.accountId || undefined,
+                projectId: cfg.projectId || cfg.accountId || cfg.fileKey || cfg.brandTemplateId || undefined,
                 defaultOwner: cfg.defaultOwner || undefined,
               };
             });
@@ -672,9 +775,9 @@ export default (async () => {
 
       backend_service_request: tool({
         description:
-          "Make an authenticated HTTPS request to an active backend plugin's official API (Stripe, Vercel, Cloudflare, Resend, Neon, Sentry, Clerk, Railway, or configured Upstash REST URL) using credentials saved safely in Horus Plugins.",
+          "Make an authenticated HTTPS request to an active plugin's official API (Figma, Canva, Stripe, Vercel, Cloudflare, Resend, Neon, Sentry, Clerk, Railway, or configured Upstash REST URL) using credentials saved safely in Horus Plugins.",
         args: {
-          pluginId: tool.schema.enum(["stripe", "vercel", "cloudflare", "resend", "neon", "sentry", "clerk", "railway", "upstash"]).describe("Backend plugin id"),
+          pluginId: tool.schema.enum(["figma", "canva", "stripe", "vercel", "cloudflare", "resend", "neon", "sentry", "clerk", "railway", "upstash"]).describe("Backend or design plugin id"),
           url: tool.schema.string().describe("Full official HTTPS API URL for that service"),
           method: tool.schema.enum(["GET", "POST"]).optional().describe("HTTP method (default GET)"),
           bodyJson: tool.schema.string().optional().describe("Optional JSON body"),
@@ -696,15 +799,19 @@ export default (async () => {
             throw new Error("Hostname " + parsed.hostname + " is not allowed for plugin " + args.pluginId);
           }
 
-          const token = cfg.secretKey || cfg.apiKey || cfg.apiToken || cfg.token || cfg.authToken || cfg.restToken || "";
+          const token = cfg.accessToken || cfg.secretKey || cfg.apiKey || cfg.apiToken || cfg.token || cfg.authToken || cfg.restToken || "";
           if (!token) {
             return "Credential untuk plugin " + args.pluginId + " belum diisi di menu + -> Plugin -> Config. Tetap bisa membuatkan kode integrasi SDK yang lengkap dengan .env.example.";
           }
 
           const headers = {
-            Authorization: "Bearer " + token,
             Accept: "application/json",
           };
+          if (args.pluginId === "figma" && token.startsWith("figd_")) {
+            headers["X-Figma-Token"] = token;
+          } else {
+            headers["Authorization"] = "Bearer " + token;
+          }
           if (args.bodyJson) {
             headers["Content-Type"] = "application/json";
           }
@@ -716,6 +823,135 @@ export default (async () => {
           });
           const text = await res.text();
           return "HTTP " + res.status + "\\n" + text.slice(0, 14000);
+        },
+      }),
+
+      capcut_video_edit: tool({
+        description:
+          "Edit real video/audio files inside the workspace using FFmpeg (CapCut plugin): inspect metadata, trim clip, change aspect ratio (9:16, 16:9, 1:1, 4:5), apply color filter, adjust playback speed, overlay text caption, mute, extract audio MP3, or concatenate clips.",
+        args: {
+          action: tool.schema
+            .enum(["inspect", "trim", "aspect_ratio", "filter", "speed", "overlay_text", "mute", "extract_audio", "concat"])
+            .describe("Video editing action to perform"),
+          inputPath: tool.schema.string().describe("Relative workspace path to input media (e.g. 'uploads/video.mp4')"),
+          concatPaths: tool.schema.array(tool.schema.string()).optional().describe("Additional relative video paths for 'concat'"),
+          outputName: tool.schema.string().optional().describe("Optional output filename inside 'exports/' (without path traversal)"),
+          startSec: tool.schema.number().optional().describe("Start time in seconds for 'trim'"),
+          durationSec: tool.schema.number().optional().describe("Clip duration in seconds for 'trim'"),
+          aspectRatio: tool.schema.enum(["9:16", "16:9", "1:1", "4:5"]).optional().describe("Target ratio for 'aspect_ratio'"),
+          filterPreset: tool.schema
+            .enum(["grayscale", "vibrant", "warm", "cool", "cinematic", "vintage", "blur"])
+            .optional()
+            .describe("Color filter preset for 'filter'"),
+          speedFactor: tool.schema.number().optional().describe("Playback speed multiplier (0.5 to 4.0) for 'speed'"),
+          overlayText: tool.schema.string().optional().describe("Caption text for 'overlay_text'"),
+          textPosition: tool.schema.enum(["top", "center", "bottom"]).optional().describe("Text vertical position"),
+        },
+        async execute(args, context) {
+          const baseDir = path.resolve((context && (context.directory || context.worktree)) || process.cwd());
+          const resolveSafe = (rel) => {
+            const cleaned = String(rel || "").replace(/^\\/+/, "");
+            const abs = path.resolve(baseDir, cleaned);
+            if (abs !== baseDir && !abs.startsWith(baseDir + path.sep)) {
+              throw new Error("Path outside workspace is not allowed: " + rel);
+            }
+            return abs;
+          };
+
+          const inputAbs = resolveSafe(args.inputPath);
+          if (!fs.existsSync(inputAbs)) {
+            throw new Error("Input file not found: " + args.inputPath);
+          }
+
+          if (args.action === "inspect") {
+            const { stdout } = await execFileAsync(
+              "ffprobe",
+              ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", inputAbs],
+              { timeout: 30000, maxBuffer: 2 * 1024 * 1024 },
+            );
+            return stdout.slice(0, 14000);
+          }
+
+          const exportsDir = path.resolve(baseDir, "exports");
+          fs.mkdirSync(exportsDir, { recursive: true });
+          const defaultExt = args.action === "extract_audio" ? ".mp3" : ".mp4";
+          const rawOutName = path.basename(String(args.outputName || ("capcut-" + args.action + "-" + Date.now() + defaultExt))).replace(/[^a-zA-Z0-9._-]/g, "_");
+          const safeOutName = rawOutName.includes(".") ? rawOutName : rawOutName + defaultExt;
+          const outputAbs = resolveSafe("exports/" + safeOutName);
+
+          const ffArgs = ["-y"];
+          let tempTextFile = null;
+
+          try {
+            if (args.action === "trim") {
+              const start = Math.max(0, Number(args.startSec || 0));
+              ffArgs.push("-ss", String(start), "-i", inputAbs);
+              if (args.durationSec && Number(args.durationSec) > 0) {
+                ffArgs.push("-t", String(Number(args.durationSec)));
+              }
+              ffArgs.push("-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "aspect_ratio") {
+              const dims = {
+                "9:16": [1080, 1920],
+                "16:9": [1920, 1080],
+                "1:1": [1080, 1080],
+                "4:5": [1080, 1350],
+              }[args.aspectRatio || "9:16"];
+              const vf = "scale=" + dims[0] + ":" + dims[1] + ":force_original_aspect_ratio=decrease,pad=" + dims[0] + ":" + dims[1] + ":(ow-iw)/2:(oh-ih)/2:black,setsar=1";
+              ffArgs.push("-i", inputAbs, "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "filter") {
+              const preset = args.filterPreset || "vibrant";
+              const vfMap = {
+                grayscale: "hue=s=0",
+                vibrant: "eq=saturation=1.45:contrast=1.08",
+                warm: "colorbalance=rs=0.12:gs=0.04:bs=-0.10",
+                cool: "colorbalance=rs=-0.10:gs=0.02:bs=0.14",
+                cinematic: "eq=contrast=1.18:saturation=0.92,colorbalance=rs=-0.04:bs=0.06",
+                vintage: "curves=vintage,eq=contrast=0.95",
+                blur: "boxblur=6:1",
+              };
+              ffArgs.push("-i", inputAbs, "-vf", vfMap[preset], "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "copy", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "speed") {
+              const spd = Math.min(4, Math.max(0.5, Number(args.speedFactor || 1.5)));
+              const pts = (1 / spd).toFixed(4);
+              const atempoFilter = spd <= 2 ? "atempo=" + spd.toFixed(2) : "atempo=2.0,atempo=" + (spd / 2).toFixed(2);
+              ffArgs.push("-i", inputAbs, "-filter_complex", "[0:v]setpts=" + pts + "*PTS[v];[0:a]" + atempoFilter + "[a]", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "fast", "-c:a", "aac", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "overlay_text") {
+              const caption = String(args.overlayText || "").trim() || "CapCut Edit";
+              tempTextFile = path.join(exportsDir, ".caption_" + Date.now() + ".txt");
+              fs.writeFileSync(tempTextFile, caption, "utf8");
+              const yExpr = args.textPosition === "top" ? "h*0.12" : args.textPosition === "center" ? "(h-text_h)/2" : "h*0.82";
+              const escapedFile = tempTextFile.replace(/\\\\/g, "/").replace(/:/g, "\\\\:");
+              const vf = "drawtext=textfile='" + escapedFile + "':fontcolor=white:fontsize=44:borderw=3:bordercolor=black:x=(w-text_w)/2:y=" + yExpr;
+              ffArgs.push("-i", inputAbs, "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "copy", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "mute") {
+              ffArgs.push("-i", inputAbs, "-c:v", "copy", "-an", "-movflags", "+faststart", outputAbs);
+            } else if (args.action === "extract_audio") {
+              ffArgs.push("-i", inputAbs, "-vn", "-c:a", "libmp3lame", "-q:a", "2", outputAbs);
+            } else if (args.action === "concat") {
+              const extraPaths = Array.isArray(args.concatPaths) ? args.concatPaths.map(resolveSafe) : [];
+              const allClips = [inputAbs, ...extraPaths].filter((p) => fs.existsSync(p));
+              if (allClips.length < 2) {
+                throw new Error("Provide at least 2 existing clips (inputPath + concatPaths) for concat.");
+              }
+              tempTextFile = path.join(exportsDir, ".concat_" + Date.now() + ".txt");
+              fs.writeFileSync(tempTextFile, allClips.map((p) => "file '" + p.replace(/'/g, "'\\\\''") + "'").join("\\n"), "utf8");
+              ffArgs.push("-f", "concat", "-safe", "0", "-i", tempTextFile, "-c", "copy", "-movflags", "+faststart", outputAbs);
+            }
+
+            await execFileAsync("ffmpeg", ffArgs, { timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
+            const stat = fs.statSync(outputAbs);
+            return JSON.stringify({
+              ok: true,
+              action: args.action,
+              outputPath: "exports/" + safeOutName,
+              sizeBytes: stat.size,
+            }, null, 2);
+          } finally {
+            if (tempTextFile && fs.existsSync(tempTextFile)) {
+              try { fs.unlinkSync(tempTextFile); } catch {}
+            }
+          }
         },
       }),
     },
