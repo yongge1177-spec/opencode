@@ -12,6 +12,12 @@ import {
   splitImageAlt,
   type ChatImageItem,
 } from './ChatImageGallery';
+import {
+  ChatFileDownloads,
+  extractGeneratedFilesFromToolParts,
+  parseHorusFilesBlock,
+  type ChatFileItem,
+} from './ChatFileDownloads';
 import { PaletteShowcaseCard, UiReferenceCard } from './DesignVisualCards';
 import { PluginLogo } from './PluginLogo';
 
@@ -19,6 +25,7 @@ interface MessageItemProps {
   entry: ChatMessageEntry;
   sourceMessageIds?: string[];
   artifacts: CodeArtifact[];
+  sessionDirectory?: string | null;
   onOpenArtifact: (artifact: CodeArtifact, mode: 'preview' | 'code') => void;
   onOpenThoughts: (messageId: string) => void;
   isStreaming: boolean;
@@ -343,6 +350,18 @@ function describeTool(toolPart: Extract<Part, { type: 'tool' }>, running: boolea
       detail: shortTarget || 'assets',
     };
   }
+  if (name.includes('blender')) {
+    return {
+      prefix: running ? 'Building 3D model' : 'Built 3D model',
+      detail: typeof input.outputName === 'string' && input.outputName ? input.outputName : 'Blender 5.0',
+    };
+  }
+  if (name.includes('share_files')) {
+    return {
+      prefix: running ? 'Preparing files' : 'Prepared files',
+      detail: 'download',
+    };
+  }
   if (name.includes('check_web_project')) {
     return {
       prefix: running ? 'Verifying project' : 'Verified project',
@@ -564,6 +583,7 @@ export function MessageItem({
   entry,
   sourceMessageIds,
   artifacts,
+  sessionDirectory,
   onOpenArtifact,
   onOpenThoughts,
   isStreaming,
@@ -573,29 +593,31 @@ export function MessageItem({
   disableInteractiveActions = false,
 }: MessageItemProps) {
   const [zipLoading, setZipLoading] = useState(false);
-  const isUser = entry.info.role === 'user';
-  const textParts = entry.parts.filter(
-    (p): p is Extract<Part, { type: 'text' }> => p.type === 'text' && Boolean(p.text) && !p.synthetic,
+  const safeParts = Array.isArray(entry?.parts) ? entry.parts : [];
+  const entryId = entry?.info?.id || '';
+  const isUser = entry?.info?.role === 'user';
+  const textParts = safeParts.filter(
+    (p): p is Extract<Part, { type: 'text' }> => p?.type === 'text' && Boolean(p.text) && !p.synthetic,
   );
   const idSet = useMemo(
-    () => new Set(sourceMessageIds && sourceMessageIds.length > 0 ? sourceMessageIds : [entry.info.id]),
-    [sourceMessageIds, entry.info.id],
+    () => new Set(sourceMessageIds && sourceMessageIds.length > 0 ? sourceMessageIds : entryId ? [entryId] : []),
+    [sourceMessageIds, entryId],
   );
   const messageArtifacts = artifacts.filter((a) => idSet.has(a.messageId));
 
   const statusInfo = useMemo(
-    () => formatStatusLine(entry.parts, isStreaming),
-    [entry.parts, isStreaming],
+    () => formatStatusLine(safeParts, isStreaming),
+    [safeParts, isStreaming],
   );
   const agentActivity = useMemo(
-    () => summarizeAgentActivity(entry.parts, isStreaming),
-    [entry.parts, isStreaming],
+    () => summarizeAgentActivity(safeParts, isStreaming),
+    [safeParts, isStreaming],
   );
 
   if (isUser) {
     const rawUserText = textParts.map((p) => p.text).join('\n').trim();
-    const fileParts = entry.parts.filter(
-      (p): p is Extract<Part, { type: 'file' }> => p.type === 'file',
+    const fileParts = safeParts.filter(
+      (p): p is Extract<Part, { type: 'file' }> => p?.type === 'file',
     );
     const imageFiles = fileParts.filter((f) => f.mime?.startsWith('image/') && f.url);
     const otherFiles = fileParts.filter((f) => !f.mime?.startsWith('image/'));
@@ -836,6 +858,28 @@ export function MessageItem({
     );
   }
 
+  const downloadFiles = useMemo(() => {
+    const merged = new Map<string, ChatFileItem>();
+    for (const part of textParts) {
+      const regex = /```horus-files[^\n]*\n([\s\S]*?)```/gi;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(part.text || '')) !== null) {
+        for (const item of parseHorusFilesBlock(m[1] || '')) {
+          merged.set(item.path, item);
+        }
+      }
+    }
+    for (const item of extractGeneratedFilesFromToolParts(safeParts)) {
+      const existing = merged.get(item.path);
+      if (!existing) {
+        merged.set(item.path, item);
+      } else if (!existing.size && item.size) {
+        merged.set(item.path, { ...existing, size: item.size });
+      }
+    }
+    return Array.from(merged.values());
+  }, [textParts, safeParts]);
+
   const primaryPreview = messageArtifacts.find((a) => a.isPreviewable) || null;
   const primaryArtifact = primaryPreview || messageArtifacts[0] || null;
 
@@ -969,19 +1013,23 @@ export function MessageItem({
           <div key={part.id} className="space-y-2.5">
             {segments.map((seg, idx) => {
               if (seg.type === 'markdown') {
-                const unclosedIdx = seg.content.search(/```horus-(?:ui|palette|images)\b/i);
+                const unclosedIdx = seg.content.search(/```horus-(?:ui|palette|images|files)\b/i);
                 if (unclosedIdx !== -1) {
                   const before = seg.content.slice(0, unclosedIdx);
-                  const isImages = /```horus-images\b/i.test(seg.content.slice(unclosedIdx));
+                  const tail = seg.content.slice(unclosedIdx);
+                  const isImages = /```horus-images\b/i.test(tail);
+                  const isFiles = /```horus-files\b/i.test(tail);
                   return (
                     <div key={idx} className="space-y-2.5">
                       {before.trim() && <MarkdownBlock text={before} />}
                       <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-3.5 py-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
                         <DottedSpinner active />
                         <span>
-                          {isImages
-                            ? 'Menyiapkan galeri gambar referensi...'
-                            : 'Menyiapkan referensi visual UI & palet warna...'}
+                          {isFiles
+                            ? 'Menyiapkan file hasil untuk didownload...'
+                            : isImages
+                              ? 'Menyiapkan galeri gambar referensi...'
+                              : 'Menyiapkan referensi visual UI & palet warna...'}
                         </span>
                       </div>
                     </div>
@@ -989,6 +1037,11 @@ export function MessageItem({
                 }
                 if (!seg.content.trim()) return null;
                 return <MarkdownBlock key={idx} text={seg.content} />;
+              }
+
+              if (seg.language === 'horus-files') {
+                // Rendered cleanly once at the end of the assistant message via ChatFileDownloads
+                return null;
               }
 
               if (seg.language === 'horus-images') {
@@ -1037,6 +1090,11 @@ export function MessageItem({
           </div>
         );
       })}
+
+      {/* Downloadable Output Files (3D Models .glb/.blend/.obj/.stl, Renders, Exports) at the end of chat */}
+      {!isStreaming && downloadFiles.length > 0 && (
+        <ChatFileDownloads items={downloadFiles} sessionDirectory={sessionDirectory} />
+      )}
 
       {/* Minimal Pill Row ONLY when build artifacts are ready (no heavy cards) */}
       {!isStreaming && primaryArtifact && (

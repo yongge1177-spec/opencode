@@ -233,6 +233,21 @@ export function WorkspacePanel({
     setSelectedFilePath(node.path);
     setLoadingFileContent(true);
     try {
+      const isRichOrBinaryDoc = /\.(pdf|docx?|odt|rtf|xlsx?|xlsm|xlsb|ods|pptx?|odp|epub|zip|apk|jar|aab|ipa|tar|gz|tgz|db|sqlite3?|mp3|wav|m4a|ogg|flac|aac|mp4|mov|webm|mkv|avi|png|jpe?g|gif|webp|bmp|ico|tiff?|avif|heic|exe|bin|wasm|so)$/i.test(
+        node.name,
+      );
+      if (isRichOrBinaryDoc) {
+        const res = await fetch('/api/workspace/analyze-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ directory: sessionDirectory, filePath: node.path }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { report?: string };
+          setSelectedFileContent(data.report || '// No readable content extracted');
+          return;
+        }
+      }
       const res = await opencode.file.read({
         query: { path: node.path, directory: sessionDirectory },
       });
@@ -313,19 +328,20 @@ export function WorkspacePanel({
                 <motion.button
                   key={tab.id}
                   type="button"
-                  whileTap={{ scale: 0.95 }}
+                  whileHover={{ scale: active ? 1 : 1.03 }}
+                  whileTap={{ scale: 0.94 }}
                   onClick={() => onTabChange(tab.id)}
-                  className={`relative inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                  className={`relative inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors ${
                     active
-                      ? 'text-white dark:text-zinc-900'
-                      : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                      ? 'text-white'
+                      : 'bg-[#F4F4F5] text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId="ws-tab-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
+                      transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
+                      className="absolute inset-0 rounded-full bg-zinc-900 shadow-sm"
                     />
                   )}
                   <Icon className="relative z-10 h-3.5 w-3.5" />
@@ -334,8 +350,8 @@ export function WorkspacePanel({
                     <span
                       className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
                         active
-                          ? 'bg-white/20 dark:bg-zinc-900/15'
-                          : 'bg-zinc-200/80 dark:bg-zinc-800'
+                          ? 'bg-white/20'
+                          : 'bg-zinc-200/80 text-zinc-700'
                       }`}
                     >
                       {tab.count}
@@ -856,6 +872,21 @@ export function WorkspacePanel({
                     <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-xs font-mono">
                       <span className="truncate text-zinc-300">{selectedFilePath}</span>
                       <div className="flex items-center gap-1.5">
+                        {onQuickRevision && (
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.93 }}
+                            onClick={() =>
+                              onQuickRevision(
+                                `Tolong analisis isi file "${selectedFilePath}" secara lengkap menggunakan analyze_file, lalu jelaskan isi, struktur, dan temuan pentingnya.`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-full bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            Analisis
+                          </motion.button>
+                        )}
                         {/\.(html?|svg)$/i.test(selectedFilePath) && (
                           <motion.button
                             type="button"

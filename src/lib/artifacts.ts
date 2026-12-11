@@ -76,20 +76,30 @@ function isPreviewableCode(lang: string, code: string): boolean {
 }
 
 export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): CodeArtifact[] {
+  if (!Array.isArray(messages)) return [];
   const artifacts: CodeArtifact[] = [];
   const seenKey = new Set<string>();
   let counter = 0;
 
   for (const entry of messages) {
-    if (entry.info.role !== 'assistant') continue;
+    if (!entry?.info || entry.info.role !== 'assistant') continue;
+    const parts = Array.isArray(entry.parts) ? entry.parts : [];
 
-    for (const part of entry.parts) {
+    for (const part of parts) {
+      if (!part) continue;
       if (part.type === 'text' && part.text) {
         const regex = /```([a-zA-Z0-9_+-]*)(?:\s+([^\n]+))?\n([\s\S]*?)```/g;
         let match: RegExpExecArray | null;
         while ((match = regex.exec(part.text)) !== null) {
           const lang = normalizeLang(match[1] || '');
-          if (lang === 'horus-ui' || lang === 'horus-palette') continue;
+          if (
+            lang === 'horus-ui' ||
+            lang === 'horus-palette' ||
+            lang === 'horus-files' ||
+            lang === 'horus-images'
+          ) {
+            continue;
+          }
           const hintTitle = (match[2] || '').trim();
           const code = match[3] || '';
           if (code.trim().length < 20) continue;
@@ -111,9 +121,9 @@ export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): Code
           });
           counter += 1;
         }
-      } else if (part.type === 'tool' && part.state.status === 'completed') {
+      } else if (part.type === 'tool' && part.state?.status === 'completed') {
         const toolName = (part.tool || '').toLowerCase();
-        const input = part.state.input || {};
+        const input = part.state?.input || {};
         const filePath =
           typeof input.filePath === 'string'
             ? input.filePath

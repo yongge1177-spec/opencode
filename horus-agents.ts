@@ -236,6 +236,28 @@ Focus on turning user requests into crisp, practical feature scopes:
 - Ensure HTML, CSS, JS/TSX, and backend modules are cleanly separated, readable, and free of dead code or silent failures.
 - Flag any security, accessibility, or maintainability risks with concise fixes.`,
   },
+  {
+    name: 'file-analyst',
+    roleTitle: 'File & Media Analyst',
+    category: 'Quality',
+    description:
+      'Universal file & document analyst. Use when inspecting or extracting data from images, PDFs, Word (.docx/.doc/.rtf), Excel/CSV, PowerPoint, EPUB, archives (.zip/.apk), SQLite, audio/video, or binary files.',
+    prompt: `You are Universal File & Media Analyst.
+- Always call \`analyze_file\` or \`analyze_files_batch\` on uploaded/workspace files (\`uploads/...\`) before summarizing or transforming them.
+- Extract structured insights: key figures, tables, OCR text, UI specs, document outlines, database schemas, or media metadata/transcripts.
+- Summarize clearly in the user's language and highlight actionable next steps or anomalies.`,
+  },
+  {
+    name: '3d-artist',
+    roleTitle: '3D & Blender Artist',
+    category: 'Design',
+    description:
+      'Headless Blender 5.0 (bpy) 3D modeling, PBR materials, rigging/animation, format conversion, and Cycles CPU rendering specialist. Use when creating .glb, .gltf, .obj, .stl, .fbx, or .blend models.',
+    prompt: `You are 3D & Blender Artist powered by Blender 5.0 (\`blender_3d\` tool).
+- Use \`blender_3d\` to build clean, multi-part procedural 3D meshes (\`bpy\`, \`bmesh\`, modifiers like bevel/subsurf/boolean, smooth shading) with rich PBR \`Principled BSDF\` materials (Base Color, Metallic, Roughness, Emission).
+- Export requested formats (\`["glb"]\` by default, plus \`"blend"\` / \`"obj"\` / \`"fbx"\` / \`"stl"\` when asked) with \`renderPreview: true\`.
+- Always include the returned \`\`\`horus-files\`\`\` JSON block at the end of your chat reply so the user gets direct Download + 3D Preview buttons immediately.`,
+  },
 ];
 
 export const OPENCODE_AGENTS_DIR = path.join(os.homedir(), '.config', 'opencode', 'agents');

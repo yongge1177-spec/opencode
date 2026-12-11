@@ -30,6 +30,12 @@ import {
   inspectWebsite,
   searchInternetImages,
 } from './horus-web-tools';
+import { analyzeWorkspaceFile } from './horus-file-analyzer';
+import {
+  isBlenderRuntimeAvailable,
+  runBlenderJob,
+  type BlenderExportFormat,
+} from './horus-blender';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -1011,6 +1017,87 @@ export default (async () => {
           );
         },
       }),
+
+      analyze_file: tool({
+        description:
+          "Deeply read and analyze ANY file inside the workspace: images (PNG/JPG/WebP/GIF/SVG with OCR & visual breakdown), PDFs (text, tables, outline, forms, scanned OCR), Word (.docx/.doc/.odt/.rtf), Excel/CSV (.xlsx/.xls/.ods/.csv), PowerPoint (.pptx/.odp), EPUB, archives (.zip/.apk/.jar/.tar.gz), SQLite (.db/.sqlite), audio/video (.mp3/.wav/.mp4 with ffprobe + transcription), code/JSON/logs, or arbitrary binaries.",
+        args: {
+          filePath: tool.schema.string().describe("Relative file path inside workspace, e.g. 'uploads/report.pdf' or 'uploads/photo.png'"),
+          question: tool.schema.string().optional().describe("Optional specific question or extraction goal (e.g. 'Summarize financials', 'Transcribe text from image', 'Extract table 2')"),
+          maxChars: tool.schema.number().optional().describe("Optional character limit (default 32000, max 100000)"),
+          offsetLine: tool.schema.number().optional().describe("Optional start line for large text/code files (default 1)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/analyze-file", {
+            directory: context.directory,
+            filePath: args.filePath,
+            question: args.question,
+            maxChars: args.maxChars,
+            offsetLine: args.offsetLine,
+          }, 45000);
+          return data.report;
+        },
+      }),
+
+      analyze_files_batch: tool({
+        description:
+          "Analyze multiple uploaded or workspace files in parallel (up to 10 files at once)—works across images, PDFs, Word, Excel, PowerPoint, ZIP/APK, SQLite, audio/video, and text/code.",
+        args: {
+          filePaths: tool.schema.array(tool.schema.string()).describe("List of relative file paths inside workspace (max 10)"),
+          question: tool.schema.string().optional().describe("Optional shared analysis question across all files"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/analyze-files-batch", {
+            directory: context.directory,
+            filePaths: (args.filePaths || []).slice(0, 10),
+            question: args.question,
+          }, 60000);
+          return data.report;
+        },
+      }),
+
+      blender_3d: tool({
+        description:
+          "Run headless Blender 5.0 (bpy / bmesh / Principled BSDF / Cycles CPU) to build, modify, or convert 3D models and scenes, then export real downloadable files (.glb, .gltf, .obj, .stl, .fbx, .ply, .blend) plus optional Cycles CPU PNG preview into exports/. Returns generated file paths and a ready-to-render \`\`\`horus-files\`\`\` block so the user can download and preview 3D models at the end of chat.",
+        args: {
+          script: tool.schema.string().optional().describe("Python bpy/bmesh script to create or modify the 3D scene (bpy, bmesh, math, mathutils, os are pre-imported; scene starts clean or loads inputFile)."),
+          inputFile: tool.schema.string().optional().describe("Optional existing workspace 3D file (.blend, .glb, .gltf, .obj, .fbx, .stl, .ply) to open/convert/modify before running script"),
+          outputName: tool.schema.string().optional().describe("Base output filename stem without extension (e.g. 'sports-car' -> exports/sports-car.glb)"),
+          exportFormats: tool.schema
+            .array(tool.schema.enum(["glb", "gltf", "obj", "stl", "fbx", "ply", "blend"]))
+            .optional()
+            .describe("Export formats (default ['glb'])"),
+          renderPreview: tool.schema.boolean().optional().describe("Render a Cycles CPU studio PNG preview to exports/<outputName>-preview.png (default true)"),
+          previewSamples: tool.schema.number().optional().describe("Cycles CPU samples (4-48, default 12)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/blender-run", {
+            directory: context.directory,
+            script: args.script || "",
+            inputFile: args.inputFile,
+            outputName: args.outputName || "horus-model",
+            exportFormats: args.exportFormats || ["glb"],
+            renderPreview: args.renderPreview !== false,
+            previewSamples: args.previewSamples,
+          }, 180000);
+          return data.report;
+        },
+      }),
+
+      share_files: tool({
+        description:
+          "Prepare downloadable file cards for ANY generated files in the workspace (e.g. exports/*.glb, *.blend, *.obj, *.pdf, *.docx, *.xlsx, *.zip, *.png) so you can place the \`\`\`horus-files\`\`\` block at the end of your chat reply for instant 1-tap user download.",
+        args: {
+          filePaths: tool.schema.array(tool.schema.string()).describe("Relative file paths inside workspace to share at the end of chat (max 15)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/share-files", {
+            directory: context.directory,
+            filePaths: (args.filePaths || []).slice(0, 15),
+          }, 15000);
+          return data.report;
+        },
+      }),
     },
   };
 }) satisfies Plugin;
@@ -1397,6 +1484,205 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  app.post('/api/agent/analyze-file', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath.trim() : '';
+      if (!filePath) {
+        res.status(400).json({ error: 'Missing filePath parameter' });
+        return;
+      }
+      const question = typeof req.body?.question === 'string' ? req.body.question : undefined;
+      const maxChars = req.body?.maxChars !== undefined ? Number(req.body.maxChars) : undefined;
+      const offsetLine = req.body?.offsetLine !== undefined ? Number(req.body.offsetLine) : undefined;
+      const ready = await ensureUpstreamReady(5000);
+
+      const result = await analyzeWorkspaceFile({
+        baseDir,
+        filePath,
+        question,
+        maxChars,
+        offsetLine,
+        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined,
+        opencodeAuthHeader: getUpstreamAuthHeader(),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to analyze file',
+      });
+    }
+  });
+
+  app.post('/api/agent/analyze-files-batch', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const filePaths = Array.isArray(req.body?.filePaths)
+        ? req.body.filePaths.filter((p: unknown): p is string => typeof p === 'string' && Boolean(p.trim())).slice(0, 10)
+        : [];
+      if (filePaths.length === 0) {
+        res.status(400).json({ error: 'Provide at least one filePath in filePaths' });
+        return;
+      }
+      const question = typeof req.body?.question === 'string' ? req.body.question : undefined;
+      const ready = await ensureUpstreamReady(5000);
+      const opencodeBaseUrl = ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined;
+      const opencodeAuthHeader = getUpstreamAuthHeader();
+
+      const settled = await Promise.allSettled(
+        filePaths.map((fp: string) =>
+          analyzeWorkspaceFile({
+            baseDir,
+            filePath: fp,
+            question,
+            maxChars: 12000,
+            opencodeBaseUrl,
+            opencodeAuthHeader,
+          }),
+        ),
+      );
+
+      const blocks = settled.map((item, idx) => {
+        if (item.status === 'fulfilled') {
+          return item.value.report;
+        }
+        return `=== FILE ANALYSIS FAILED: ${filePaths[idx]} ===\nError: ${
+          item.reason instanceof Error ? item.reason.message : String(item.reason)
+        }`;
+      });
+      res.json({
+        count: filePaths.length,
+        report: blocks.join('\n\n' + '='.repeat(48) + '\n\n'),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to analyze batch files',
+      });
+    }
+  });
+
+  app.post('/api/agent/blender-run', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const script = typeof req.body?.script === 'string' ? req.body.script : '';
+      const inputFile = typeof req.body?.inputFile === 'string' ? req.body.inputFile.trim() : undefined;
+      const outputName = typeof req.body?.outputName === 'string' ? req.body.outputName.trim() : 'horus-model';
+      const exportFormats = Array.isArray(req.body?.exportFormats)
+        ? (req.body.exportFormats as BlenderExportFormat[])
+        : (['glb'] as BlenderExportFormat[]);
+      const renderPreview = req.body?.renderPreview !== false;
+      const previewSamples =
+        req.body?.previewSamples !== undefined ? Number(req.body.previewSamples) : undefined;
+
+      if (!isBlenderRuntimeAvailable()) {
+        res.status(503).json({ error: 'Blender runtime is not installed on this server.' });
+        return;
+      }
+
+      const result = await runBlenderJob({
+        baseDir,
+        script,
+        inputFile,
+        outputName,
+        exportFormats,
+        renderPreview,
+        previewSamples,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to execute Blender 3D job',
+      });
+    }
+  });
+
+  app.post('/api/agent/share-files', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const rawPaths = Array.isArray(req.body?.filePaths)
+        ? req.body.filePaths.filter((p: unknown): p is string => typeof p === 'string' && Boolean(p.trim())).slice(0, 15)
+        : [];
+      const verified: Array<{ name: string; path: string; size: number; kind: '3d' | 'image' | 'file' }> = [];
+      const missing: string[] = [];
+
+      for (const rel of rawPaths) {
+        const cleaned = rel.trim().replace(/^\.\//, '');
+        const safe = resolveSafePath(baseDir, cleaned);
+        if (!safe || !fs.existsSync(safe) || !fs.statSync(safe).isFile()) {
+          missing.push(rel);
+          continue;
+        }
+        const stat = fs.statSync(safe);
+        const ext = (path.extname(safe).slice(1) || '').toLowerCase();
+        const kind: '3d' | 'image' | 'file' = ['glb', 'gltf', 'obj', 'fbx', 'stl', 'ply', 'blend', 'usdz', 'dae'].includes(ext)
+          ? '3d'
+          : ['png', 'jpg', 'jpeg', 'webp', 'svg'].includes(ext)
+            ? 'image'
+            : 'file';
+        verified.push({
+          name: path.basename(safe),
+          path: path.relative(baseDir, safe).replace(/\\/g, '/'),
+          size: stat.size,
+          kind,
+        });
+      }
+
+      if (verified.length === 0) {
+        res.status(404).json({
+          error: missing.length > 0 ? `Files not found: ${missing.join(', ')}` : 'No valid filePaths provided.',
+        });
+        return;
+      }
+
+      const block = `\`\`\`horus-files\n${JSON.stringify(verified, null, 2)}\n\`\`\``;
+      const reportLines = [
+        `Verified ${verified.length} workspace file(s) for chat download:`,
+        ...verified.map((v) => `- ${v.path} (${v.size} bytes)`),
+        ...(missing.length > 0 ? [`Missing: ${missing.join(', ')}`] : []),
+        '',
+        'Include this exact block at the end of your chat message:',
+        block,
+      ];
+      res.json({ ok: true, files: verified, missing, horusFilesBlock: block, report: reportLines.join('\n') });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to prepare downloadable files',
+      });
+    }
+  });
+
+  app.post('/api/workspace/analyze-file', agentJson, async (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory);
+      if (!baseDir) {
+        res.status(400).json({ error: 'Invalid workspace directory' });
+        return;
+      }
+      const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath.trim() : '';
+      if (!filePath) {
+        res.status(400).json({ error: 'Missing filePath' });
+        return;
+      }
+      const ready = await ensureUpstreamReady(5000);
+      const result = await analyzeWorkspaceFile({
+        baseDir,
+        filePath,
+        maxChars: 24000,
+        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined,
+        opencodeAuthHeader: getUpstreamAuthHeader(),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to analyze workspace file',
+      });
+    }
+  });
+
   app.get('/api/workspace/download-zip', async (req, res) => {
     try {
       const baseDir = resolveSessionBaseDir(req.query.dir);
@@ -1441,6 +1727,59 @@ async function bootstrap(): Promise<void> {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to create ZIP archive',
+      });
+    }
+  });
+
+  app.get('/api/workspace/file', (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.query.dir) || WORKSPACE_ROOT;
+      const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+      if (!rawPath) {
+        res.status(400).json({ error: 'Missing path parameter' });
+        return;
+      }
+      const cleanRel = rawPath.replace(/^\.\//, '');
+      const safeFile = resolveSafePath(baseDir, cleanRel);
+      if (!safeFile || !fs.existsSync(safeFile) || !fs.statSync(safeFile).isFile()) {
+        res.status(404).json({ error: 'File not found in workspace' });
+        return;
+      }
+
+      const filename = path.basename(safeFile);
+      const ext = path.extname(filename).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.glb': 'model/gltf-binary',
+        '.gltf': 'model/gltf+json',
+        '.obj': 'text/plain; charset=utf-8',
+        '.mtl': 'text/plain; charset=utf-8',
+        '.stl': 'model/stl',
+        '.ply': 'application/octet-stream',
+        '.fbx': 'application/octet-stream',
+        '.blend': 'application/octet-stream',
+        '.usdz': 'model/vnd.usdz+zip',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.svg': 'image/svg+xml',
+        '.pdf': 'application/pdf',
+        '.zip': 'application/zip',
+        '.json': 'application/json; charset=utf-8',
+      };
+      const contentType = mimeMap[ext] || 'application/octet-stream';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+      if (req.query.download === '1' || req.query.download === 'true') {
+        const safeDownloadName = filename.replace(/["\\\r\n]/g, '_');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+      }
+
+      res.sendFile(safeFile);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to serve workspace file',
       });
     }
   });

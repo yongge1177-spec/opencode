@@ -40,7 +40,7 @@ function renderBoldInline(text: string) {
 
 export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProps) {
   const timeline = useMemo(() => {
-    if (!entry) {
+    if (!entry || !Array.isArray(entry.parts)) {
       return {
         thoughtBlocks: [] as string[],
         toolRows: [] as GroupedToolRow[],
@@ -52,6 +52,7 @@ export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProp
     const toolParts: Extract<Part, { type: 'tool' }>[] = [];
 
     for (const part of entry.parts) {
+      if (!part) continue;
       if (part.type === 'reasoning' && part.text?.trim()) {
         reasoningTexts.push(part.text.trim());
       } else if (part.type === 'tool') {
@@ -73,7 +74,7 @@ export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProp
     for (const tool of toolParts) {
       const name = (tool.tool || '').toLowerCase();
       if (name === 'task' || name.includes('subagent') || name.endsWith('_task')) {
-        const input = tool.state.input || {};
+        const input = tool.state?.input || {};
         const subagent =
           typeof input.subagent_type === 'string'
             ? input.subagent_type

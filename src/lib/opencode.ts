@@ -32,6 +32,17 @@ export interface ChatMessageEntry {
   parts: Part[];
 }
 
+export interface ModelCapabilities {
+  reasoning: boolean;
+  attachment: boolean;
+  toolcall: boolean;
+  text: boolean;
+  image: boolean;
+  pdf: boolean;
+  audio: boolean;
+  video: boolean;
+}
+
 export interface ModelOption {
   providerID: string;
   providerName: string;
@@ -41,6 +52,9 @@ export interface ModelOption {
   brand: BrandId;
   connected: boolean;
   isFree: boolean;
+  status?: string;
+  contextLimit: number;
+  capabilities: ModelCapabilities;
 }
 
 const OPENCODE_BASE_URL =
@@ -80,6 +94,24 @@ export function extractModelOptions(providerData: ProviderListResponse | null): 
       const outputCost = model.cost?.output ?? 0;
       const modelID = model.id || modelKey;
       const modelName = model.name || modelID;
+      const rawCaps = (model as {
+        capabilities?: {
+          reasoning?: boolean;
+          attachment?: boolean;
+          toolcall?: boolean;
+          input?: {
+            text?: boolean;
+            image?: boolean;
+            pdf?: boolean;
+            audio?: boolean;
+            video?: boolean;
+          };
+        };
+        limit?: { context?: number };
+      }).capabilities;
+      const rawLimit = (model as { limit?: { context?: number } }).limit;
+      const inputCaps = rawCaps?.input;
+
       options.push({
         providerID: provider.id,
         providerName: provider.name || provider.id,
@@ -89,6 +121,18 @@ export function extractModelOptions(providerData: ProviderListResponse | null): 
         brand: detectModelBrand(provider.id, modelID, modelName),
         connected: isConnected,
         isFree: inputCost === 0 && outputCost === 0,
+        status: model.status,
+        contextLimit: rawLimit?.context ?? 128_000,
+        capabilities: {
+          reasoning: Boolean(rawCaps?.reasoning),
+          attachment: Boolean(rawCaps?.attachment),
+          toolcall: rawCaps?.toolcall !== false,
+          text: inputCaps?.text !== false,
+          image: Boolean(inputCaps?.image),
+          pdf: Boolean(inputCaps?.pdf),
+          audio: Boolean(inputCaps?.audio),
+          video: Boolean(inputCaps?.video),
+        },
       });
     }
   }

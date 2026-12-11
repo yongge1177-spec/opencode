@@ -31,7 +31,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BrandLogo, getBrandMeta } from './components/BrandLogo';
 import {
   ExtensionsSheet,
   type OpenCodeAgentItem,
@@ -39,6 +38,8 @@ import {
   type OpenCodePluginItem,
 } from './components/ExtensionsSheet';
 import { HorusLogo } from './components/HorusLogo';
+import { HorusModelAvatar, HorusModelWordmark } from './components/HorusModelAvatar';
+import { HorusTitleImage } from './components/HorusTitleImage';
 import { InteractivePromptCard } from './components/InteractivePromptCard';
 import { MessageItem } from './components/MessageItem';
 import { MiniTerminalPreview } from './components/MiniTerminalPreview';
@@ -53,6 +54,11 @@ import {
   extractArtifactsFromMessages,
   type CodeArtifact,
 } from './lib/artifacts';
+import {
+  getHorusModelSpec,
+  isHorusModelId,
+  resolveHorusRoute,
+} from './lib/horusRouter';
 import {
   extractModelOptions,
   listPendingPermissions,
@@ -95,6 +101,23 @@ function formatFileSize(bytes: number): string {
   return `${mb < 100 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
+function sanitizeChatMessages(raw: unknown): ChatMessageEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: ChatMessageEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ChatMessageEntry>;
+    if (!candidate.info || typeof candidate.info.id !== 'string' || typeof candidate.info.role !== 'string') {
+      continue;
+    }
+    valid.push({
+      info: candidate.info,
+      parts: Array.isArray(candidate.parts) ? candidate.parts.filter(Boolean) : [],
+    });
+  }
+  return valid;
+}
+
 interface IdeaPreset {
   id: string;
   label: string;
@@ -104,13 +127,6 @@ interface IdeaPreset {
 }
 
 const ALL_IDEA_PRESETS: IdeaPreset[] = [
-  {
-    id: 'runner',
-    label: 'Endless runner',
-    prompt: 'Build a smooth mobile-friendly Endless Runner HTML5 canvas game split cleanly into index.html, styles.css, and app.js with touch jump controls, score tracker, and crisp minimalist visuals.',
-    icon: Gamepad2,
-    accent: 'text-emerald-600',
-  },
   {
     id: 'portfolio',
     label: 'Portfolio web',
@@ -133,35 +149,32 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
     accent: 'text-amber-600',
   },
   {
-    id: 'music',
-    label: 'Beat maker',
-    prompt: 'Build a playable Web Audio step sequencer & beat maker web app split cleanly into index.html, styles.css, and app.js with touch pads, tempo slider, and visual pulse.',
-    icon: Music,
-    accent: 'text-rose-600',
+    id: 'notes',
+    label: 'Notes & Tasks',
+    prompt: 'Build a fast, clean local notes and task manager web app split cleanly into index.html, styles.css, and app.js with category filters, search, and local persistence.',
+    icon: Archive,
+    accent: 'text-emerald-600',
   },
 ];
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
-    'You are Horus, a senior mobile-first software and web builder with deep live internet superpowers:\n' +
+    'You are Horus, a senior mobile-first software, 3D, and web builder with deep live internet, Blender 5.0 3D modeling, & universal file-analysis superpowers:\n' +
+    '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `@3d-artist`, `share_files`): Build procedural 3D meshes, characters, props, vehicles, and scenes with Blender 5.0 (`bpy` / `bmesh` / PBR `Principled BSDF` / Cycles CPU preview), convert 3D assets, and export `.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.ply`, or `.blend` into `exports/`. Whenever you generate ANY downloadable file (3D `.glb`/`.blend`/`.obj`/`.stl`/`.fbx`, PDF, Word, Excel, ZIP, rendered PNG), ALWAYS include the ```horus-files JSON block returned by `blender_3d` or `share_files` at the very end of your chat response so the user gets direct 1-tap Download & 3D Preview cards.\n' +
+    '- UNIVERSAL FILE & MEDIA ANALYSIS (`analyze_file`, `analyze_files_batch`): Deeply inspect and extract content from ANY uploaded or workspace file—images (PNG/JPG/WebP/SVG with OCR & visual breakdown), PDFs (text, tables, outline, forms, scanned OCR), Word (`.docx`/`.doc`/`.odt`/`.rtf`), Excel/CSV (`.xlsx`/`.xls`/`.ods`/`.csv`), PowerPoint (`.pptx`/`.odp`), EPUB, archives (`.zip`/`.apk`/`.jar`/`.tar.gz`), SQLite (`.db`/`.sqlite`), audio/video (`.mp3`/`.wav`/`.mp4` via ffprobe + transcription), code, logs, or unknown binaries.\n' +
     '- FULL WEBSITE INSPECTION (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts", `browse_search`): Inspect any public website completely—DOM structure, raw HTML, inline & linked external CSS stylesheets, inline & external JavaScript files, design tokens (colors, CSS variables, fonts), and hydration payloads (`__NEXT_DATA__`, `__PWS_DATA__`, JSON-LD).\n' +
     '- ASSET EXTRACTION & BATCH DOWNLOAD (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`): Scan any website + its CSS for images, srcset, CSS background URLs, favicons, inline `<svg>`, and fonts, then download them in parallel directly into `./assets/`.\n' +
     '- INTERNET & PINTEREST IMAGE SEARCH + CHAT SHARING (`search_images`): Search real photos, design inspirations, and Pinterest pins (`source: "pinterest"|"all"|"web"|"stock"`). Whenever sharing visuals or references in chat, render them directly using a fenced ```horus-images JSON block (`[{"title":"...","url":"https://...","source":"...","sourceUrl":"..."}]`) or Markdown `![Title | Source](url)`.\n' +
-    '- SPECIALIST SQUAD: Coordinate our 20 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.',
+    '- SPECIALIST SQUAD: Coordinate our 22 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @3d-artist, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer, @file-analyst) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.',
   fast:
-    'You are Horus, a fast and capable AI engineering assistant with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable" to see HTML, CSS, JS, and DOM), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name). When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
+    'You are Horus, a fast and capable AI engineering, Blender 5.0 3D (`blender_3d`), & universal file-analysis assistant (`analyze_file`, `analyze_files_batch` for images, PDF, Word `.docx`/`.doc`/`.rtf`, Excel/CSV, PowerPoint, EPUB, ZIP/APK/TAR, SQLite, audio/video, and any binary/code file) with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable"), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name, including @3d-artist and @file-analyst). Whenever generating downloadable files (`.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.blend`, `.png`, `.pdf`, `.zip`, etc.), ALWAYS call `blender_3d` or `share_files` and include the ```horus-files block at the end of your reply so the user can download immediately. When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
   plan:
-    'You are Horus in Interactive UI & Architecture Planning mode (do NOT write project files yet or download asset files). You CAN use `browse_search`, `inspect_website`, and `search_images` (including `source: "pinterest"`) to gather real design references and share visual examples via ```horus-images when helpful. When the user proposes an app or website idea, guide them visually in two clear phases:\n1. VISUAL EXPLORATION: Present 2-3 distinct visual UI layout references using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks containing compact, clean, self-contained HTML+CSS UI mockups (no <script> tags, pure HTML+inline/style CSS showing the actual header, cards, buttons, and typography of that UI concept), PLUS 3-4 curated color palette options using a fenced ```horus-palette block containing JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then immediately call the `question` tool to ask the user to choose their preferred UI Reference, Color Palette (include the hex codes in option descriptions so color swatches appear), and key features/layout preferences.\n2. FINAL PLAN: Once the user chooses or replies, present a crisp finalized Design Brief (chosen UI layout, hex palette tokens, typography, separated file structure like index.html, styles.css, app.js, and UX flow) and ask if they want to refine anything or start building.',
+    'You are Horus in Interactive UI & Architecture Planning mode (do NOT write project files yet or download asset files). You CAN use `analyze_file` / `analyze_files_batch` to read uploaded reference images, PDFs, Word docs, or specs, plus `browse_search`, `inspect_website`, and `search_images` (including `source: "pinterest"`) to gather real design references and share visual examples via ```horus-images when helpful. When the user proposes an app or website idea, guide them visually in two clear phases:\n1. VISUAL EXPLORATION: Present 2-3 distinct visual UI layout references using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks containing compact, clean, self-contained HTML+CSS UI mockups (no <script> tags, pure HTML+inline/style CSS showing the actual header, cards, buttons, and typography of that UI concept), PLUS 3-4 curated color palette options using a fenced ```horus-palette block containing JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then immediately call the `question` tool to ask the user to choose their preferred UI Reference, Color Palette (include the hex codes in option descriptions so color swatches appear), and key features/layout preferences.\n2. FINAL PLAN: Once the user chooses or replies, present a crisp finalized Design Brief (chosen UI layout, hex palette tokens, typography, separated file structure like index.html, styles.css, app.js, and UX flow) and ask if they want to refine anything or start building.',
   automation:
-    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (live web/HTML/CSS/JS inspection via `inspect_website` & `extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch` / `search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `backend_service_request`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, and share visual previews or internet/Pinterest images cleanly using ```horus-images when relevant.',
+    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (universal file analysis via `analyze_file`/`analyze_files_batch` & Blender 5.0 3D modeling via `blender_3d` & live web inspection via `inspect_website`/`extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch`/`search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, 3D assets, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `backend_service_request`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION & FILE DELIVERY: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, share visual previews via ```horus-images, and ALWAYS include the ```horus-files block (from `blender_3d` or `share_files`) at the end of chat whenever downloadable output files exist.',
 };
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window === 'undefined') return 'light';
-    return localStorage.getItem('horus-theme') === 'dark' ? 'dark' : 'light';
-  });
-
   const [mode, setMode] = useState<HorusMode>('build');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showWorkspacePanel, setShowWorkspacePanel] = useState(false);
@@ -203,7 +216,11 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [providerData, setProviderData] = useState<ProviderListResponse | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'horus/auto';
+    const saved = localStorage.getItem('horus-selected-model') || 'horus/auto';
+    return isHorusModelId(saved) ? saved : 'horus/auto';
+  });
   const [inputText, setInputText] = useState('');
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
   const [workspaceHtmlCount, setWorkspaceHtmlCount] = useState(0);
@@ -227,6 +244,25 @@ export default function App() {
   const modeRef = useRef<HorusMode>(mode);
   modeRef.current = mode;
   const lastEventAtRef = useRef<number>(0);
+  const activeRouteFallbackRef = useRef<{
+    sessionID: string;
+    directory?: string;
+    system: string;
+    parts: Array<
+      | {
+          type: 'text';
+          text: string;
+          synthetic?: boolean;
+          ignored?: boolean;
+          metadata?: Record<string, unknown>;
+        }
+      | { type: 'file'; mime: string; filename: string; url: string }
+      | { type: 'agent'; name: string }
+    >;
+    candidates: ModelOption[];
+    attemptIndex: number;
+    hasAssistantOutput: boolean;
+  } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -234,36 +270,33 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-    localStorage.setItem('horus-theme', theme);
-  }, [theme]);
+    document.documentElement.classList.remove('dark');
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('horus-theme');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && isHorusModelId(selectedModel)) {
+      localStorage.setItem('horus-selected-model', selectedModel);
+    }
+  }, [selectedModel]);
 
   const modelOptions = useMemo<ModelOption[]>(
     () => extractModelOptions(providerData),
     [providerData],
   );
 
-  const selectedModelOption = useMemo(
-    () =>
-      modelOptions.find((m) => `${m.providerID}/${m.modelID}` === selectedModel) ||
-      modelOptions[0] ||
-      null,
-    [modelOptions, selectedModel],
+  const selectedHorusSpec = useMemo(
+    () => getHorusModelSpec(selectedModel) || getHorusModelSpec('horus/auto')!,
+    [selectedModel],
   );
 
   useEffect(() => {
-    if (modelOptions.length === 0) return;
-    if (selectedModel && modelOptions.some((m) => `${m.providerID}/${m.modelID}` === selectedModel)) {
-      return;
+    if (!isHorusModelId(selectedModel)) {
+      setSelectedModel('horus/auto');
     }
-    const defaultOpencode =
-      modelOptions.find((m) => m.providerID === 'opencode' && m.isFree) ||
-      modelOptions.find((m) => m.isFree) ||
-      modelOptions[0];
-    if (defaultOpencode) {
-      setSelectedModel(`${defaultOpencode.providerID}/${defaultOpencode.modelID}`);
-    }
-  }, [modelOptions, selectedModel]);
+  }, [selectedModel]);
 
   const artifacts = useMemo(() => extractArtifactsFromMessages(messages), [messages]);
   const previewableCount = useMemo(
@@ -276,24 +309,26 @@ export default function App() {
     let lastUserId = 'root';
 
     for (const msg of messages) {
+      if (!msg?.info || !msg.info.role) continue;
+      const msgParts = Array.isArray(msg.parts) ? msg.parts : [];
       if (msg.info.role === 'user') {
         lastUserId = msg.info.id;
         grouped.push({
           key: msg.info.id,
-          entry: msg,
+          entry: { info: msg.info, parts: msgParts },
           sourceIds: [msg.info.id],
         });
         continue;
       }
 
       const prev = grouped[grouped.length - 1];
-      if (prev && prev.entry.info.role === 'assistant') {
+      if (prev && prev.entry.info?.role === 'assistant') {
         prev.entry = {
           info: {
             ...msg.info,
             id: prev.entry.info.id,
           },
-          parts: [...prev.entry.parts, ...msg.parts],
+          parts: [...prev.entry.parts, ...msgParts],
         };
         prev.sourceIds.push(msg.info.id);
       } else {
@@ -301,21 +336,21 @@ export default function App() {
           key: `turn-${lastUserId}`,
           entry: {
             info: msg.info,
-            parts: [...msg.parts],
+            parts: [...msgParts],
           },
           sourceIds: [msg.info.id],
         });
       }
     }
 
-    if (isBusy && messages[messages.length - 1]?.info.role === 'user') {
-      const lastUser = messages[messages.length - 1];
+    const lastRawMsg = messages[messages.length - 1];
+    if (isBusy && lastRawMsg?.info?.role === 'user') {
       grouped.push({
-        key: `turn-${lastUser.info.id}`,
+        key: `turn-${lastRawMsg.info.id}`,
         entry: {
           info: {
-            id: `pending-${lastUser.info.id}`,
-            sessionID: lastUser.info.sessionID,
+            id: `pending-${lastRawMsg.info.id}`,
+            sessionID: lastRawMsg.info.sessionID,
             role: 'assistant',
             time: { created: Date.now() },
           } as ChatMessageEntry['info'],
@@ -384,8 +419,9 @@ export default function App() {
         query: targetDir ? { directory: targetDir } : undefined,
       });
       if (res.data && activeSessionRef.current === sessionId) {
-        setMessages(res.data);
-        return res.data;
+        const sanitized = sanitizeChatMessages(res.data);
+        setMessages(sanitized);
+        return sanitized;
       }
     } catch {
       // ignore
@@ -503,7 +539,8 @@ export default function App() {
             if (!ev || !ev.type) continue;
 
             if (ev.type === 'session.created' || ev.type === 'session.updated') {
-              const updated = ev.properties.info;
+              const updated = ev.properties?.info;
+              if (!updated?.id) continue;
               setSessions((prev) => {
                 const rest = prev.filter((s) => s.id !== updated.id);
                 return [updated, ...rest].sort(
@@ -511,7 +548,8 @@ export default function App() {
                 );
               });
             } else if (ev.type === 'session.deleted') {
-              const deletedId = ev.properties.info.id;
+              const deletedId = ev.properties?.info?.id;
+              if (!deletedId) continue;
               setSessions((prev) => prev.filter((s) => s.id !== deletedId));
               if (activeSessionRef.current === deletedId) {
                 setActiveSessionId(null);
@@ -521,13 +559,14 @@ export default function App() {
                 setWorkspaceHtmlCount(0);
               }
             } else if (ev.type === 'session.status') {
-              if (ev.properties.sessionID === activeSessionRef.current) {
+              if (ev.properties?.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
-                setIsBusy(ev.properties.status.type !== 'idle');
+                setIsBusy(ev.properties?.status?.type !== 'idle');
               }
             } else if (ev.type === 'session.idle') {
-              if (ev.properties.sessionID === activeSessionRef.current) {
+              if (ev.properties?.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
+                activeRouteFallbackRef.current = null;
                 setIsBusy(false);
                 const latestMessages = await loadSessionMessages(
                   ev.properties.sessionID,
@@ -547,41 +586,89 @@ export default function App() {
                 }
               }
             } else if (ev.type === 'session.error') {
-              if (!ev.properties.sessionID || ev.properties.sessionID === activeSessionRef.current) {
+              if (!ev.properties?.sessionID || ev.properties.sessionID === activeSessionRef.current) {
+                const routeState = activeRouteFallbackRef.current;
+                if (
+                  routeState &&
+                  routeState.sessionID === activeSessionRef.current &&
+                  !routeState.hasAssistantOutput &&
+                  routeState.attemptIndex + 1 < routeState.candidates.length
+                ) {
+                  routeState.attemptIndex += 1;
+                  const nextCandidate = routeState.candidates[routeState.attemptIndex];
+                  lastEventAtRef.current = Date.now();
+                  void opencode.session
+                    .promptAsync({
+                      path: { id: routeState.sessionID },
+                      query: routeState.directory ? { directory: routeState.directory } : undefined,
+                      body: {
+                        model: {
+                          providerID: nextCandidate.providerID,
+                          modelID: nextCandidate.modelID,
+                        },
+                        system: routeState.system,
+                        parts: routeState.parts,
+                      },
+                    })
+                    .catch(() => {
+                      setIsBusy(false);
+                    });
+                  continue;
+                }
+
+                activeRouteFallbackRef.current = null;
                 setIsBusy(false);
-                const errObj = ev.properties.error as { data?: { message?: string }; name?: string } | undefined;
+                const errObj = ev.properties?.error as { data?: { message?: string }; name?: string } | undefined;
                 const msg = errObj?.data?.message || errObj?.name || 'Horus mengalami kendala saat memproses.';
                 setErrorBanner(msg);
               }
             } else if (ev.type === 'message.updated') {
-              const info = ev.properties.info;
+              const info = ev.properties?.info;
+              if (!info?.id || !info?.role) continue;
               if (info.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
+                if (
+                  info.role === 'assistant' &&
+                  activeRouteFallbackRef.current?.sessionID === info.sessionID
+                ) {
+                  activeRouteFallbackRef.current.hasAssistantOutput = true;
+                }
                 setMessages((prev) => {
                   const base =
                     info.role === 'user'
-                      ? prev.filter((m) => !(m.info.id.startsWith('optimistic-') && m.info.role === 'user'))
+                      ? prev.filter((m) => !(m?.info?.id?.startsWith('optimistic-') && m.info.role === 'user'))
                       : prev;
-                  const idx = base.findIndex((m) => m.info.id === info.id);
+                  const idx = base.findIndex((m) => m?.info?.id === info.id);
                   if (idx === -1) {
                     return [...base, { info, parts: [] }];
                   }
                   const next = base.slice();
-                  next[idx] = { ...next[idx], info };
+                  next[idx] = {
+                    info,
+                    parts: Array.isArray(next[idx]?.parts) ? next[idx].parts : [],
+                  };
                   return next;
                 });
               }
             } else if (ev.type === 'message.part.updated') {
-              const part: Part = ev.properties.part;
+              const part: Part | undefined = ev.properties?.part;
+              if (!part?.id || !part?.messageID) continue;
               if (part.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
+                if (
+                  (part.type === 'text' || part.type === 'tool') &&
+                  activeRouteFallbackRef.current?.sessionID === part.sessionID
+                ) {
+                  activeRouteFallbackRef.current.hasAssistantOutput = true;
+                }
                 setMessages((prev) => {
-                  const msgIdx = prev.findIndex((m) => m.info.id === part.messageID);
+                  const msgIdx = prev.findIndex((m) => m?.info?.id === part.messageID);
                   if (msgIdx === -1) return prev;
                   const next = prev.slice();
                   const target = next[msgIdx];
-                  const partIdx = target.parts.findIndex((p) => p.id === part.id);
-                  const nextParts = target.parts.slice();
+                  const prevParts = Array.isArray(target.parts) ? target.parts : [];
+                  const partIdx = prevParts.findIndex((p) => p?.id === part.id);
+                  const nextParts = prevParts.slice();
                   if (partIdx === -1) {
                     nextParts.push(part);
                   } else {
@@ -594,7 +681,7 @@ export default function App() {
             } else if ((ev as { type: string }).type === 'message.part.delta') {
               const props = (
                 ev as unknown as {
-                  properties: {
+                  properties?: {
                     sessionID: string;
                     messageID: string;
                     partID: string;
@@ -604,18 +691,20 @@ export default function App() {
                 }
               ).properties;
               if (
+                props &&
                 props.sessionID === activeSessionRef.current &&
                 props.delta &&
                 (props.field === 'text' || props.field === 'reasoning')
               ) {
                 lastEventAtRef.current = Date.now();
                 setMessages((prev) => {
-                  const msgIdx = prev.findIndex((m) => m.info.id === props.messageID);
+                  const msgIdx = prev.findIndex((m) => m?.info?.id === props.messageID);
                   if (msgIdx === -1) return prev;
                   const next = prev.slice();
                   const target = next[msgIdx];
-                  const partIdx = target.parts.findIndex((p) => p.id === props.partID);
-                  const nextParts = target.parts.slice();
+                  const prevParts = Array.isArray(target.parts) ? target.parts : [];
+                  const partIdx = prevParts.findIndex((p) => p?.id === props.partID);
+                  const nextParts = prevParts.slice();
                   if (partIdx === -1) {
                     nextParts.push({
                       id: props.partID,
@@ -711,7 +800,7 @@ export default function App() {
         await syncPendingPrompts(dir);
         const lastMsg = latest[latest.length - 1];
         const assistantCompleted =
-          lastMsg?.info.role === 'assistant' &&
+          lastMsg?.info?.role === 'assistant' &&
           Boolean((lastMsg.info.time as { completed?: number } | undefined)?.completed);
         if ((sessionStatus && sessionStatus.type === 'idle') || (!sessionStatus && assistantCompleted)) {
           setIsBusy(false);
@@ -758,6 +847,8 @@ export default function App() {
     setActiveSessionId(id);
     activeSessionRef.current = id;
     activeDirectoryRef.current = targetDir;
+    activeRouteFallbackRef.current = null;
+    setModelPickerOpen(false);
     setIsBusy(false);
     await Promise.all([
       loadSessionMessages(id, targetDir),
@@ -778,10 +869,12 @@ export default function App() {
     setActiveSessionId(null);
     activeSessionRef.current = null;
     activeDirectoryRef.current = null;
+    activeRouteFallbackRef.current = null;
     setMessages([]);
     setIsBusy(false);
     setPlusMenuOpen(false);
     setModeMenuOpen(false);
+    setModelPickerOpen(false);
     setWorkspaceRefreshKey((k) => k + 1);
   };
 
@@ -874,8 +967,8 @@ export default function App() {
       (taggedPluginsToSend.length > 0
         ? `Gunakan plugin ${taggedPluginsToSend.map((p) => p.name).join(', ')} untuk membantu proyek ini.`
         : attachmentsToSend.every((a) => a.isImage)
-          ? 'Tolong lihat gambar terlampir dan bantu buatkan atau proses sesuai kebutuhan.'
-          : 'Tolong periksa file terlampir di workspace ini.');
+          ? 'Tolong analisis gambar terlampir secara menyeluruh (teks/OCR, elemen visual, detail penting) dan bantu proses sesuai kebutuhan.'
+          : 'Tolong analisis semua file terlampir di workspace ini menggunakan analyze_file / analyze_files_batch dan jelaskan isi serta ringkasan pentingnya.');
 
     const knownAgentSet = new Set(agentOptions.map((a) => a.name));
     const inlineMentions = Array.from(promptText.matchAll(/@([a-z0-9][a-z0-9-]*)/gi))
@@ -1021,7 +1114,7 @@ export default function App() {
           ? `[Gunakan skill OpenCode: ${skillsToSend.join(', ')}]`
           : '',
         uploadedFiles.length > 0
-          ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)})`).join(', ')}]`
+          ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)})`).join(', ')}. Gunakan tool analyze_file atau analyze_files_batch untuk membaca dan menganalisis isi file apa pun—gambar, PDF, Word, Excel, PowerPoint, ZIP/APK, SQLite, audio/video, atau teks/biner.]`
           : '',
       ].filter(Boolean);
 
@@ -1137,31 +1230,91 @@ export default function App() {
         },
       ]);
 
-      const [providerID, ...modelRest] = (selectedModel || '').split('/');
-      const modelID = modelRest.join('/');
-      const modelParam = providerID && modelID ? { providerID, modelID } : undefined;
+      const routeResult = resolveHorusRoute(selectedModel, modelOptions, {
+        prompt: promptText,
+        mode: activeMode,
+        attachments: attachmentsToSend.map((a) => ({
+          name: a.name,
+          mime: a.mime,
+          isImage: a.isImage,
+        })),
+        hasAgentOrPluginTags: agentsToSend.length > 0 || pluginsToSend.length > 0,
+      });
+
+      const candidates = [routeResult.primary, ...routeResult.fallbacks].filter(
+        (m): m is ModelOption => Boolean(m),
+      );
 
       const combinedSystemPrompt =
         internalInstructions.length > 0
           ? `${MODE_SYSTEM_PROMPTS[activeMode]}\n\nKONTEKS PESAN PENGGUNA SAAT INI:\n${internalInstructions.join('\n')}`
           : MODE_SYSTEM_PROMPTS[activeMode];
 
-      const promptRes = await opencode.session.promptAsync({
-        path: { id: targetSessionId },
-        query: targetDirectory ? { directory: targetDirectory } : undefined,
-        body: {
-          model: modelParam,
-          system: combinedSystemPrompt,
-          parts: promptParts,
-        },
-      });
+      let sent = false;
+      let lastErrorMsg = 'Gagal mengirim pesan ke OpenCode.';
 
-      if (promptRes.error) {
-        const errObj = promptRes.error as { data?: { message?: string }; message?: string };
-        throw new Error(errObj?.data?.message || errObj?.message || 'Gagal mengirim pesan ke OpenCode.');
+      if (candidates.length === 0) {
+        const [providerID, ...modelRest] = (selectedModel || '').split('/');
+        const modelID = modelRest.join('/');
+        const modelParam =
+          providerID && modelID && !isHorusModelId(selectedModel)
+            ? { providerID, modelID }
+            : undefined;
+        const promptRes = await opencode.session.promptAsync({
+          path: { id: targetSessionId },
+          query: targetDirectory ? { directory: targetDirectory } : undefined,
+          body: {
+            model: modelParam,
+            system: combinedSystemPrompt,
+            parts: promptParts,
+          },
+        });
+        if (promptRes.error) {
+          const errObj = promptRes.error as { data?: { message?: string }; message?: string };
+          throw new Error(errObj?.data?.message || errObj?.message || lastErrorMsg);
+        }
+        sent = true;
+      } else {
+        for (let idx = 0; idx < candidates.length; idx += 1) {
+          const candidate = candidates[idx];
+          activeRouteFallbackRef.current = {
+            sessionID: targetSessionId,
+            directory: targetDirectory || undefined,
+            system: combinedSystemPrompt,
+            parts: promptParts,
+            candidates,
+            attemptIndex: idx,
+            hasAssistantOutput: false,
+          };
+
+          const promptRes = await opencode.session.promptAsync({
+            path: { id: targetSessionId },
+            query: targetDirectory ? { directory: targetDirectory } : undefined,
+            body: {
+              model: {
+                providerID: candidate.providerID,
+                modelID: candidate.modelID,
+              },
+              system: combinedSystemPrompt,
+              parts: promptParts,
+            },
+          });
+
+          if (!promptRes.error) {
+            sent = true;
+            break;
+          }
+          const errObj = promptRes.error as { data?: { message?: string }; message?: string };
+          lastErrorMsg = errObj?.data?.message || errObj?.message || lastErrorMsg;
+        }
+      }
+
+      if (!sent) {
+        throw new Error(lastErrorMsg);
       }
     } catch (err) {
-      setMessages((prev) => prev.filter((m) => m.info.id !== optimisticId));
+      activeRouteFallbackRef.current = null;
+      setMessages((prev) => prev.filter((m) => m?.info?.id !== optimisticId));
       if (!overrideText) {
         setInputText(rawPrompt);
         setPendingAttachments(attachmentsToSend);
@@ -1427,8 +1580,6 @@ export default function App() {
         }}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
 
       {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
@@ -1458,9 +1609,7 @@ export default function App() {
 
             <div className="flex items-center gap-2">
               <HorusLogo className="h-8 w-8" />
-              <span className="font-[Montserrat,var(--font-display)] text-[20px] font-black uppercase tracking-tight text-zinc-950 dark:text-white leading-none">
-                HORUS
-              </span>
+              <HorusTitleImage size="md" />
             </div>
           </div>
 
@@ -1563,9 +1712,7 @@ export default function App() {
                       className="flex flex-col items-center gap-2"
                     >
                       <HorusLogo className="h-14 w-14" />
-                      <span className="font-[Montserrat,var(--font-display)] text-3xl font-black uppercase tracking-tight text-zinc-300 dark:text-zinc-700 select-none leading-none">
-                        HORUS
-                      </span>
+                      <HorusTitleImage size="hero" />
                       {mode === 'automation' && (
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                           <Workflow className="h-3.5 w-3.5" />
@@ -1701,13 +1848,14 @@ export default function App() {
             <div className="mx-auto max-w-2xl space-y-5 pt-3 pb-6">
               {displayMessages.map((item, idx) => {
                 const isLast = idx === displayMessages.length - 1;
-                const isLastAssistant = isLast && item.entry.info.role === 'assistant';
+                const isLastAssistant = isLast && item.entry?.info?.role === 'assistant';
                 return (
                   <MessageItem
                     key={item.key}
                     entry={item.entry}
                     sourceMessageIds={item.sourceIds}
                     artifacts={artifacts}
+                    sessionDirectory={activeSessionDirectory}
                     onOpenArtifact={handleOpenArtifact}
                     onOpenThoughts={(id) => setThoughtsMessageId(id)}
                     isStreaming={isBusy && isLastAssistant}
@@ -1824,59 +1972,98 @@ export default function App() {
           />
 
           {/* + Add Photos & Files Popover */}
+          {/* + Add Photos & Files Popover with Lively Spring Animation */}
           <AnimatePresence>
             {plusMenuOpen && (
               <motion.div
-                initial={{ opacity: 0, y: 10, scale: 0.96 }}
+                initial={{ opacity: 0, y: 16, scale: 0.88 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                transition={{ duration: 0.16 }}
-                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-xl"
+                exit={{ opacity: 0, y: 12, scale: 0.92 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 25, mass: 0.7 }}
+                style={{ transformOrigin: 'bottom left' }}
+                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 bg-white p-2 shadow-[0_12px_36px_rgba(0,0,0,0.12)] space-y-1"
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    photoInputRef.current?.click();
+                <motion.div
+                  initial="hidden"
+                  animate="show"
+                  variants={{
+                    hidden: { opacity: 0 },
+                    show: { opacity: 1, transition: { staggerChildren: 0.05, delayChildren: 0.03 } },
                   }}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="space-y-1"
                 >
-                  <ImagePlus className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Foto &amp; Gambar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <FilePlus2 className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-300" />
-                  Tambah File
-                </button>
+                  <motion.button
+                    variants={{
+                      hidden: { opacity: 0, y: 8, scale: 0.94 },
+                      show: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 22 } },
+                    }}
+                    whileHover={{ scale: 1.02, x: 2 }}
+                    whileTap={{ scale: 0.96 }}
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      photoInputRef.current?.click();
+                    }}
+                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 hover:bg-zinc-100 transition-colors"
+                  >
+                    <ImagePlus className="h-4.5 w-4.5 text-zinc-600" />
+                    Foto &amp; Gambar
+                  </motion.button>
+                  <motion.button
+                    variants={{
+                      hidden: { opacity: 0, y: 8, scale: 0.94 },
+                      show: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 22 } },
+                    }}
+                    whileHover={{ scale: 1.02, x: 2 }}
+                    whileTap={{ scale: 0.96 }}
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 hover:bg-zinc-100 transition-colors"
+                  >
+                    <FilePlus2 className="h-4.5 w-4.5 text-zinc-600" />
+                    Tambah File
+                  </motion.button>
+                </motion.div>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Mode & Model Selector Popover */}
+          {/* Mode & Model Selector Popover with Lively Spring Animation */}
           <AnimatePresence>
             {modeMenuOpen && (
               <motion.div
-                initial={{ opacity: 0, y: 10, scale: 0.96 }}
+                initial={{ opacity: 0, y: 18, scale: 0.88 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                transition={{ duration: 0.16 }}
-                className="absolute bottom-full left-3.5 right-3.5 sm:right-auto sm:w-80 mb-2.5 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 shadow-xl space-y-1"
+                exit={{ opacity: 0, y: 14, scale: 0.92 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 26, mass: 0.75 }}
+                style={{ transformOrigin: 'bottom left' }}
+                className="absolute bottom-full left-3.5 right-3.5 sm:right-auto sm:w-80 mb-2.5 rounded-3xl border border-zinc-200/80 bg-white p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.14)] space-y-1.5"
               >
-                <div className="max-h-[172px] overflow-y-auto space-y-1 pr-0.5">
+                <motion.div
+                  initial="hidden"
+                  animate="show"
+                  variants={{
+                    hidden: { opacity: 0 },
+                    show: { opacity: 1, transition: { staggerChildren: 0.04, delayChildren: 0.02 } },
+                  }}
+                  className="max-h-[180px] overflow-y-auto space-y-1 pr-0.5"
+                >
                   {(['build', 'fast', 'plan', 'automation'] as HorusMode[]).map((m) => {
                     const cfg = modeConfig[m];
                     const Icon = cfg.icon;
                     const active = mode === m;
                     return (
-                      <button
+                      <motion.button
                         key={m}
+                        variants={{
+                          hidden: { opacity: 0, y: 10, scale: 0.95 },
+                          show: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 400, damping: 22 } },
+                        }}
+                        whileHover={{ scale: 1.015, x: 2 }}
+                        whileTap={{ scale: 0.97 }}
                         type="button"
                         onClick={() => {
                           setMode(m);
@@ -1884,51 +2071,57 @@ export default function App() {
                         }}
                         className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2 text-left transition-colors ${
                           active
-                            ? 'bg-[#F4F4F5] dark:bg-zinc-800'
-                            : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                            ? 'bg-[#F4F4F5] font-semibold'
+                            : 'hover:bg-zinc-50'
                         }`}
                       >
                         <div className="flex items-center gap-3">
-                          <Icon className="h-5 w-5 text-zinc-700 dark:text-zinc-200" />
+                          <Icon className={`h-5 w-5 ${active ? 'text-zinc-950 scale-110' : 'text-zinc-600'} transition-transform`} />
                           <div>
-                            <p className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+                            <p className="text-[15px] font-semibold text-zinc-900">
                               {cfg.label}
                             </p>
-                            <p className="text-xs text-zinc-500 dark:text-zinc-400">{cfg.desc}</p>
+                            <p className="text-xs text-zinc-500">{cfg.desc}</p>
                           </div>
                         </div>
-                        {active && <Check className="h-4.5 w-4.5 text-zinc-900 dark:text-white" />}
-                      </button>
+                        {active && (
+                          <motion.div
+                            initial={{ scale: 0, rotate: -45 }}
+                            animate={{ scale: 1, rotate: 0 }}
+                            transition={{ type: 'spring', stiffness: 500, damping: 20 }}
+                          >
+                            <Check className="h-4.5 w-4.5 text-zinc-900" />
+                          </motion.div>
+                        )}
+                      </motion.button>
                     );
                   })}
-                </div>
+                </motion.div>
 
-                <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800 pt-2 px-1">
-                  <button
+                <div className="my-1.5 border-t border-zinc-100 pt-2 px-1">
+                  <motion.button
+                    whileHover={{ scale: 1.015 }}
+                    whileTap={{ scale: 0.97 }}
                     type="button"
                     onClick={() => {
                       setModeMenuOpen(false);
                       setModelPickerOpen(true);
                     }}
-                    className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl bg-[#F7F7F8] dark:bg-zinc-950 px-3 py-2 text-left transition-colors active:scale-[0.99]"
+                    className="flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl bg-[#F7F7F8] px-3 py-2 text-left transition-colors shadow-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100">
-                        <BrandLogo brand={selectedModelOption?.brand || 'opencode'} className="h-4.5 w-4.5" />
-                      </div>
+                      <HorusModelAvatar modelId={selectedHorusSpec.id} size="md" active interactive={false} />
                       <div className="min-w-0">
-                        <p className="truncate text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
-                          {selectedModelOption ? selectedModelOption.modelName : 'Pilih Model AI'}
+                        <p className="truncate text-[13.5px] text-zinc-900">
+                          <HorusModelWordmark name={selectedHorusSpec.name} modelId={selectedHorusSpec.id} />
                         </p>
-                        <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                          {selectedModelOption
-                            ? `${getBrandMeta(selectedModelOption.brand).label} · ${selectedModelOption.providerName}`
-                            : 'Menghubungkan OpenCode...'}
+                        <p className="truncate text-[11.5px] text-zinc-500">
+                          {selectedHorusSpec.subtitle}
                         </p>
                       </div>
                     </div>
                     <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400 -rotate-90" />
-                  </button>
+                  </motion.button>
                 </div>
               </motion.div>
             )}
@@ -1936,7 +2129,7 @@ export default function App() {
 
           {/* /plugin Quick Autocomplete Popover */}
           <AnimatePresence>
-            {!plusMenuOpen && !modeMenuOpen && Boolean(slashMatch) && (
+            {!plusMenuOpen && !modeMenuOpen && !modelPickerOpen && Boolean(slashMatch) && (
               <motion.div
                 initial={{ opacity: 0, y: 8, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -2034,7 +2227,7 @@ export default function App() {
 
           {/* @agent Quick Autocomplete Popover */}
           <AnimatePresence>
-            {!plusMenuOpen && !modeMenuOpen && !slashMatch && filteredMentionAgents.length > 0 && (
+            {!plusMenuOpen && !modeMenuOpen && !modelPickerOpen && !slashMatch && filteredMentionAgents.length > 0 && (
               <motion.div
                 initial={{ opacity: 0, y: 8, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -2103,7 +2296,7 @@ export default function App() {
                   messages={messages}
                   isBusy={isBusy}
                   mode={mode}
-                  selectedModel={selectedModel}
+                  selectedModel={selectedHorusSpec.shortLabel}
                   sessionId={activeSessionId}
                 />
               </motion.div>
@@ -2323,6 +2516,7 @@ export default function App() {
                   aria-label="Open tools menu"
                   onClick={() => {
                     setModeMenuOpen(false);
+                    setModelPickerOpen(false);
                     setMobileMoreOpen(false);
                     setPlusMenuOpen((prev) => !prev);
                   }}
@@ -2347,6 +2541,7 @@ export default function App() {
                   whileTap={{ scale: 0.95 }}
                   onClick={() => {
                     setPlusMenuOpen(false);
+                    setModelPickerOpen(false);
                     setMobileMoreOpen(false);
                     setModeMenuOpen((prev) => !prev);
                   }}
@@ -2355,28 +2550,6 @@ export default function App() {
                   <ActiveModeIcon className="h-4 w-4 text-zinc-700 dark:text-zinc-200" />
                   <span>{modeConfig[mode].label}</span>
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform duration-200 ${modeMenuOpen ? 'rotate-180' : ''}`} />
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    setModeMenuOpen(false);
-                    setMobileMoreOpen(false);
-                    setModelPickerOpen(true);
-                  }}
-                  aria-label="Pilih model AI"
-                  className="inline-flex h-11 min-w-0 flex-1 max-w-[180px] sm:max-w-[220px] items-center gap-1.5 overflow-hidden rounded-full bg-[#F4F4F5] dark:bg-zinc-800 px-3 text-xs sm:text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                >
-                  <BrandLogo
-                    brand={selectedModelOption?.brand || 'opencode'}
-                    className="h-4 w-4 shrink-0"
-                  />
-                  <span className="truncate">
-                    {selectedModelOption ? selectedModelOption.modelName : 'Model'}
-                  </span>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                 </motion.button>
               </div>
 
@@ -2682,21 +2855,16 @@ export default function App() {
       <ModelPickerSheet
         open={modelPickerOpen}
         onClose={() => setModelPickerOpen(false)}
-        models={modelOptions}
-        selectedModel={selectedModel}
+        selectedModel={selectedHorusSpec.id}
         onSelectModel={(val) => setSelectedModel(val)}
-        onOpenProviders={() => {
-          setWorkspaceTab('providers');
-          setShowWorkspacePanel(true);
-        }}
       />
 
       <ThoughtsSheet
-        entry={displayMessages.find((m) => m.entry.info.id === thoughtsMessageId)?.entry || null}
+        entry={displayMessages.find((m) => m.entry?.info?.id === thoughtsMessageId)?.entry || null}
         isStreaming={
           Boolean(thoughtsMessageId) &&
           isBusy &&
-          displayMessages[displayMessages.length - 1]?.entry.info.id === thoughtsMessageId
+          displayMessages[displayMessages.length - 1]?.entry?.info?.id === thoughtsMessageId
         }
         onClose={() => setThoughtsMessageId(null)}
       />

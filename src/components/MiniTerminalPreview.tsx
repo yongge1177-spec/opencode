@@ -44,11 +44,12 @@ function buildDynamicLines(
 ): StreamLine[] {
   const lines: StreamLine[] = [];
 
-  const recentMessages = messages.slice(-4);
+  const recentMessages = Array.isArray(messages) ? messages.slice(-4) : [];
   for (const msg of recentMessages) {
-    if (msg.info.role !== 'assistant') continue;
-    for (const part of msg.parts) {
-      if (part.type === 'tool') {
+    if (!msg?.info || msg.info.role !== 'assistant') continue;
+    const msgParts = Array.isArray(msg.parts) ? msg.parts : [];
+    for (const part of msgParts) {
+      if (part?.type === 'tool') {
         const toolPart = part as Extract<Part, { type: 'tool' }>;
         const toolName = (toolPart.tool || 'tool').toLowerCase();
         const input = (toolPart.state?.input || {}) as Record<string, unknown>;
