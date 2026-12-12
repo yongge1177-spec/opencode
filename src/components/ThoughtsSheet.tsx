@@ -62,6 +62,34 @@ function ImageThumb({
   );
 }
 
+function SiteIcons({ sites }: { sites: string[] }) {
+  const shown = sites.slice(0, 6);
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      {shown.map((site) => (
+        <a
+          key={site}
+          href={`https://${site}`}
+          target="_blank"
+          rel="noreferrer"
+          className="flex max-w-[160px] items-center gap-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 py-1 pl-1.5 pr-2.5 text-[11.5px] text-zinc-600 dark:text-zinc-300"
+        >
+          <img
+            src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(site)}&sz=64`}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="h-4 w-4 shrink-0 rounded-full bg-white"
+          />
+          <span className="truncate">{site}</span>
+        </a>
+      ))}
+      {sites.length > shown.length && (
+        <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400">+{sites.length - shown.length}</span>
+      )}
+    </div>
+  );
+}
+
 function TimelineRow({
   node,
   idx,
@@ -173,6 +201,8 @@ function TimelineRow({
             </p>
           </div>
         )}
+
+        {node.sites && node.sites.length > 0 && <SiteIcons sites={node.sites} />}
 
         {/* Inline Diff / Code Card for Edit & Create File Steps */}
         {node.kind === 'edit' && node.diffLines && node.diffLines.length > 0 && (

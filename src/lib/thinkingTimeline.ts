@@ -1,5 +1,6 @@
 import type { Part } from './opencode';
 import { sanitizeThoughtSummaryLabel } from './sanitizeThoughts';
+import { collectWebSites } from './webSources';
 
 export type TimelineNodeKind =
   | 'thought'
@@ -41,6 +42,7 @@ export interface ConnectedTimelineNode {
   commandText?: string;
   outputPreview?: string;
   expandable?: boolean;
+  sites?: string[];
 }
 
 type ToolPart = Extract<Part, { type: 'tool' }>;
@@ -725,12 +727,18 @@ export function buildConnectedTimeline(parts: Part[], isStreaming: boolean): Con
           }
         }
         const running = group.some((t) => t.state?.status === 'running' || t.state?.status === 'pending');
+        const sites = collectWebSites(group);
+        const siteLabel = sites.length > 0
+          ? (running ? `Mencari di web · ${sites.length} situs` : `Menjelajahi ${sites.length} situs`)
+          : '';
         if (group.length === 1) {
           const info = describeToolNode(group[0], kind, running);
           pushNode({
             id: group[0].id || `tool-${i}`,
             kind,
             ...info,
+            label: siteLabel || info.label,
+            sites,
             running,
           });
         } else {
@@ -738,7 +746,8 @@ export function buildConnectedTimeline(parts: Part[], isStreaming: boolean): Con
             id: group[0].id || `tool-${i}`,
             kind: 'web',
             phase: running ? 'Searching' : 'Web',
-            label: `Menyiapkan ${group.length} referensi web & aset`,
+            label: siteLabel || `Menyiapkan ${group.length} referensi web & aset`,
+            sites,
             running,
           });
         }
