@@ -25,6 +25,7 @@ import {
 } from './ChatFileDownloads';
 import { PaletteShowcaseCard, UiReferenceCard } from './DesignVisualCards';
 import { PluginLogo } from './PluginLogo';
+import { PlanCard } from './PlanCard';
 
 interface MessageItemProps {
   entry: ChatMessageEntry;
@@ -114,7 +115,8 @@ type MarkdownChunk =
   | { kind: 'spacer'; key: number }
   | { kind: 'h2' | 'h3' | 'h4'; text: string; key: number }
   | { kind: 'line'; raw: string; trimmed: string; key: number }
-  | { kind: 'gallery'; items: ChatImageItem[]; key: number };
+  | { kind: 'gallery'; items: ChatImageItem[]; key: number }
+  | { kind: 'table'; rows: string[][]; key: number };
 
 function MarkdownBlock({ text }: { text: string }) {
   const chunks = useMemo<MarkdownChunk[]>(() => {
@@ -171,6 +173,15 @@ function MarkdownBlock({ text }: { text: string }) {
         flushImages(i * 1000 + 1);
       }
 
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        const cells = trimmed.slice(1, -1).split('|').map((c) => c.trim());
+        if (cells.every((c) => /^:?-{2,}:?$/.test(c))) return;
+        const last = out[out.length - 1];
+        if (last?.kind === 'table') last.rows.push(cells);
+        else out.push({ kind: 'table', rows: [cells], key: i });
+        return;
+      }
+
       if (trimmed.startsWith('### ')) {
         out.push({ kind: 'h4', text: trimmed.slice(4), key: i });
       } else if (trimmed.startsWith('## ')) {
@@ -191,6 +202,28 @@ function MarkdownBlock({ text }: { text: string }) {
       {chunks.map((chunk) => {
         if (chunk.kind === 'spacer') return <div key={chunk.key} className="h-1" />;
         if (chunk.kind === 'gallery') return <ChatImageGallery key={chunk.key} items={chunk.items} />;
+        if (chunk.kind === 'table') {
+          return (
+            <div key={chunk.key} className="max-w-full overflow-x-auto rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80">
+              <table className="min-w-full text-left text-[13px] leading-snug">
+                <tbody>
+                  {chunk.rows.map((row, r) => (
+                    <tr
+                      key={r}
+                      className={r === 0 ? 'bg-zinc-100 dark:bg-zinc-800 font-semibold' : 'border-t border-zinc-100 dark:border-zinc-800'}
+                    >
+                      {row.map((cell, c) => (
+                        <td key={c} className="min-w-[110px] px-3 py-2 align-top">
+                          {cell.replace(/\*\*|`/g, '')}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         if (chunk.kind === 'h4') {
           return (
             <h4 key={chunk.key} className="font-display text-[15px] font-semibold text-zinc-950 dark:text-white pt-1">
@@ -421,6 +454,25 @@ export function MessageItem({
     () => summarizeAgentActivity(safeParts, isStreaming),
     [safeParts, isStreaming],
   );
+
+  // Kalau agent sudah mencari gambar tapi lupa menampilkannya, tampilkan otomatis dari hasil tool
+  const assistantText = textParts.map((p) => p.text).join('\n');
+  const autoImages: ChatImageItem[] = [];
+  if (!isUser && !isStreaming && !/```horus-images|!\[[^\]]*\]\(https?:/i.test(assistantText)) {
+    const seen = new Set<string>();
+    for (const part of safeParts) {
+      if (part.type !== 'tool' || !(part.tool || '').toLowerCase().includes('search_images')) continue;
+      const output = (part.state as { output?: unknown } | undefined)?.output;
+      if (typeof output !== 'string') continue;
+      const block = output.match(/```horus-images\n([\s\S]*?)```/);
+      if (!block) continue;
+      for (const item of parseHorusImagesBlock(block[1])) {
+        if (seen.has(item.url) || autoImages.length >= 8) continue;
+        seen.add(item.url);
+        autoImages.push(item);
+      }
+    }
+  }
 
   if (isUser) {
     const rawUserText = textParts.map((p) => p.text).join('\n').trim();
@@ -773,19 +825,22 @@ export function MessageItem({
           <div key={part.id} className="space-y-2.5">
             {segments.map((seg, idx) => {
               if (seg.type === 'markdown') {
-                const unclosedIdx = seg.content.search(/```horus-(?:ui|palette|images|files)\b/i);
+                const unclosedIdx = seg.content.search(/```horus-(?:ui|palette|images|files|plan)\b/i);
                 if (unclosedIdx !== -1) {
                   const before = seg.content.slice(0, unclosedIdx);
                   const tail = seg.content.slice(unclosedIdx);
                   const isImages = /```horus-images\b/i.test(tail);
                   const isFiles = /```horus-files\b/i.test(tail);
+                  const isPlan = /^```horus-plan\b/i.test(tail);
                   return (
                     <div key={idx} className="space-y-2.5">
                       {before.trim() && <MarkdownBlock text={before} />}
                       <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-3.5 py-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
                         <DottedSpinner active />
                         <span>
-                          {isFiles
+                          {isPlan
+                            ? 'Menyusun rencana...'
+                            : isFiles
                             ? 'Menyiapkan file hasil untuk didownload...'
                             : isImages
                               ? 'Menyiapkan galeri gambar referensi...'
@@ -802,6 +857,12 @@ export function MessageItem({
               if (seg.language === 'horus-files') {
                 // Rendered cleanly once at the end of the assistant message via ChatFileDownloads
                 return null;
+              }
+
+              if (seg.language === 'horus-plan') {
+                return (
+                  <PlanCard key={idx} content={seg.content} renderBody={(body) => <MarkdownBlock text={body} />} />
+                );
               }
 
               if (seg.language === 'horus-images') {
@@ -850,6 +911,8 @@ export function MessageItem({
           </div>
         );
       })}
+
+      {autoImages.length > 0 && <ChatImageGallery items={autoImages} />}
 
       {/* Downloadable Output Files (3D Models .glb/.blend/.obj/.stl, Renders, Exports) at the end of chat */}
       {!isStreaming && downloadFiles.length > 0 && (

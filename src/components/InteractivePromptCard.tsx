@@ -355,18 +355,18 @@ export function InteractivePromptCard({
                         </AnimatePresence>
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
+                        <div className="break-words text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
                           {opt.label}
                         </div>
                         {swatches.length > 0 && (
-                          <div className="mt-1.5 flex items-center gap-1.5">
+                          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                             {swatches.map((hex, sIdx) => (
                               <span
                                 key={`${hex}-${sIdx}`}
-                                className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300"
+                                className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-1 font-mono text-[11px] text-zinc-600 dark:text-zinc-300"
                               >
                                 <span
-                                  className="h-2.5 w-2.5 rounded-full border border-black/15"
+                                  className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
                                   style={{ backgroundColor: hex }}
                                 />
                                 {hex}
@@ -375,7 +375,7 @@ export function InteractivePromptCard({
                           </div>
                         )}
                         {opt.description && (
-                          <div className="mt-0.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                          <div className="mt-1 line-clamp-3 break-words text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
                             {opt.description}
                           </div>
                         )}
