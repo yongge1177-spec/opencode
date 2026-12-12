@@ -1,5 +1,5 @@
 import type { Part } from './opencode';
-import { sanitizeThoughtBlocks, sanitizeThoughtSummaryLabel } from './sanitizeThoughts';
+import { sanitizeThoughtSummaryLabel } from './sanitizeThoughts';
 
 export type TimelineNodeKind =
   | 'thought'
@@ -667,30 +667,30 @@ export function buildConnectedTimeline(parts: Part[], isStreaming: boolean): Con
       }
 
       const isLatestPart = i >= parts.length;
-      const thoughtSteps = sanitizeThoughtBlocks(reasoningChunk, 8);
-      if (thoughtSteps.length > 0) {
-        thoughtSteps.forEach((step, idx) => {
-          const isActiveStep = isStreaming && isLatestPart && idx === thoughtSteps.length - 1;
-          pushNode({
-            id: `${firstId}-${idx}`,
-            kind: 'thought',
-            phase: 'Thinking',
-            label: step,
-            running: isActiveStep,
-          });
+      // Jangan tampilkan isi pikiran mentah. Ambil judul ringkasnya saja (**Judul** / ## Judul),
+      // kalau model tidak memberi judul, tampilkan satu baris status.
+      const headings = reasoningChunk
+        .join('\n')
+        .split('\n')
+        .map((line) => line.trim().match(/^(?:\*\*([^*]{4,80})\*\*[:.]?|#{1,4}\s+(.{4,80}))$/))
+        .map((m) => sanitizeThoughtSummaryLabel((m?.[1] || m?.[2] || '').trim()))
+        .filter(Boolean)
+        .slice(-4);
+      const running = isStreaming && isLatestPart;
+      const steps = headings.length > 0
+        ? headings
+        : reasoningChunk.length > 0
+          ? [running ? 'Sedang berpikir...' : 'Memikirkan langkahnya']
+          : [];
+      steps.forEach((step, idx) => {
+        pushNode({
+          id: `${firstId}-${idx}`,
+          kind: 'thought',
+          phase: 'Thinking',
+          label: step,
+          running: running && idx === steps.length - 1,
         });
-      } else if (isStreaming && isLatestPart && reasoningChunk.length > 0) {
-        const liveSnippet = sanitizeThoughtSummaryLabel(reasoningChunk[reasoningChunk.length - 1] || '');
-        if (liveSnippet) {
-          pushNode({
-            id: `${firstId}-live`,
-            kind: 'thought',
-            phase: 'Thinking',
-            label: liveSnippet,
-            running: true,
-          });
-        }
-      }
+      });
       continue;
     }
 
