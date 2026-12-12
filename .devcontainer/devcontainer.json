@@ -1,0 +1,16 @@
+{
+  "name": "Horus with OpenCode",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:1-22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/bun:1": {}
+  },
+  "postCreateCommand": "bun install",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": {
+      "label": "Horus with OpenCode",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    }
+  }
+}
