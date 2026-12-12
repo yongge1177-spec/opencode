@@ -15,27 +15,27 @@ import {
   listHorusAgents,
   OPENCODE_AGENTS_DIR,
   sanitizeAgentSlug,
-} from './horus-agents';
+} from './horus-agents.ts';
 import {
   clearPluginOAuthCredentials,
   ensureHorusBackendPlugin,
   listHorusCatalogPlugins,
   savePluginOAuthCredentials,
   setHorusCatalogPluginState,
-} from './horus-plugins';
+} from './horus-plugins.ts';
 import {
   extractWebAssets,
   fetchWithSafeRedirects,
   inferSmartReferer,
   inspectWebsite,
   searchInternetImages,
-} from './horus-web-tools';
-import { analyzeWorkspaceFile } from './horus-file-analyzer';
+} from './horus-web-tools.ts';
+import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
 import {
   isBlenderRuntimeAvailable,
   runBlenderJob,
   type BlenderExportFormat,
-} from './horus-blender';
+} from './horus-blender.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
