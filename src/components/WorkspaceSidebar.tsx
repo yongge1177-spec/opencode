@@ -79,7 +79,76 @@ export function WorkspaceSidebar({
     { id: 'providers', label: 'Providers', icon: Cpu },
   ];
 
-  const visibleNavCards = navCardsExpanded ? navCards : navCards.slice(0, 2);
+  const mainNavCards = navCards.slice(0, 2);
+  const extraNavCards = navCards.slice(2);
+
+  const mainCardVariants = {
+    hidden: { opacity: 0, x: -18, scale: 0.94 },
+    show: { opacity: 1, x: 0, scale: 1, transition: { type: 'spring' as const, stiffness: 420, damping: 25 } },
+  };
+
+  const extraCardVariants = {
+    closed: { opacity: 0, y: -16, transition: { duration: 0.16 } },
+    open: { opacity: 1, y: 0, transition: { type: 'spring' as const, stiffness: 360, damping: 28 } },
+  };
+
+  const renderNavCard = (
+    card: (typeof navCards)[number],
+    variants: typeof mainCardVariants | typeof extraCardVariants,
+  ) => {
+    const Icon = card.icon;
+    const isGoldLab = Boolean(card.is3D);
+    return (
+      <motion.button
+        key={card.id}
+        type="button"
+        variants={variants}
+        whileHover={{ x: 4, scale: 1.015 }}
+        whileTap={{ scale: 0.97 }}
+        onClick={() => {
+          if (card.isPlugin) {
+            onOpenPlugins();
+          } else if (card.is3D) {
+            onOpen3DLab();
+          } else {
+            onOpenWorkspaceTab(card.id as WorkspaceTab);
+          }
+          onClose();
+        }}
+        className={
+          isGoldLab
+            ? 'flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-amber-400/75 dark:border-amber-400/45 bg-gradient-to-r from-[#FDE68A] via-[#FCD34D] to-[#FBBF24] dark:from-amber-500/25 dark:via-yellow-500/20 dark:to-amber-600/25 px-4 py-3 text-left shadow-[0_6px_18px_rgba(245,158,11,0.22)] dark:shadow-[0_6px_20px_rgba(245,158,11,0.14)] transition-all hover:brightness-[1.03] dark:hover:border-amber-300/70'
+            : 'flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/90 border border-transparent dark:border-zinc-800/70 px-4 py-3 text-left transition-colors hover:bg-zinc-200/70 dark:hover:bg-zinc-800/90 shadow-2xs'
+        }
+      >
+        <span
+          className={
+            isGoldLab
+              ? 'flex items-center gap-3.5 text-[15px] font-semibold text-amber-950 dark:text-amber-200'
+              : 'flex items-center gap-3.5 text-[15px] font-medium text-zinc-900 dark:text-zinc-100'
+          }
+        >
+          <Icon
+            className={
+              isGoldLab
+                ? 'h-5 w-5 text-amber-900 dark:text-amber-300'
+                : 'h-5 w-5 text-zinc-700 dark:text-zinc-300'
+            }
+          />
+          {card.label}
+        </span>
+        {card.badge !== undefined && (
+          <motion.span
+            initial={{ scale: 0.7, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="rounded-full bg-zinc-200/80 dark:bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums"
+          >
+            {card.badge}
+          </motion.span>
+        )}
+      </motion.button>
+    );
+  };
 
   const drawerContent = (
     <div className="flex h-full flex-col bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
@@ -112,71 +181,47 @@ export function WorkspaceSidebar({
           }}
           className="space-y-1.5"
         >
+          {mainNavCards.map((card) => renderNavCard(card, mainCardVariants))}
+
+          {/* Menu tambahan: turun dari atas, gelap/terang dulu lalu terbuka, sambil mendorong riwayat chat */}
           <AnimatePresence initial={false}>
-            {visibleNavCards.map((card) => {
-              const Icon = card.icon;
-              const isGoldLab = Boolean(card.is3D);
-              return (
-                <motion.button
-                  key={card.id}
-                  type="button"
-                  layout
+            {navCardsExpanded && (
+              <motion.div
+                key="extra-nav"
+                initial="closed"
+                animate="open"
+                exit="closed"
+                variants={{
+                  closed: {
+                    height: 0,
+                    transition: { duration: 0.28, ease: [0.4, 0, 0.2, 1] },
+                  },
+                  open: {
+                    height: 'auto',
+                    transition: { duration: 0.42, ease: [0.22, 1, 0.36, 1], staggerChildren: 0.07, delayChildren: 0.08 },
+                  },
+                }}
+                className="relative !mt-0 overflow-hidden"
+              >
+                <div className="space-y-1.5 pt-1.5">
+                  {extraNavCards.map((card) => renderNavCard(card, extraCardVariants))}
+                </div>
+
+                {/* Tirai gradasi: putih di mode terang, hitam di mode gelap */}
+                <motion.div
+                  aria-hidden="true"
                   variants={{
-                    hidden: { opacity: 0, x: -18, scale: 0.94 },
-                    show: { opacity: 1, x: 0, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 25 } },
+                    closed: { opacity: 1, transition: { duration: 0.18 } },
+                    open: { opacity: 0, transition: { duration: 0.55, delay: 0.14, ease: 'easeOut' } },
                   }}
-                  exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }}
-                  whileHover={{ x: 4, scale: 1.015 }}
-                  whileTap={{ scale: 0.97 }}
-                  onClick={() => {
-                    if (card.isPlugin) {
-                      onOpenPlugins();
-                    } else if (card.is3D) {
-                      onOpen3DLab();
-                    } else {
-                      onOpenWorkspaceTab(card.id as WorkspaceTab);
-                    }
-                    onClose();
-                  }}
-                  className={
-                    isGoldLab
-                      ? 'flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-amber-400/75 dark:border-amber-400/45 bg-gradient-to-r from-[#FDE68A] via-[#FCD34D] to-[#FBBF24] dark:from-amber-500/25 dark:via-yellow-500/20 dark:to-amber-600/25 px-4 py-3 text-left shadow-[0_6px_18px_rgba(245,158,11,0.22)] dark:shadow-[0_6px_20px_rgba(245,158,11,0.14)] transition-all hover:brightness-[1.03] dark:hover:border-amber-300/70'
-                      : 'flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/90 border border-transparent dark:border-zinc-800/70 px-4 py-3 text-left transition-colors hover:bg-zinc-200/70 dark:hover:bg-zinc-800/90 shadow-2xs'
-                  }
-                >
-                  <span
-                    className={
-                      isGoldLab
-                        ? 'flex items-center gap-3.5 text-[15px] font-semibold text-amber-950 dark:text-amber-200'
-                        : 'flex items-center gap-3.5 text-[15px] font-medium text-zinc-900 dark:text-zinc-100'
-                    }
-                  >
-                    <Icon
-                      className={
-                        isGoldLab
-                          ? 'h-5 w-5 text-amber-900 dark:text-amber-300'
-                          : 'h-5 w-5 text-zinc-700 dark:text-zinc-300'
-                      }
-                    />
-                    {card.label}
-                  </span>
-                  {card.badge !== undefined && (
-                    <motion.span
-                      initial={{ scale: 0.7, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      className="rounded-full bg-zinc-200/80 dark:bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums"
-                    >
-                      {card.badge}
-                    </motion.span>
-                  )}
-                </motion.button>
-              );
-            })}
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/40 via-white/90 to-white dark:from-black/40 dark:via-black/90 dark:to-black"
+                />
+              </motion.div>
+            )}
           </AnimatePresence>
 
           <motion.button
             type="button"
-            layout
             whileHover={{ scale: 1.01 }}
             whileTap={{ scale: 0.97 }}
             onClick={() => setNavCardsExpanded((prev) => !prev)}
@@ -240,7 +285,6 @@ export function WorkspaceSidebar({
                       return (
                         <motion.div
                           key={session.id}
-                          layout
                           variants={{
                             hidden: { opacity: 0, x: -14, scale: 0.96 },
                             show: { opacity: 1, x: 0, scale: 1, transition: { type: 'spring', stiffness: 400, damping: 25 } },
