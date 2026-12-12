@@ -83,7 +83,7 @@ export function WorkspaceSidebar({
   const extraNavCards = navCards.slice(2);
 
   const mainCardVariants = {
-    hidden: { opacity: 0, x: -18, scale: 0.94 },
+    hidden: { opacity: 0, x: -48, scale: 0.94 },
     show: { opacity: 1, x: 0, scale: 1, transition: { type: 'spring' as const, stiffness: 420, damping: 25 } },
   };
 
@@ -177,13 +177,13 @@ export function WorkspaceSidebar({
           animate="show"
           variants={{
             hidden: { opacity: 0 },
-            show: { opacity: 1, transition: { staggerChildren: 0.04, delayChildren: 0.06 } },
+            show: { opacity: 1, transition: { staggerChildren: 0.08, delayChildren: 0.18 } },
           }}
           className="space-y-1.5"
         >
           {mainNavCards.map((card) => renderNavCard(card, mainCardVariants))}
 
-          {/* Menu tambahan: turun dari atas, gelap/terang dulu lalu terbuka, sambil mendorong riwayat chat */}
+          {/* Menu tambahan: turun dari atas sambil mendorong riwayat chat */}
           <AnimatePresence initial={false}>
             {navCardsExpanded && (
               <motion.div
@@ -201,21 +201,11 @@ export function WorkspaceSidebar({
                     transition: { duration: 0.42, ease: [0.22, 1, 0.36, 1], staggerChildren: 0.07, delayChildren: 0.08 },
                   },
                 }}
-                className="relative !mt-0 overflow-hidden"
+                className="!mt-0 overflow-hidden"
               >
                 <div className="space-y-1.5 pt-1.5">
                   {extraNavCards.map((card) => renderNavCard(card, extraCardVariants))}
                 </div>
-
-                {/* Tirai gradasi: putih di mode terang, hitam di mode gelap */}
-                <motion.div
-                  aria-hidden="true"
-                  variants={{
-                    closed: { opacity: 1, transition: { duration: 0.18 } },
-                    open: { opacity: 0, transition: { duration: 0.55, delay: 0.14, ease: 'easeOut' } },
-                  }}
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/40 via-white/90 to-white dark:from-black/40 dark:via-black/90 dark:to-black"
-                />
               </motion.div>
             )}
           </AnimatePresence>
