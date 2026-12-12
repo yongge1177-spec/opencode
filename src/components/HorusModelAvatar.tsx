@@ -122,13 +122,27 @@ export function HorusModelWordmark({
     <span className={`inline-flex items-center gap-1.5 truncate leading-none ${className}`}>
       {isHorusPrefix ? (
         <>
-          <img
-            src="/assets/horus-title-custom.png"
-            alt="HORUS"
-            draggable={false}
-            referrerPolicy="no-referrer"
-            className="h-5 -mt-0.5 w-auto object-contain"
-          />
+          <span className="relative -mt-0.5 inline-flex shrink-0 items-center justify-center">
+            <img
+              src="/assets/horus-title-custom.png"
+              alt="HORUS"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              className={`h-5 w-auto object-contain transition-opacity duration-300 ${
+                inverted ? 'opacity-0 dark:opacity-100' : 'opacity-100 dark:opacity-0'
+              }`}
+            />
+            <img
+              src="/assets/horus-title-custom-dark.png"
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              className={`pointer-events-none absolute inset-0 h-5 w-auto object-contain transition-opacity duration-300 ${
+                inverted ? 'opacity-100 dark:opacity-0' : 'opacity-0 dark:opacity-100'
+              }`}
+            />
+          </span>
           {rest && (
             <span
               className={`font-[Montserrat,sans-serif] text-[11px] font-black uppercase tracking-wider ${tierColorCls}`}

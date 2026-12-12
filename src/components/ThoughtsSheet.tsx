@@ -1,27 +1,21 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bot, Check, FileEdit, Lightbulb, Search, Terminal } from 'lucide-react';
-import type { ChatMessageEntry, Part } from '../lib/opencode';
-import { sanitizeThoughtBlocks, sanitizeThoughtSummaryLabel } from '../lib/sanitizeThoughts';
+import { ChevronRight, X } from 'lucide-react';
+import type { ChatMessageEntry } from '../lib/opencode';
+import {
+  buildConnectedTimeline,
+  buildTimelineSheetTitle,
+  type ConnectedTimelineNode,
+} from '../lib/thinkingTimeline';
+import { buildWorkspaceFileUrl } from './ChatFileDownloads';
+import { DiffPreviewCard } from './DiffPreviewCard';
+import { TimelineNodeGlyph } from './TimelineIcons';
 
 interface ThoughtsSheetProps {
   entry: ChatMessageEntry | null;
   isStreaming: boolean;
+  sessionDirectory?: string | null;
   onClose: () => void;
-}
-
-interface GroupedToolRow {
-  key: string;
-  kind: 'command' | 'edit' | 'read' | 'other';
-  running: boolean;
-  label: string;
-}
-
-interface AgentTaskRow {
-  key: string;
-  name: string;
-  desc: string;
-  running: boolean;
 }
 
 function renderBoldInline(text: string) {
@@ -38,141 +32,229 @@ function renderBoldInline(text: string) {
   });
 }
 
-export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProps) {
-  const timeline = useMemo(() => {
-    if (!entry || !Array.isArray(entry.parts)) {
-      return {
-        thoughtBlocks: [] as string[],
-        toolRows: [] as GroupedToolRow[],
-        agentRows: [] as AgentTaskRow[],
-      };
-    }
+function ImageThumb({
+  filePath,
+  fileName,
+  sessionDirectory,
+  large = false,
+}: {
+  filePath: string;
+  fileName?: string;
+  sessionDirectory?: string | null;
+  large?: boolean;
+}) {
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
 
-    const reasoningTexts: string[] = [];
-    const toolParts: Extract<Part, { type: 'tool' }>[] = [];
-
-    for (const part of entry.parts) {
-      if (!part) continue;
-      if (part.type === 'reasoning' && part.text?.trim()) {
-        reasoningTexts.push(part.text.trim());
-      } else if (part.type === 'tool') {
-        toolParts.push(part);
+  const src = buildWorkspaceFileUrl(filePath, sessionDirectory, false);
+  return (
+    <img
+      src={src}
+      alt={fileName || 'Preview gambar'}
+      referrerPolicy="no-referrer"
+      onError={() => setHidden(true)}
+      className={
+        large
+          ? 'mt-2 max-h-48 w-auto max-w-full rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-100 dark:bg-zinc-900 object-contain'
+          : 'h-11 w-[68px] shrink-0 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-100 dark:bg-zinc-900 object-cover'
       }
-    }
+    />
+  );
+}
 
-    const thoughtBlocks = sanitizeThoughtBlocks(reasoningTexts, 6);
+function TimelineRow({
+  node,
+  idx,
+  isLast,
+  sessionDirectory,
+}: {
+  node: ConnectedTimelineNode;
+  idx: number;
+  isLast: boolean;
+  sessionDirectory?: string | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
 
-    const agentRows: AgentTaskRow[] = [];
-    const toolRows: GroupedToolRow[] = [];
-    const buckets: Record<'command' | 'edit' | 'read' | 'other', Extract<Part, { type: 'tool' }>[]> = {
-      command: [],
-      edit: [],
-      read: [],
-      other: [],
-    };
+  const isToolLike = node.kind !== 'thought';
+  const showChevron = Boolean(
+    node.expandable ||
+      (node.kind === 'edit' && node.diffLines?.length) ||
+      (node.kind === 'create' && node.codeLines?.length) ||
+      node.kind === 'command' ||
+      node.kind === 'read',
+  );
 
-    for (const tool of toolParts) {
-      const name = (tool.tool || '').toLowerCase();
-      if (name === 'task' || name.includes('subagent') || name.endsWith('_task')) {
-        const input = tool.state?.input || {};
-        const subagent =
-          typeof input.subagent_type === 'string'
-            ? input.subagent_type
-            : typeof input.agent === 'string'
-              ? input.agent
-              : 'agent';
-        const rawDesc =
-          typeof input.description === 'string'
-            ? input.description
-            : tool.state.status === 'completed' && tool.state.title
-              ? tool.state.title
-              : 'Menjalankan tugas';
-        agentRows.push({
-          key: tool.id,
-          name: subagent.replace(/^@/, ''),
-          desc: sanitizeThoughtSummaryLabel(rawDesc),
-          running: tool.state.status === 'running' || tool.state.status === 'pending',
-        });
-      } else if (name.includes('bash') || name.includes('shell') || name.includes('command')) {
-        buckets.command.push(tool);
-      } else if (
-        name.includes('write') ||
-        name.includes('edit') ||
-        name.includes('create') ||
-        name.includes('patch') ||
-        name.includes('fetch_asset')
-      ) {
-        buckets.edit.push(tool);
-      } else if (
-        name.includes('read') ||
-        name.includes('list') ||
-        name.includes('glob') ||
-        name.includes('grep') ||
-        name.includes('find') ||
-        name.includes('inspect_website') ||
-        name.includes('extract_web_assets') ||
-        name.includes('browse_') ||
-        name.includes('search_images') ||
-        name.includes('websearch') ||
-        name.includes('webfetch')
-      ) {
-        buckets.read.push(tool);
-      } else {
-        buckets.other.push(tool);
-      }
-    }
+  const hasExtraDetail = Boolean(
+    node.commandText ||
+      node.outputPreview ||
+      (node.isImageFile && node.filePath),
+  );
 
-    if (buckets.command.length > 0) {
-      const running = buckets.command.some((t) => t.state.status === 'running' || t.state.status === 'pending');
-      toolRows.push({
-        key: 'command',
-        kind: 'command',
-        running,
-        label: `${running ? 'Sedang menjalankan' : 'Menjalankan'} ${buckets.command.length} perintah`,
-      });
-    }
+  const canToggle = showChevron && (hasExtraDetail || node.diffLines?.length || node.codeLines?.length);
 
-    if (buckets.read.length > 0) {
-      const running = buckets.read.some((t) => t.state.status === 'running' || t.state.status === 'pending');
-      toolRows.push({
-        key: 'read',
-        kind: 'read',
-        running,
-        label: `${running ? 'Sedang membaca' : 'Membaca'} ${buckets.read.length} file`,
-      });
-    }
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{
+        delay: Math.min(idx * 0.025, 0.16),
+        duration: 0.16,
+      }}
+      className="flex items-stretch gap-3.5"
+    >
+      {/* Left Rail: SVG Icon / Dot + Connecting Vertical Line */}
+      <div className="flex w-6 shrink-0 flex-col items-center">
+        <div className="mt-[2px] shrink-0">
+          <TimelineNodeGlyph kind={node.kind} running={node.running} />
+        </div>
+        {!isLast && (
+          <span className="mt-1.5 mb-1 w-[1.5px] flex-1 rounded-full bg-zinc-200 dark:bg-zinc-700/80" />
+        )}
+      </div>
 
-    if (buckets.edit.length > 0) {
-      const running = buckets.edit.some((t) => t.state.status === 'running' || t.state.status === 'pending');
-      toolRows.push({
-        key: 'edit',
-        kind: 'edit',
-        running,
-        label: `${running ? 'Sedang mengedit' : 'Mengedit'} ${buckets.edit.length} file`,
-      });
-    }
+      {/* Right Column: Title, Thumbnail/Chevron, Diff/Code Card & Expandable Output */}
+      <div className={`min-w-0 flex-1 ${isLast ? 'pb-1' : 'pb-5'}`}>
+        {canToggle ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="group flex w-full items-center justify-between gap-2.5 text-left transition-opacity active:opacity-70"
+          >
+            <div className="min-w-0 flex-1">
+              <p
+                className={`text-[15px] leading-snug break-words ${
+                  node.running
+                    ? 'font-semibold text-zinc-950 dark:text-white'
+                    : isToolLike
+                      ? 'font-medium text-zinc-900 dark:text-zinc-100'
+                      : 'text-zinc-700 dark:text-zinc-200'
+                }`}
+              >
+                {node.agentName && (
+                  <span className="mr-1.5 font-mono text-[12px] font-semibold text-sky-600 dark:text-sky-400">
+                    @{node.agentName}
+                  </span>
+                )}
+                {renderBoldInline(node.label)}
+              </p>
+            </div>
 
-    if (buckets.other.length > 0) {
-      const running = buckets.other.some((t) => t.state.status === 'running' || t.state.status === 'pending');
-      toolRows.push({
-        key: 'other',
-        kind: 'other',
-        running,
-        label: `${running ? 'Sedang memproses' : 'Menyelesaikan'} ${buckets.other.length} langkah`,
-      });
-    }
+            {node.isImageFile && node.filePath && !expanded && (
+              <ImageThumb
+                filePath={node.filePath}
+                fileName={node.fileName}
+                sessionDirectory={sessionDirectory}
+              />
+            )}
 
-    if (
-      reasoningTexts.length > 0 &&
-      thoughtBlocks.length === 0 &&
-      toolRows.length === 0 &&
-      agentRows.length === 0
-    ) {
-      thoughtBlocks.push('Menyiapkan struktur dan logika implementasi.');
-    }
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-150 ${
+                expanded ? 'rotate-90 text-zinc-600 dark:text-zinc-200' : 'group-hover:translate-x-0.5'
+              }`}
+            />
+          </button>
+        ) : (
+          <div className="flex items-start justify-between gap-2">
+            <p
+              className={`text-[14.5px] leading-relaxed whitespace-pre-wrap break-words ${
+                node.running
+                  ? 'font-medium text-zinc-950 dark:text-white'
+                  : isToolLike
+                    ? 'font-medium text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-700 dark:text-zinc-300'
+              }`}
+            >
+              {node.agentName && (
+                <span className="mr-1.5 font-mono text-[12px] font-semibold text-sky-600 dark:text-sky-400">
+                  @{node.agentName}
+                </span>
+              )}
+              {renderBoldInline(node.label)}
+            </p>
+          </div>
+        )}
 
-    return { thoughtBlocks, toolRows, agentRows };
-  }, [entry]);
+        {/* Inline Diff / Code Card for Edit & Create File Steps */}
+        {node.kind === 'edit' && node.diffLines && node.diffLines.length > 0 && (
+          <DiffPreviewCard mode="edit" diffLines={node.diffLines} expanded={expanded} />
+        )}
+        {node.kind === 'create' && node.codeLines && node.codeLines.length > 0 && (
+          <DiffPreviewCard mode="create" codeLines={node.codeLines} expanded={expanded} />
+        )}
+
+        {/* Expanded Detail Panel for Commands, Reads, Image Previews, and Outputs */}
+        <AnimatePresence initial={false}>
+          {expanded && hasExtraDetail && (
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.15 }}
+              className="mt-2 space-y-2"
+            >
+              {node.isImageFile && node.filePath && (
+                <ImageThumb
+                  filePath={node.filePath}
+                  fileName={node.fileName}
+                  sessionDirectory={sessionDirectory}
+                  large
+                />
+              )}
+
+              {(node.commandText || (node.outputPreview && node.kind !== 'edit' && node.kind !== 'create')) && (
+                <div className="overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#131518] p-2.5 font-mono text-[11.5px] leading-relaxed text-zinc-200">
+                  {node.commandText && (
+                    <div className="text-sky-300 whitespace-pre-wrap break-all">
+                      $ {node.commandText}
+                    </div>
+                  )}
+                  {node.outputPreview && (
+                    <pre
+                      className={`max-h-48 overflow-auto whitespace-pre-wrap break-words text-zinc-300 ${
+                        node.commandText ? 'mt-2 border-t border-zinc-800 pt-2' : ''
+                      }`}
+                    >
+                      {node.outputPreview}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </motion.div>
+  );
+}
+
+export function ThoughtsSheet({
+  entry,
+  isStreaming,
+  sessionDirectory,
+  onClose,
+}: ThoughtsSheetProps) {
+  const nodes = useMemo(() => {
+    if (!entry || !Array.isArray(entry.parts)) return [];
+    return buildConnectedTimeline(entry.parts, isStreaming);
+  }, [entry, isStreaming]);
+
+  const sheetTitle = useMemo(
+    () => buildTimelineSheetTitle(nodes, isStreaming),
+    [nodes, isStreaming],
+  );
+
+  const displayNodes: ConnectedTimelineNode[] =
+    nodes.length > 0
+      ? nodes
+      : [
+          {
+            id: 'fallback',
+            kind: 'thought',
+            phase: 'Thinking',
+            label: isStreaming ? 'Sedang berpikir...' : 'Diproses secara langsung.',
+            running: isStreaming,
+          },
+        ];
 
   return (
     <AnimatePresence>
@@ -184,147 +266,51 @@ export function ThoughtsSheet({ entry, isStreaming, onClose }: ThoughtsSheetProp
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={onClose}
-            className="absolute inset-0 bg-black/35"
+            className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
           />
 
           <motion.div
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
-            transition={{ type: 'spring', stiffness: 380, damping: 36 }}
-            className="relative z-10 flex max-h-[78dvh] w-full max-w-xl flex-col rounded-t-[28px] bg-white dark:bg-[#111622] shadow-2xl"
+            transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.85 }}
+            className="relative z-10 flex max-h-[82dvh] w-full max-w-xl flex-col rounded-t-[28px] bg-white dark:bg-[#1A1B1E] text-zinc-900 dark:text-zinc-100 shadow-2xl"
           >
             {/* Grab Handle */}
-            <div className="flex justify-center pt-3 pb-1.5">
-              <span className="h-1 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
+            <div className="flex justify-center pt-3 pb-1">
+              <span className="h-1 w-10 rounded-full bg-zinc-300 dark:bg-zinc-600/80" />
             </div>
 
-            {/* Centered Title matching reference */}
-            <div className="px-6 pt-1 pb-3 text-center">
-              <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-                Thoughts
+            {/* Header with Close X on left & Dynamic Summary Title */}
+            <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-3">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                onClick={onClose}
+                aria-label="Tutup ringkasan"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </motion.button>
+              <h2 className="font-display text-center text-[16.5px] font-semibold leading-snug tracking-tight text-zinc-900 dark:text-zinc-100 text-balance line-clamp-2">
+                {sheetTitle}
               </h2>
+              <span className="w-11 shrink-0" aria-hidden="true" />
             </div>
 
-            {/* Scrollable Clean Vertical Timeline */}
-            <div className="flex-1 overflow-y-auto px-6 pb-10 pt-1 space-y-4">
-              {timeline.thoughtBlocks.length === 0 &&
-              timeline.toolRows.length === 0 &&
-              timeline.agentRows.length === 0 ? (
-                <div className="flex items-center gap-3 text-[15px] text-zinc-500 dark:text-zinc-400 py-2">
-                  <Lightbulb className="h-4.5 w-4.5 shrink-0 text-zinc-500" />
-                  <span>{isStreaming ? 'Sedang memikirkan langkah terbaik...' : 'Diproses secara langsung.'}</span>
-                </div>
-              ) : (
-                <>
-                  {timeline.agentRows.length > 0 && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                      className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 p-3 space-y-2"
-                    >
-                      <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                        <span>Agents Activity</span>
-                        <span>
-                          {timeline.agentRows.filter((a) => a.running).length > 0
-                            ? `${timeline.agentRows.filter((a) => a.running).length} working · ${timeline.agentRows.length} total`
-                            : `${timeline.agentRows.length} done`}
-                        </span>
-                      </div>
-                      <div className="space-y-1.5">
-                        {timeline.agentRows.map((ag, idx) => (
-                          <motion.div
-                            key={ag.key}
-                            initial={{ opacity: 0, x: -6 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: Math.min(idx * 0.03, 0.18), duration: 0.18 }}
-                            className="flex items-center justify-between gap-2.5 text-xs"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Bot className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
-                              <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
-                                @{ag.name}
-                              </span>
-                              <span className="truncate text-zinc-500 dark:text-zinc-400">
-                                {ag.desc}
-                              </span>
-                            </div>
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                                ag.running
-                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-                              }`}
-                            >
-                              {ag.running ? (
-                                <>
-                                  <span className="relative flex h-2 w-2 items-center justify-center">
-                                    <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-horus-pulse-ring" />
-                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                  </span>
-                                  Working
-                                </>
-                              ) : (
-                                <>
-                                  <Check className="h-2.5 w-2.5" />
-                                  Done
-                                </>
-                              )}
-                            </span>
-                          </motion.div>
-                        ))}
-                      </div>
-                    </motion.div>
-                  )}
-
-                  {timeline.thoughtBlocks.map((block, idx) => (
-                    <motion.div
-                      key={idx}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: Math.min(idx * 0.035, 0.2), duration: 0.2 }}
-                      className="flex items-start gap-3.5"
-                    >
-                      {idx === 0 ? (
-                        <Lightbulb className="mt-0.5 h-4.5 w-4.5 shrink-0 text-zinc-600 dark:text-zinc-300" />
-                      ) : (
-                        <span className="mt-2 mx-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-500 dark:bg-zinc-400" />
-                      )}
-                      <p className="text-[15px] leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words">
-                        {renderBoldInline(block)}
-                      </p>
-                    </motion.div>
-                  ))}
-
-                  {timeline.toolRows.map((row, idx) => {
-                    const Icon =
-                      row.kind === 'command'
-                        ? Terminal
-                        : row.kind === 'edit'
-                          ? FileEdit
-                          : row.kind === 'read'
-                            ? Search
-                            : Lightbulb;
-                    return (
-                      <motion.div
-                        key={row.key}
-                        initial={{ opacity: 0, x: -6 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        transition={{ delay: Math.min(idx * 0.03, 0.16), duration: 0.18 }}
-                        className={`flex items-center gap-3.5 text-[15px] ${
-                          row.running
-                            ? 'text-zinc-400 dark:text-zinc-500'
-                            : 'text-zinc-700 dark:text-zinc-300'
-                        }`}
-                      >
-                        <Icon className="h-4.5 w-4.5 shrink-0 opacity-75" />
-                        <span>{row.label}</span>
-                      </motion.div>
-                    );
-                  })}
-                </>
-              )}
+            {/* Connected Vertical Timeline with Custom SVG Icons & Diff Cards */}
+            <div className="flex-1 overflow-y-auto px-5 pb-10 pt-1">
+              <div className="flex flex-col">
+                {displayNodes.map((node, idx) => (
+                  <TimelineRow
+                    key={node.id}
+                    node={node}
+                    idx={idx}
+                    isLast={idx === displayNodes.length - 1}
+                    sessionDirectory={sessionDirectory}
+                  />
+                ))}
+              </div>
             </div>
           </motion.div>
         </div>

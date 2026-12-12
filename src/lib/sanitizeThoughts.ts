@@ -17,7 +17,7 @@ const CSS_LINE_RE =
   /^\s*(?:@import|@media|@keyframes|@tailwind|@apply|\.[a-z0-9_-]+\s*\{|#[a-z0-9_-]+\s*\{|[a-z-]+\s*:\s*[^;]+;\s*$)/i;
 
 const SHELL_LINE_RE =
-  /^\s*(?:[$#>]\s+|(?:npm|npx|yarn|pnpm|bun|git|curl|wget|grep|rg|sed|awk|ls|cat|mkdir|rm|cp|mv|chmod|tsx|node|python3?|pip|vite|tsc|eslint|docker)\s+)/i;
+  /^\s*(?:[$#>]\s+|(?:npm|npx|yarn|pnpm|bun|git|curl|wget|grep|rg|sed|awk|ls|cat|mkdir|rm|cp|mv|chmod|tsx|node|python3?|pip3?|vite|tsc|eslint|docker)\s+)/i;
 
 const STACK_TRACE_RE = /^\s*(?:at\s+[\w$.<>[\]]+\s*\(|Caused by:|Traceback\s*\(|\d+\s*\|\s*)/i;
 
@@ -25,73 +25,17 @@ const METADATA_KV_RE =
   /^\s*"?(?:id|session_?id|message_?id|part_?id|tool_?call_?id|call_?id|step_?id|timestamp|created_?at|updated_?at|status|exit_?code|cwd|directory|file_?path|target_?file|absolute_?path|start_?line|end_?line|tokens?|cost|model_?id|provider_?id|role|type|mime_?type)"?\s*:\s*/i;
 
 const INTERNAL_META_LINE_RE =
-  /^\s*(?:\*{0,2}(?:skill check|system prompt|agent_instructions|environment_constraints|communication_style|tool usage|internal reasoning|scratchpad|metadata|debug log|trace)\*{0,2}\s*[:\-]|(?:wait,?\s+let me check|let me double[- ]check (?:the )?(?:rules|instructions|skill)|according to (?:the )?(?:skill|system|instructions)|per (?:the )?instructions|i must follow|blocking requirement)\b)/i;
+  /^\s*(?:\*{0,2}(?:skill check|system prompt|agent_instructions|environment_constraints|communication_style|tool usage|internal reasoning|scratchpad|metadata|debug log|trace|relevant)\*{0,2}\s*[:\-]|(?:wait,?\s+let me check|let me double[- ]check (?:the )?(?:rules|instructions|skill)|according to (?:the )?(?:skill|system|instructions)|per (?:the )?instructions|i must follow|blocking requirement)\b)/i;
 
 const INTERNAL_PATH_RE = /(?:\/app\/applet\/|\/skills\/system_skills\/|\/\.aistudio\/artifacts\/)/i;
 
 const UUID_OR_HASH_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
-// Dangling heading like "Architecture:" or "Files:" or "Plan:"
+// Standalone dangling label with no content like "Architecture:" or "Files:"
 const DANGLING_HEADER_RE = /^[\w\s/-]{2,32}:\s*$/;
 
-// Patterns that indicate raw internal scratchpad / planning monologue rather than clean user-facing prose
-const SCRATCHPAD_FILE_OR_SPEC_RE =
-  /(?:\b[\w.-]+\.(?:html?|css|scss|sass|less|jsx?|tsx?|mjs|cjs|json|py|ts|svg|png|jpe?g|webp|md|yml|yaml|toml|sh|apk)\b|^(?:css|html|js|ts|ui|ux|api|hud|architecture|structure|layout|controls|menu|audio|fonts|styling|backend|frontend|setup|files|steps|plan|notes)\s*:)/i;
-
-const SCRATCHPAD_MONOLOGUE_RE =
-  /(?:\b(?:continue|proceed|maybe|perhaps|better self-host|self-host|google fonts|system font stack|let me|let's|i should|i will|i'll|i need to|we need to|we can|then write|copy\s+\S+\s+to|make sure|double check|don't forget)\b|\?\s*(?:$|[A-Z])|\s-\s+[^-]+\s-\s+)/i;
-
-const ENGLISH_TECH_PROSE_RE =
-  /\b(?:the|with|and|for|from|into|using|via|canvas|container|overlay|buttons|screen|vendor|style|fonts|files|build|render|create|write|update|check|handle|setup|install)\b/i;
-
-interface PhaseRule {
-  id: string;
-  pattern: RegExp;
-  label: string;
-}
-
-const PHASE_RULES: PhaseRule[] = [
-  {
-    id: 'understand',
-    pattern: /\b(request|goal|requirement|user wants|analyze|understand|memahami|menganalisis|kebutuhan|tujuan|konsep)\b/i,
-    label: 'Memahami kebutuhan dan konsep proyek.',
-  },
-  {
-    id: 'deps',
-    pattern: /\b(vendor|three(?:\.module)?|library|package\.json|npm|install|dependency|dependencies|cdn|asset|font|google fonts|self-host|icon|audio|sound|image|sprite|copy\s+\S+\s+to)\b/i,
-    label: 'Menyiapkan library, font, dan aset pendukung.',
-  },
-  {
-    id: 'layout',
-    pattern: /\b(architecture|structure|layout|index\.html|html|canvas|container|hud|overlay|menu|screen|sidebar|modal|panel|page|component|ui|tata letak|struktur|halaman|antarmuka)\b/i,
-    label: 'Merancang struktur halaman, tata letak, dan antarmuka.',
-  },
-  {
-    id: 'style',
-    pattern: /\b(css|scss|tailwind|style|styling|theme|color|palette|neon|cyberpunk|gradient|typography|responsive|mobile|animation|animasi|warna|gaya|tema|tampilan)\b/i,
-    label: 'Menata gaya visual, tema warna, dan tipografi.',
-  },
-  {
-    id: 'logic',
-    pattern: /\b(controls?|steer|touch|keyboard|input|buttons?|pause|mute|fullscreen|score|distance|speed|physics|collision|game loop|gameplay|state|logic|function|event|interaksi|logika|kontrol)\b/i,
-    label: 'Menyiapkan kontrol interaksi dan logika utama.',
-  },
-  {
-    id: 'backend',
-    pattern: /\b(api|backend|server|endpoint|route|database|sql|storage|auth|login|fetch|webhook|proxy)\b/i,
-    label: 'Mengonfigurasi alur data, API, dan backend.',
-  },
-  {
-    id: 'write',
-    pattern: /\b(write files?|create files?|implement|build|generate|coding|menulis|menyusun file|membuat file)\b/i,
-    label: 'Menulis dan menyusun file proyek.',
-  },
-  {
-    id: 'verify',
-    pattern: /\b(test|verify|check|lint|tsc|compile|debug|fix|error|bug|memeriksa|menguji|perbaikan)\b/i,
-    label: 'Memeriksa kesesuaian kode dan memperbaiki kendala.',
-  },
-];
+// Pure coordinate/numeric-only snippet like "y=170..230" or "~32x38"
+const PURE_MEASUREMENT_RE = /^(?:[xywh]\s*=\s*[\d.\-~]+|[\d.]+\s*x\s*[\d.]+|~?\d+px|\d+(?:\.\d+)?\s*(?:khz|hz|ms|s))$/i;
 
 function isLikelyTechnicalLine(line: string): boolean {
   const trimmed = line.trim();
@@ -99,6 +43,7 @@ function isLikelyTechnicalLine(line: string): boolean {
 
   if (
     DANGLING_HEADER_RE.test(trimmed) ||
+    PURE_MEASUREMENT_RE.test(trimmed) ||
     CODE_LINE_RE.test(trimmed) ||
     CSS_LINE_RE.test(trimmed) ||
     SHELL_LINE_RE.test(trimmed) ||
@@ -113,11 +58,11 @@ function isLikelyTechnicalLine(line: string): boolean {
 
   // Reject lines dominated by code punctuation ({ } ; => === </>)
   const codeSymbols = (trimmed.match(/[{};=<>\[\]\\|]/g) || []).length;
-  if (codeSymbols >= 4 && codeSymbols / trimmed.length > 0.12) {
+  if (codeSymbols >= 4 && codeSymbols / trimmed.length > 0.14) {
     return true;
   }
 
-  // Reject long single-token strings (base64, minified code, hashes, URLs)
+  // Reject long single-token strings (base64, minified code, hashes, raw URLs)
   if (!trimmed.includes(' ') && trimmed.length > 48) {
     return true;
   }
@@ -128,9 +73,10 @@ function isLikelyTechnicalLine(line: string): boolean {
 function cleanInlineNoise(text: string): string {
   return text
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, '$1')
+    .replace(/https?:\/\/([^\s/]+)[^\s)]*/gi, '$1')
     .replace(/`([^`\n]+)`/g, (_m, inner: string) => {
       const clean = inner.trim();
-      if (!clean || clean.length > 32 || /[{};=<>\\]/.test(clean) || INTERNAL_PATH_RE.test(clean)) {
+      if (!clean || clean.length > 36 || /[{};=<>\\]/.test(clean) || INTERNAL_PATH_RE.test(clean)) {
         return '';
       }
       return clean;
@@ -139,35 +85,33 @@ function cleanInlineNoise(text: string): string {
     .replace(UUID_OR_HASH_RE, '')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+    .replace(/\s*(?:=>|->)\s*/g, ' — ')
+    .replace(/:\s*$/g, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 }
 
-function isRawInternalScratchpad(text: string): boolean {
-  if (SCRATCHPAD_FILE_OR_SPEC_RE.test(text)) return true;
-  if (SCRATCHPAD_MONOLOGUE_RE.test(text)) return true;
+function polishFlexibleThought(text: string): string {
+  let out = text
+    // Strip noisy micro coordinate ranges / gain tokens while keeping the real subject words intact
+    .replace(/\b[xywh]\s*=\s*[\d.\-~]+\b/gi, '')
+    .replace(/\bgain\s+\.?\d+(?:\.\d+)?\b/gi, '')
+    .replace(/\b~?\d{1,4}\s*x\s*\d{1,4}\b/gi, '')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:->|—)\s*\d+(?:\.\d+)?\b/g, '')
+    // Clean up extra punctuation left by removed numeric tokens
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^[,;—\-\s]+|[,;—\-\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  // Count common English technical prose hits so raw English dev notes don't leak into Indonesian UI
-  const englishMatches = text.match(new RegExp(ENGLISH_TECH_PROSE_RE.source, 'gi')) || [];
-  if (englishMatches.length >= 2) return true;
-
-  // Incomplete trailing ellipsis or cut-off fragment with quotes
-  if (/\.\.\.$/.test(text) || (text.includes('"') && text.includes(':'))) return true;
-
-  return false;
+  if (!out) return '';
+  // Capitalize first letter cleanly for readable timeline presentation
+  out = out.charAt(0).toUpperCase() + out.slice(1);
+  return out;
 }
 
-function extractCleanPhaseLabels(text: string): string[] {
-  const matched: string[] = [];
-  for (const rule of PHASE_RULES) {
-    if (rule.pattern.test(text)) {
-      matched.push(rule.label);
-    }
-  }
-  return matched;
-}
-
-function condenseStepText(text: string, maxLength = 190): string {
+function condenseStepText(text: string, maxLength = 155): string {
   const cleaned = text
     .replace(/^[-*•\d.)]+\s*/, '')
     .replace(/\s+/g, ' ')
@@ -182,19 +126,19 @@ function condenseStepText(text: string, maxLength = 190): string {
     slice.lastIndexOf('! '),
     slice.lastIndexOf('? '),
   );
-  if (sentenceEnd >= 50) {
+  if (sentenceEnd >= 48) {
     return slice.slice(0, sentenceEnd + 1).trim();
   }
 
   const wordEnd = slice.lastIndexOf(' ');
-  if (wordEnd >= 50) {
+  if (wordEnd >= 48) {
     return `${slice.slice(0, wordEnd).replace(/[,:;—-]+$/, '').trim()}…`;
   }
 
   return `${slice.trim()}…`;
 }
 
-export function sanitizeThoughtBlocks(rawTexts: string[], maxSteps = 6): string[] {
+export function sanitizeThoughtBlocks(rawTexts: string[], maxSteps = 8): string[] {
   const seen = new Set<string>();
   const results: string[] = [];
 
@@ -211,45 +155,57 @@ export function sanitizeThoughtBlocks(rawTexts: string[], maxSteps = 6): string[
   for (const raw of rawTexts) {
     if (!raw || !raw.trim()) continue;
 
-    // 1. Remove large blocks of metadata, fenced code, HTML/SVG/XML/thinking tags
+    // 1. Strip metadata envelopes, fenced code, and raw XML/HTML/script blocks
     const stripped = raw
       .replace(AIS_META_RE, '\n')
       .replace(FENCED_CODE_RE, '\n')
       .replace(BLOCK_TAG_RE, '\n');
 
-    // 2. Clean line by line, keeping paragraph boundaries
-    const safeLines: string[] = [];
-    for (const line of stripped.split('\n')) {
-      const cleanedLine = cleanInlineNoise(line);
+    // 2. Preserve natural paragraphs, headings, and bullets dynamically without replacing with locked templates
+    const safeBlocks: string[] = [];
+    let currentParagraph: string[] = [];
+
+    const flushParagraph = () => {
+      if (currentParagraph.length > 0) {
+        safeBlocks.push(currentParagraph.join(' '));
+        currentParagraph = [];
+      }
+    };
+
+    for (const rawLine of stripped.split('\n')) {
+      const trimmedRaw = rawLine.trim();
+      const isBulletOrNumber = /^(?:[-*•]+|\d+[.)])\s+/.test(trimmedRaw);
+      const isBoldHeading = /^\*\*[^*]{4,80}\*\*[:.]?\s*$/.test(trimmedRaw);
+      const isMdHeading = /^#{1,4}\s+/.test(trimmedRaw);
+
+      const cleanedLine = cleanInlineNoise(
+        rawLine.replace(/^\s*(?:[-*•]+|\d+[.)])\s+/, '').replace(/\*\*/g, ''),
+      );
+
       if (!cleanedLine || isLikelyTechnicalLine(cleanedLine)) {
-        if (safeLines.length > 0 && safeLines[safeLines.length - 1] !== '') {
-          safeLines.push('');
-        }
+        flushParagraph();
         continue;
       }
-      safeLines.push(cleanedLine);
+
+      if (isBulletOrNumber || isBoldHeading || isMdHeading) {
+        flushParagraph();
+        safeBlocks.push(cleanedLine);
+      } else {
+        currentParagraph.push(cleanedLine);
+      }
     }
+    flushParagraph();
 
-    const rebuilt = safeLines.join('\n').trim();
-    if (!rebuilt) continue;
-
-    const paragraphs = rebuilt.split(/\n{2,}/);
-    for (const para of paragraphs) {
-      const singleLine = para.replace(/\s+/g, ' ').trim();
-      if (!singleLine || singleLine.length < 10 || DANGLING_HEADER_RE.test(singleLine)) {
+    for (const block of safeBlocks) {
+      const polished = polishFlexibleThought(block);
+      if (!polished || polished.length < 10 || DANGLING_HEADER_RE.test(polished)) {
         continue;
       }
+      // Require at least 2 real words so stray fragments never slip in
+      if (polished.split(/\s+/).length < 2) continue;
 
-      if (isRawInternalScratchpad(singleLine)) {
-        const phases = extractCleanPhaseLabels(singleLine);
-        for (const phaseLabel of phases) {
-          if (pushUnique(phaseLabel)) return results;
-        }
-        continue;
-      }
-
-      const condensed = condenseStepText(singleLine);
-      if (condensed.length >= 12) {
+      const condensed = condenseStepText(polished, 155);
+      if (condensed.length >= 10) {
         if (pushUnique(condensed)) return results;
       }
     }
@@ -266,11 +222,9 @@ export function sanitizeThoughtSummaryLabel(text: string): string {
     .replace(BLOCK_TAG_RE, ' ');
   const cleaned = cleanInlineNoise(stripped);
   if (!cleaned || isLikelyTechnicalLine(cleaned)) {
-    return 'Menjalankan langkah kerja';
+    return '';
   }
-  if (isRawInternalScratchpad(cleaned)) {
-    const phases = extractCleanPhaseLabels(cleaned);
-    return (phases[0] || 'Menjalankan langkah kerja').replace(/\.$/, '');
-  }
-  return condenseStepText(cleaned, 100) || 'Menjalankan langkah kerja';
+  const polished = polishFlexibleThought(cleaned);
+  if (!polished) return '';
+  return condenseStepText(polished, 110);
 }

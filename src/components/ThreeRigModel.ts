@@ -50,6 +50,8 @@ export class ProceduralRigCharacter {
   private jointMaterial: THREE.MeshBasicMaterial;
   private boneLineMaterial: THREE.LineBasicMaterial;
   private heatmapMaterial: THREE.MeshStandardMaterial;
+  private savedBaseColor: THREE.Color = new THREE.Color(0x64748b);
+  private savedEmissiveColor: THREE.Color = new THREE.Color(0x09111e);
 
   constructor() {
     this.rootGroup = new THREE.Group();
@@ -57,21 +59,21 @@ export class ProceduralRigCharacter {
     this.skeletonGroup = new THREE.Group();
     this.skeletonGroup.name = 'SkeletonRigHelper';
 
-    // 1. Base PBR Materials
+    // 1. Base PBR Materials (Calm Studio Slate & Sky Cyan)
     this.pbrMaterial = new THREE.MeshStandardMaterial({
-      color: 0xe11d48,
-      metalness: 0.75,
-      roughness: 0.25,
-      emissive: 0x22050b,
-      emissiveIntensity: 0.2,
+      color: 0x64748b,
+      metalness: 0.72,
+      roughness: 0.28,
+      emissive: 0x09111e,
+      emissiveIntensity: 0.15,
       roughnessMap: null,
     });
     this.materials.push(this.pbrMaterial);
 
     this.accentMaterial = new THREE.MeshStandardMaterial({
       color: 0x182030,
-      metalness: 0.9,
-      roughness: 0.2,
+      metalness: 0.88,
+      roughness: 0.22,
       emissive: 0x05070b,
     });
     this.materials.push(this.accentMaterial);
@@ -79,14 +81,14 @@ export class ProceduralRigCharacter {
     this.visorMaterial = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x38bdf8,
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 1.9,
       roughness: 0.1,
       metalness: 0.95,
     });
     this.materials.push(this.visorMaterial);
 
     this.jointMaterial = new THREE.MeshBasicMaterial({
-      color: 0xff0055,
+      color: 0x38bdf8,
       wireframe: true,
     });
 
@@ -487,7 +489,10 @@ export class ProceduralRigCharacter {
   public updateMaterialSettings(settings: Partial<MaterialSettings>) {
     if (settings.color) {
       const c = new THREE.Color(settings.color);
-      this.pbrMaterial.color.copy(c);
+      this.savedBaseColor.copy(c);
+      if (!this.weightPaintMode) {
+        this.pbrMaterial.color.copy(c);
+      }
       if (this.currentShape !== 'mecha') {
         (this.sphereMesh.material as THREE.MeshStandardMaterial).color.copy(c);
         (this.torusMesh.material as THREE.MeshStandardMaterial).color.copy(c);
@@ -501,7 +506,10 @@ export class ProceduralRigCharacter {
       this.pbrMaterial.roughness = settings.roughness;
     }
     if (settings.emissive) {
-      this.pbrMaterial.emissive.set(settings.emissive);
+      this.savedEmissiveColor.set(settings.emissive);
+      if (!this.weightPaintMode) {
+        this.pbrMaterial.emissive.set(settings.emissive);
+      }
     }
     if (typeof settings.emissiveIntensity === 'number') {
       this.pbrMaterial.emissiveIntensity = settings.emissiveIntensity;
@@ -522,13 +530,13 @@ export class ProceduralRigCharacter {
       this.pbrMaterial.color.set(0x00ff88);
       this.pbrMaterial.emissive.set(0x004422);
       this.accentMaterial.color.set(0x0066ff);
-      this.visorMaterial.color.set(0xff3300);
-      this.visorMaterial.emissive.set(0xff2200);
+      this.visorMaterial.color.set(0x38bdf8);
+      this.visorMaterial.emissive.set(0x0284c7);
       this.setSkeletonVisible(true);
     } else {
-      // Revert to high-tech PBR
-      this.pbrMaterial.color.set(0xe11d48);
-      this.pbrMaterial.emissive.set(0x22050b);
+      // Revert cleanly to calm studio PBR
+      this.pbrMaterial.color.copy(this.savedBaseColor);
+      this.pbrMaterial.emissive.copy(this.savedEmissiveColor);
       this.accentMaterial.color.set(0x182030);
       this.visorMaterial.color.set(0x38bdf8);
       this.visorMaterial.emissive.set(0x38bdf8);

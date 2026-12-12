@@ -42,13 +42,23 @@ export function HorusTitleImage({
       className={`relative inline-flex items-center justify-center select-none cursor-pointer ${className}`}
       title="HORUS"
     >
-      <img
-        src="/assets/horus-title-custom.png"
-        alt="HORUS"
-        draggable={false}
-        referrerPolicy="no-referrer"
-        className={`${cfg.height} ${cfg.width} object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.08)] transition-opacity`}
-      />
+      <span className="relative inline-flex items-center justify-center">
+        <img
+          src="/assets/horus-title-custom.png"
+          alt="HORUS"
+          draggable={false}
+          referrerPolicy="no-referrer"
+          className={`${cfg.height} ${cfg.width} object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.08)] transition-opacity duration-300 opacity-100 dark:opacity-0`}
+        />
+        <img
+          src="/assets/horus-title-custom-dark.png"
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          referrerPolicy="no-referrer"
+          className={`pointer-events-none absolute inset-0 ${cfg.height} ${cfg.width} object-contain drop-shadow-[0_2px_10px_rgba(255,255,255,0.08)] transition-opacity duration-300 opacity-0 dark:opacity-100`}
+        />
+      </span>
     </motion.div>
   );
 }

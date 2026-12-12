@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bot, ChevronRight, Hammer, Paperclip, Sparkles } from 'lucide-react';
+import { Bot, ChevronRight, Clock3, Hammer, Paperclip, Sparkles } from 'lucide-react';
 import {
   downloadArtifactsAsZip,
   type CodeArtifact,
 } from '../lib/artifacts';
 import type { ChatMessageEntry, Part } from '../lib/opencode';
+import {
+  buildConnectedTimeline,
+  buildTimelineSheetTitle,
+} from '../lib/thinkingTimeline';
+import { TimelineNodeGlyph } from './TimelineIcons';
 import {
   ChatImageGallery,
   parseHorusImagesBlock,
@@ -264,207 +269,6 @@ function isSubstantialCodeBlock(lang: string, content: string): boolean {
   );
 }
 
-function describeTool(toolPart: Extract<Part, { type: 'tool' }>, running: boolean): { prefix: string; detail: string } {
-  const name = (toolPart.tool || '').toLowerCase();
-  const input = toolPart.state.input || {};
-  const target =
-    typeof input.filePath === 'string'
-      ? input.filePath
-      : typeof input.path === 'string'
-        ? input.path
-        : typeof input.url === 'string'
-          ? input.url
-          : typeof input.query === 'string'
-            ? input.query
-            : typeof input.filename === 'string'
-              ? input.filename
-              : typeof input.command === 'string'
-                ? input.command
-                : typeof input.pattern === 'string'
-                  ? input.pattern
-                  : '';
-  const shortTarget = target
-    ? /^https?:\/\//i.test(target)
-      ? target.replace(/^https?:\/\//i, '').split('/')[0]
-      : target.split('/').pop() || target
-    : '';
-
-  if (name === 'task' || name.includes('subagent') || name.endsWith('_task')) {
-    const subagent =
-      typeof input.subagent_type === 'string'
-        ? input.subagent_type
-        : typeof input.agent === 'string'
-          ? input.agent
-          : '';
-    const desc =
-      typeof input.description === 'string'
-        ? input.description
-        : toolPart.state.status === 'completed' && toolPart.state.title
-          ? toolPart.state.title
-          : '';
-    const tag = subagent ? `@${subagent.replace(/^@/, '')}` : '';
-    return {
-      prefix: running ? 'Delegating' : 'Agent done',
-      detail: tag && desc ? `${tag} · ${desc}` : tag || desc || 'subagent',
-    };
-  }
-  if (name.includes('search_packages')) {
-    return {
-      prefix: running ? 'Checking package' : 'Checked package',
-      detail: shortTarget || 'npm',
-    };
-  }
-  if (name.includes('websearch') || name.includes('browse_search')) {
-    return {
-      prefix: running ? 'Searching web' : 'Searched web',
-      detail: shortTarget || '',
-    };
-  }
-  if (name.includes('inspect_website')) {
-    return {
-      prefix: running ? 'Inspecting site' : 'Inspected site',
-      detail: shortTarget || 'HTML/CSS/JS',
-    };
-  }
-  if (name.includes('extract_web_assets')) {
-    return {
-      prefix: running ? 'Extracting assets' : 'Extracted assets',
-      detail: shortTarget || 'web',
-    };
-  }
-  if (name.includes('search_images')) {
-    return {
-      prefix: running ? 'Searching images' : 'Found images',
-      detail: shortTarget || 'web',
-    };
-  }
-  if (name.includes('webfetch') || name.includes('browse_read')) {
-    return {
-      prefix: running ? 'Browsing' : 'Read page',
-      detail: shortTarget || 'web',
-    };
-  }
-  if (name.includes('fetch_assets_batch') || name.includes('fetch_asset')) {
-    return {
-      prefix: running ? 'Fetching assets' : 'Saved assets',
-      detail: shortTarget || 'assets',
-    };
-  }
-  if (name.includes('blender')) {
-    return {
-      prefix: running ? 'Building 3D model' : 'Built 3D model',
-      detail: typeof input.outputName === 'string' && input.outputName ? input.outputName : 'Blender 5.0',
-    };
-  }
-  if (name.includes('share_files')) {
-    return {
-      prefix: running ? 'Preparing files' : 'Prepared files',
-      detail: 'download',
-    };
-  }
-  if (name.includes('check_web_project')) {
-    return {
-      prefix: running ? 'Verifying project' : 'Verified project',
-      detail: '',
-    };
-  }
-  if (name.includes('write') || name.includes('create') || name.includes('edit') || name.includes('patch')) {
-    return {
-      prefix: running ? 'Writing file' : 'Wrote file',
-      detail: shortTarget || 'workspace',
-    };
-  }
-  if (name.includes('bash') || name.includes('shell') || name.includes('command')) {
-    const desc =
-      typeof input.description === 'string'
-        ? input.description
-        : toolPart.state.status === 'completed' && toolPart.state.title
-          ? toolPart.state.title
-          : shortTarget;
-    return {
-      prefix: running ? 'Running command' : 'Ran command',
-      detail: desc || '',
-    };
-  }
-  if (name === 'question' || name.includes('question')) {
-    const questionsArr = Array.isArray(input.questions) ? input.questions : [];
-    const firstQ = questionsArr[0] as { header?: string; question?: string } | undefined;
-    const detail = firstQ?.header || firstQ?.question || '';
-    return {
-      prefix: running ? 'Waiting for your answer' : 'Asked question',
-      detail,
-    };
-  }
-  if (name.includes('read') || name.includes('list') || name.includes('glob') || name.includes('grep')) {
-    return {
-      prefix: running ? 'Reading' : 'Checked',
-      detail: shortTarget || 'workspace',
-    };
-  }
-  return {
-    prefix: toolPart.tool || 'Working',
-    detail: shortTarget,
-  };
-}
-
-function formatStatusLine(parts: Part[], isStreaming: boolean): { prefix: string; detail: string; hasActivity: boolean } {
-  const toolParts = parts.filter((p): p is Extract<Part, { type: 'tool' }> => p.type === 'tool');
-  const reasoningParts = parts.filter((p): p is Extract<Part, { type: 'reasoning' }> => p.type === 'reasoning');
-
-  if (toolParts.length === 0 && reasoningParts.length === 0) {
-    return {
-      prefix: isStreaming ? 'Thinking' : '',
-      detail: '',
-      hasActivity: isStreaming,
-    };
-  }
-
-  const runningTool = [...toolParts]
-    .reverse()
-    .find((t) => t.state.status === 'running' || t.state.status === 'pending');
-
-  if (runningTool) {
-    const { prefix, detail } = describeTool(runningTool, true);
-    return { prefix, detail, hasActivity: true };
-  }
-
-  if (isStreaming) {
-    // Find what phase is currently happening after the last completed tool
-    let lastToolIdx = -1;
-    for (let i = parts.length - 1; i >= 0; i -= 1) {
-      if (parts[i].type === 'tool') {
-        lastToolIdx = i;
-        break;
-      }
-    }
-    const trailingParts = lastToolIdx === -1 ? parts : parts.slice(lastToolIdx + 1);
-    const hasTrailingText = trailingParts.some(
-      (p) => p.type === 'text' && !p.synthetic && Boolean(p.text?.trim()),
-    );
-    if (hasTrailingText) {
-      return { prefix: 'Writing response', detail: '', hasActivity: true };
-    }
-    return { prefix: 'Thinking', detail: '', hasActivity: true };
-  }
-
-  // Completed turn: highlight the most meaningful completed action (prefer file writes/edits)
-  const lastWriteTool = [...toolParts].reverse().find((t) => {
-    const n = (t.tool || '').toLowerCase();
-    return n.includes('write') || n.includes('create') || n.includes('edit') || n.includes('patch');
-  });
-  const summaryTool = lastWriteTool || toolParts[toolParts.length - 1];
-  if (summaryTool) {
-    const { prefix, detail } = describeTool(summaryTool, false);
-    return { prefix, detail, hasActivity: true };
-  }
-
-  return {
-    prefix: 'Thoughts',
-    detail: '',
-    hasActivity: true,
-  };
-}
-
 interface AgentActivitySummary {
   totalAgents: number;
   workingCount: number;
@@ -605,10 +409,14 @@ export function MessageItem({
   );
   const messageArtifacts = artifacts.filter((a) => idSet.has(a.messageId));
 
-  const statusInfo = useMemo(
-    () => formatStatusLine(safeParts, isStreaming),
+  const timelineNodes = useMemo(
+    () => buildConnectedTimeline(safeParts, isStreaming),
     [safeParts, isStreaming],
   );
+  const latestStatusNode = useMemo(() => {
+    const running = [...timelineNodes].reverse().find((n) => n.running);
+    return running || timelineNodes[timelineNodes.length - 1] || null;
+  }, [timelineNodes]);
   const agentActivity = useMemo(
     () => summarizeAgentActivity(safeParts, isStreaming),
     [safeParts, isStreaming],
@@ -900,86 +708,38 @@ export function MessageItem({
       transition={{ duration: 0.18 }}
       className="space-y-3"
     >
-      {/* Single Clean Inline Status Line + Calm Live Agent Count */}
-      {(statusInfo.hasActivity || isStreaming) && (
+      {/* Clean Single-Line Status Toggle with Action SVG Icon (Tap to open Ringkasan timeline) */}
+      {(timelineNodes.length > 0 || isStreaming) && (
         <button
           type="button"
           onClick={() => onOpenThoughts(entry.info.id)}
-          className="group flex max-w-full flex-col items-start gap-1 py-1 text-left transition-opacity active:opacity-60"
+          className="group flex max-w-full flex-col items-start gap-1 py-0.5 text-left transition-opacity active:opacity-60"
         >
-          <div className="inline-flex min-h-[32px] max-w-full flex-wrap items-center gap-2 text-[14.5px] text-zinc-500 dark:text-zinc-400">
-            <DottedSpinner active={isStreaming} />
+          <div className="inline-flex min-h-[30px] max-w-full items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
+            {isStreaming ? (
+              <DottedSpinner active />
+            ) : latestStatusNode && latestStatusNode.kind !== 'thought' ? (
+              <TimelineNodeGlyph kind={latestStatusNode.kind} running={false} />
+            ) : (
+              <Clock3 className="h-4 w-4 shrink-0 text-zinc-400 dark:text-zinc-500" />
+            )}
+
             <AnimatePresence mode="wait" initial={false}>
               <motion.span
-                key={`${statusInfo.prefix}-${statusInfo.detail}`}
+                key={latestStatusNode ? `${latestStatusNode.id}-${latestStatusNode.label}` : 'idle-think'}
                 initial={{ opacity: 0, y: 3 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -3 }}
-                transition={{ duration: 0.14 }}
-                className="truncate max-w-[230px] sm:max-w-xs"
+                transition={{ duration: 0.16 }}
+                className="truncate max-w-[260px] sm:max-w-lg"
               >
-                <span>{statusInfo.prefix || 'Thinking'}</span>
-                {statusInfo.detail && (
-                  <span className="ml-1.5 font-mono text-[13.5px] text-zinc-800 dark:text-zinc-200">
-                    {statusInfo.detail}
-                  </span>
-                )}
+                {isStreaming
+                  ? latestStatusNode?.label || 'Sedang berpikir...'
+                  : buildTimelineSheetTitle(timelineNodes, false) !== 'Ringkasan'
+                    ? buildTimelineSheetTitle(timelineNodes, false)
+                    : latestStatusNode?.label || 'Ringkasan proses'}
               </motion.span>
             </AnimatePresence>
-
-            {agentActivity.totalAgents > 0 ? (
-              <motion.span
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.16 }}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/80 px-2.5 py-0.5 text-[11.5px] font-medium text-zinc-700 dark:text-zinc-300"
-              >
-                <span className="relative flex h-2 w-2 items-center justify-center">
-                  {(agentActivity.workingCount > 0 || isStreaming) && (
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-horus-pulse-ring" />
-                  )}
-                  <span
-                    className={`relative h-1.5 w-1.5 rounded-full ${
-                      agentActivity.workingCount > 0 || isStreaming
-                        ? 'bg-emerald-500'
-                        : 'bg-zinc-400 dark:bg-zinc-500'
-                    }`}
-                  />
-                </span>
-                <span>
-                  {agentActivity.totalAgents} {agentActivity.totalAgents === 1 ? 'agent' : 'agents'}
-                </span>
-                <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                <span
-                  className={
-                    agentActivity.workingCount > 0
-                      ? 'text-emerald-700 dark:text-emerald-300'
-                      : 'text-zinc-500 dark:text-zinc-400'
-                  }
-                >
-                  {agentActivity.workingCount > 0
-                    ? `${agentActivity.workingCount} working`
-                    : isStreaming
-                      ? `${agentActivity.doneCount} done`
-                      : 'done'}
-                </span>
-              </motion.span>
-            ) : (
-              agentActivity.isCodingDirect && (
-                <motion.span
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.16 }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/80 px-2.5 py-0.5 text-[11.5px] font-medium text-zinc-600 dark:text-zinc-300"
-                >
-                  <span className="relative flex h-2 w-2 items-center justify-center">
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-horus-pulse-ring" />
-                    <span className="relative h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  </span>
-                  <span>Working</span>
-                </motion.span>
-              )
-            )}
 
             <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5" />
           </div>

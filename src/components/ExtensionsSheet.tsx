@@ -1582,7 +1582,7 @@ export function ExtensionsSheet({
                                                         void navigator.clipboard.writeText(oauthSetupHint.callbackUrl);
                                                         setFeedback({ type: 'ok', text: 'Callback URL disalin!' });
                                                       }}
-                                                      className="inline-flex items-center gap-1 rounded bg-zinc-900 text-white px-2 py-1 text-[10px] font-medium"
+                                                      className="inline-flex items-center gap-1 rounded bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 px-2 py-1 text-[10px] font-medium"
                                                     >
                                                       <Copy className="h-3 w-3" />
                                                       Salin URL

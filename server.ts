@@ -33,9 +33,11 @@ import {
 import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
 import {
   isBlenderRuntimeAvailable,
+  renderBlenderOrbitPreview,
   runBlenderJob,
   type BlenderExportFormat,
 } from './horus-blender.ts';
+import { runAI3DJob } from './horus-3d-ai.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -1059,7 +1061,7 @@ export default (async () => {
 
       blender_3d: tool({
         description:
-          "Run headless Blender 5.0 (bpy / bmesh / Principled BSDF / Cycles CPU) to build, modify, or convert 3D models and scenes, then export real downloadable files (.glb, .gltf, .obj, .stl, .fbx, .ply, .blend) plus optional Cycles CPU PNG preview into exports/. Returns generated file paths and a ready-to-render \`\`\`horus-files\`\`\` block so the user can download and preview 3D models at the end of chat.",
+          "Run headless Blender (bpy / bmesh / Principled BSDF / Cycles CPU) to build, modify, or convert 3D models and scenes, then export real downloadable files (.glb, .gltf, .obj, .stl, .fbx, .ply, .blend) plus optional Cycles CPU PNG preview into exports/. Returns generated file paths and a ready-to-render \`\`\`horus-files\`\`\` block so the user can download and preview 3D models at the end of chat.",
         args: {
           script: tool.schema.string().optional().describe("Python bpy/bmesh script to create or modify the 3D scene (bpy, bmesh, math, mathutils, os are pre-imported; scene starts clean or loads inputFile)."),
           inputFile: tool.schema.string().optional().describe("Optional existing workspace 3D file (.blend, .glb, .gltf, .obj, .fbx, .stl, .ply) to open/convert/modify before running script"),
@@ -1070,6 +1072,7 @@ export default (async () => {
             .describe("Export formats (default ['glb'])"),
           renderPreview: tool.schema.boolean().optional().describe("Render a Cycles CPU studio PNG preview to exports/<outputName>-preview.png (default true)"),
           previewSamples: tool.schema.number().optional().describe("Cycles CPU samples (4-48, default 12)"),
+          darkStudio: tool.schema.boolean().optional().describe("Use dark studio backdrop & floor shadow catcher for 3D Lab viewport"),
         },
         async execute(args, context) {
           const data = await callHorusApi<{ report: string }>("/api/agent/blender-run", {
@@ -1080,7 +1083,31 @@ export default (async () => {
             exportFormats: args.exportFormats || ["glb"],
             renderPreview: args.renderPreview !== false,
             previewSamples: args.previewSamples,
+            darkStudio: Boolean(args.darkStudio),
           }, 180000);
+          return data.report;
+        },
+      }),
+
+      generate_ai_3d: tool({
+        description:
+          "Generate a high-detail textured 3D .glb asset using cloud AI 3D engines: 'hunyuan3d' (Tencent Hunyuan3D 2.0/2.1 — great for organic characters, creatures, detailed props) or 'trellis' (Microsoft TRELLIS.2 — crisp high-detail 3D geometry & 2K PBR textures). Accepts a text prompt and/or an uploaded workspace reference image path (e.g. 'uploads/ref.png'). Automatically exports exports/<outputName>.glb and renders a transparent Cycles studio preview.",
+        args: {
+          engine: tool.schema.enum(["hunyuan3d", "trellis"]).describe("3D AI engine: 'hunyuan3d' or 'trellis'"),
+          prompt: tool.schema.string().describe("Clear descriptive English 3D prompt describing subject, materials, and silhouette"),
+          inputImagePath: tool.schema.string().optional().describe("Optional relative workspace path to a reference image (e.g. 'uploads/sword.png')"),
+          outputName: tool.schema.string().optional().describe("Base output filename stem without extension (e.g. 'dragon-sculpture')"),
+          darkStudio: tool.schema.boolean().optional().describe("Render transparent Cycles studio preview for 3D Lab viewport (default true)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/ai-3d-run", {
+            directory: context.directory,
+            engine: args.engine,
+            prompt: args.prompt,
+            inputImagePath: args.inputImagePath,
+            outputName: args.outputName || "horus-ai-3d",
+            darkStudio: args.darkStudio !== false,
+          }, 220000);
           return data.report;
         },
       }),
@@ -1623,6 +1650,7 @@ async function bootstrap(): Promise<void> {
       const renderPreview = req.body?.renderPreview !== false;
       const previewSamples =
         req.body?.previewSamples !== undefined ? Number(req.body.previewSamples) : undefined;
+      const darkStudio = Boolean(req.body?.darkStudio);
 
       if (!isBlenderRuntimeAvailable()) {
         res.status(503).json({ error: 'Blender runtime is not installed on this server.' });
@@ -1637,11 +1665,107 @@ async function bootstrap(): Promise<void> {
         exportFormats,
         renderPreview,
         previewSamples,
+        darkStudio,
       });
       res.json(result);
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to execute Blender 3D job',
+      });
+    }
+  });
+
+  app.post('/api/agent/ai-3d-run', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const engineRaw = typeof req.body?.engine === 'string' ? req.body.engine.toLowerCase().trim() : 'hunyuan3d';
+      const engine = engineRaw === 'trellis' ? 'trellis' : 'hunyuan3d';
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+      const inputImagePath =
+        typeof req.body?.inputImagePath === 'string' ? req.body.inputImagePath.trim() : undefined;
+      const outputName =
+        typeof req.body?.outputName === 'string' && req.body.outputName.trim()
+          ? req.body.outputName.trim()
+          : 'horus-ai-3d';
+      const darkStudio = req.body?.darkStudio !== false;
+
+      if (!prompt && !inputImagePath) {
+        res.status(400).json({ error: 'prompt or inputImagePath is required for 3D AI generation.' });
+        return;
+      }
+
+      const result = await runAI3DJob({
+        baseDir,
+        engine,
+        prompt: prompt || 'detailed 3d game asset',
+        inputImagePath,
+        outputName,
+        darkStudio,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to generate AI 3D asset',
+      });
+    }
+  });
+
+  app.get('/api/blender/status', (_req, res) => {
+    const installed = isBlenderRuntimeAvailable();
+    res.json({
+      installed,
+      version: installed ? '3.4.1+' : null,
+      engine: installed ? 'Blender Cycles CPU' : null,
+      engines: [
+        { id: 'hunyuan3d', name: 'Hunyuan3D 2.0', available: true },
+        { id: 'trellis', name: 'Microsoft TRELLIS.2', available: true },
+        { id: 'blender', name: 'Blender', available: installed },
+      ],
+    });
+  });
+
+  app.post('/api/blender/orbit', express.json({ limit: '1mb' }), async (req, res) => {
+    try {
+      if (!isBlenderRuntimeAvailable()) {
+        res.status(503).json({ error: 'Blender runtime is not installed on this server.' });
+        return;
+      }
+      const rawDir = typeof req.body?.directory === 'string' ? req.body.directory : undefined;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const inputFile = typeof req.body?.inputFile === 'string' ? req.body.inputFile.trim() : '';
+      if (!inputFile) {
+        res.status(400).json({ error: 'inputFile wajib diisi untuk render orbit Blender.' });
+        return;
+      }
+      const azimuthDeg = Number(req.body?.azimuthDeg);
+      const elevationDeg = Number(req.body?.elevationDeg);
+      const zoom = Number(req.body?.zoom);
+      const samples = Number(req.body?.samples);
+      const resolution = Number(req.body?.resolution);
+      const darkStudio = req.body?.darkStudio !== false;
+
+      const result = await renderBlenderOrbitPreview({
+        baseDir,
+        inputFile,
+        azimuthDeg: Number.isFinite(azimuthDeg) ? azimuthDeg : 42,
+        elevationDeg: Number.isFinite(elevationDeg) ? elevationDeg : 24,
+        zoom: Number.isFinite(zoom) ? zoom : 1.0,
+        samples: Number.isFinite(samples) ? samples : 8,
+        resolution: Number.isFinite(resolution) ? resolution : 640,
+        darkStudio,
+      });
+      const previewFile = result.files.find((f) => f.kind === 'image') || null;
+      res.json({
+        ok: true,
+        version: result.version,
+        previewPath: previewFile?.path || 'exports/horus-lab-orbit.png',
+        stats: result.stats,
+        renderedAt: Date.now(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal me-render sudut kamera Blender',
       });
     }
   });

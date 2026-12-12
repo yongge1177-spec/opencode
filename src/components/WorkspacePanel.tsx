@@ -333,15 +333,15 @@ export function WorkspacePanel({
                   onClick={() => onTabChange(tab.id)}
                   className={`relative inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors ${
                     active
-                      ? 'text-white'
-                      : 'bg-[#F4F4F5] text-zinc-600 hover:text-zinc-900'
+                      ? 'text-white dark:text-zinc-900'
+                      : 'bg-[#F4F4F5] dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId="ws-tab-pill"
                       transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
-                      className="absolute inset-0 rounded-full bg-zinc-900 shadow-sm"
+                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white shadow-sm"
                     />
                   )}
                   <Icon className="relative z-10 h-3.5 w-3.5" />
@@ -350,8 +350,8 @@ export function WorkspacePanel({
                     <span
                       className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
                         active
-                          ? 'bg-white/20'
-                          : 'bg-zinc-200/80 text-zinc-700'
+                          ? 'bg-white/20 dark:bg-zinc-900/15'
+                          : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
                       }`}
                     >
                       {tab.count}

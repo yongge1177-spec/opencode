@@ -4,7 +4,7 @@ import { Check, Cpu, Search, X } from 'lucide-react';
 import { HORUS_MODELS } from '../lib/horusRouter';
 import type { ModelOption } from '../lib/opencode';
 import { BrandLogo } from './BrandLogo';
-import { HorusModelAvatar, HorusModelWordmark } from './HorusModelAvatar';
+import { HorusModelWordmark } from './HorusModelAvatar';
 import { HorusTitleImage } from './HorusTitleImage';
 
 interface ModelPickerSheetProps {
@@ -14,6 +14,8 @@ interface ModelPickerSheetProps {
   onSelectModel: (modelValue: string) => void;
   modelOptions?: ModelOption[];
   onOpenProviders?: () => void;
+  forceDark?: boolean;
+  hideHorusTiers?: boolean;
 }
 
 export function ModelPickerSheet({
@@ -23,6 +25,8 @@ export function ModelPickerSheet({
   onSelectModel,
   modelOptions = [],
   onOpenProviders,
+  forceDark = false,
+  hideHorusTiers = false,
 }: ModelPickerSheetProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeProviderFilter, setActiveProviderFilter] = useState<string>('all');
@@ -96,7 +100,9 @@ export function ModelPickerSheet({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4"
+          className={`fixed inset-0 z-[60] flex items-end md:items-center justify-center md:p-4 ${
+            forceDark ? 'dark' : ''
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label="Pilih Model Horus"
@@ -133,11 +139,15 @@ export function ModelPickerSheet({
             <div className="flex items-center justify-between px-4 pt-2.5 pb-2.5 border-b border-zinc-100 dark:border-zinc-800/80">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">Model</span>
-                  <HorusTitleImage size="sm" />
+                  <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    {hideHorusTiers ? 'Pilih Model AI' : 'Model'}
+                  </span>
+                  {!hideHorusTiers && <HorusTitleImage size="sm" />}
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                  Pilih router otomatis atau semua model terhubung
+                  {hideHorusTiers
+                    ? 'Model AI langsung untuk pembuatan 3D realtime'
+                    : 'Pilih router otomatis atau semua model terhubung'}
                 </p>
               </div>
               <motion.button
@@ -155,7 +165,8 @@ export function ModelPickerSheet({
 
             {/* Scrollable Models List */}
             <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
-              {/* Smart Horus Tiers */}
+              {/* Smart Horus Tiers (hidden in 3D Lab when hideHorusTiers=true) */}
+              {!hideHorusTiers && (
               <div className="space-y-2.5">
                 {HORUS_MODELS.map((spec, idx) => {
                   const isSelected = selectedModel === spec.id;
@@ -178,7 +189,7 @@ export function ModelPickerSheet({
                         onSelectModel(spec.id);
                         onClose();
                       }}
-                      className={`group relative flex min-h-[70px] w-full items-center gap-3.5 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
+                      className={`group relative flex min-h-[60px] w-full items-center gap-3 rounded-2xl border px-4 py-2.5 text-left transition-colors ${
                         isSelected
                           ? `${spec.activeBorderClass} ${spec.activeBgClass}`
                           : 'border-zinc-200/75 dark:border-zinc-800/90 bg-zinc-50/70 dark:bg-zinc-900/55 hover:bg-zinc-100/80 dark:hover:bg-zinc-900'
@@ -186,18 +197,11 @@ export function ModelPickerSheet({
                     >
                       {isSelected && (
                         <motion.span
-                          layoutId="horus-sheet-active-outline"
+                          layoutId={forceDark ? 'horus-sheet-active-outline-lab' : 'horus-sheet-active-outline'}
                           transition={{ type: 'spring', stiffness: 400, damping: 26 }}
                           className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/5 dark:ring-white/10"
                         />
                       )}
-
-                      <HorusModelAvatar
-                        modelId={spec.id}
-                        size="md"
-                        active={isSelected}
-                        interactive
-                      />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
@@ -229,10 +233,11 @@ export function ModelPickerSheet({
                   );
                 })}
               </div>
+              )}
 
               {/* ALL Direct Connected Models (GPT-6 Luna Free + Every Logged-in OAuth & API Key Model) */}
               {modelOptions.length > 0 && (
-                <div className="pt-1 border-t border-zinc-100 dark:border-zinc-800/80 space-y-2.5">
+                <div className={`${hideHorusTiers ? '' : 'pt-1 border-t border-zinc-100 dark:border-zinc-800/80'} space-y-2.5`}>
                   <div className="flex items-center justify-between gap-2 px-1 pt-1">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                       Semua Model Akun &amp; API Key ({directModels.length}/{modelOptions.length})
@@ -307,28 +312,38 @@ export function ModelPickerSheet({
                     </p>
                   ) : (
                     <div className="space-y-1.5">
-                      {directModels.map((opt) => {
+                      {directModels.map((opt, idx) => {
                         const key = `${opt.providerID}/${opt.modelID}`;
                         const isSelected = selectedModel === key;
                         const isLuna = opt.providerID === 'pollinations' && opt.modelID === 'openai-fast';
 
                         return (
-                          <button
+                          <motion.button
                             key={key}
                             type="button"
+                            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={{
+                              delay: Math.min(idx * 0.025, 0.25),
+                              type: 'spring',
+                              stiffness: 360,
+                              damping: 24,
+                            }}
+                            whileHover={{ scale: 1.012, y: -1 }}
+                            whileTap={{ scale: 0.975 }}
                             onClick={() => {
                               onSelectModel(key);
                               onClose();
                             }}
-                            className={`flex min-h-[54px] w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left transition-colors ${
+                            className={`flex min-h-[56px] w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left transition-colors ${
                               isSelected
-                                ? 'border-zinc-900/50 dark:border-white/50 bg-zinc-100/90 dark:bg-zinc-800/80'
+                                ? 'border-sky-500/60 dark:border-sky-400/60 bg-sky-50/70 dark:bg-sky-950/30 shadow-xs'
                                 : isLuna
                                   ? 'border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/35'
-                                  : 'border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-900/40 hover:bg-zinc-100/70 dark:hover:bg-zinc-900'
+                                  : 'border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-900/45 hover:bg-zinc-100/70 dark:hover:bg-zinc-900'
                             }`}
                           >
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
                               <BrandLogo brand={opt.brand} className="h-4.5 w-4.5" />
                             </div>
 
@@ -349,15 +364,44 @@ export function ModelPickerSheet({
                               </p>
                             </div>
 
-                            {isSelected && (
-                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900">
-                                <Check className="h-3 w-3" />
-                              </span>
-                            )}
-                          </button>
+                            <AnimatePresence>
+                              {isSelected && (
+                                <motion.span
+                                  initial={{ scale: 0.3, rotate: -35, opacity: 0 }}
+                                  animate={{ scale: 1, rotate: 0, opacity: 1 }}
+                                  exit={{ scale: 0.3, opacity: 0 }}
+                                  transition={{ type: 'spring', stiffness: 460, damping: 20 }}
+                                  className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900"
+                                >
+                                  <Check className="h-3 w-3" />
+                                </motion.span>
+                              )}
+                            </AnimatePresence>
+                          </motion.button>
                         );
                       })}
                     </div>
+                  )}
+                </div>
+              )}
+
+              {hideHorusTiers && modelOptions.length === 0 && (
+                <div className="rounded-2xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50 dark:bg-zinc-900/50 p-5 text-center space-y-2">
+                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    Belum ada model AI yang terhubung.
+                  </p>
+                  {onOpenProviders && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenProviders();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 py-1.5 text-xs font-semibold text-white dark:text-zinc-900"
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      Hubungkan Provider
+                    </button>
                   )}
                 </div>
               )}

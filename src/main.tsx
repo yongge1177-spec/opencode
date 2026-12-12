@@ -21,13 +21,13 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
   render() {
     if (this.state.error) {
       return (
-        <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-white px-6 text-center text-zinc-900">
+        <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-white dark:bg-[#0B0F17] px-6 text-center text-zinc-900 dark:text-zinc-100">
           <h1 className="font-display text-lg font-semibold">Horus encountered a display error</h1>
-          <p className="mt-2 max-w-md text-sm text-zinc-500">{this.state.error.message}</p>
+          <p className="mt-2 max-w-md text-sm text-zinc-500 dark:text-zinc-400">{this.state.error.message}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="mt-5 rounded-full bg-zinc-900 px-5 py-2.5 text-sm font-semibold text-white"
+            className="mt-5 rounded-full bg-zinc-900 dark:bg-white px-5 py-2.5 text-sm font-semibold text-white dark:text-zinc-900"
           >
             Reload
           </button>

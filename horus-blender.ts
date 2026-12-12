@@ -13,6 +13,14 @@ export interface BlenderRunOptions {
   renderPreview?: boolean;
   previewSamples?: number;
   previewResolution?: number;
+  darkStudio?: boolean;
+  cameraOrbit?: {
+    azimuthDeg?: number;
+    elevationDeg?: number;
+    zoom?: number;
+  };
+  previewFileName?: string;
+  skipExports?: boolean;
   timeoutMs?: number;
 }
 
@@ -42,6 +50,7 @@ export interface BlenderRunResult {
 }
 
 const DEFAULT_PYTHON_BINARY = '/opt/horus-3d/bin/python';
+const SYSTEM_BLENDER_BINARIES = ['/usr/bin/blender', '/usr/local/bin/blender'];
 const ALLOWED_EXPORT_FORMATS = new Set<BlenderExportFormat>([
   'glb',
   'gltf',
@@ -52,13 +61,29 @@ const ALLOWED_EXPORT_FORMATS = new Set<BlenderExportFormat>([
   'blend',
 ]);
 
-function resolvePythonBin(): string {
-  if (fs.existsSync(DEFAULT_PYTHON_BINARY)) return DEFAULT_PYTHON_BINARY;
-  return 'python3';
+function findSystemBlender(): string | null {
+  for (const p of SYSTEM_BLENDER_BINARIES) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function resolveBlenderInvocation(runnerScriptPath: string): { bin: string; args: string[] } {
+  if (fs.existsSync(DEFAULT_PYTHON_BINARY)) {
+    return { bin: DEFAULT_PYTHON_BINARY, args: [runnerScriptPath] };
+  }
+  const blenderBin = findSystemBlender();
+  if (blenderBin) {
+    return {
+      bin: blenderBin,
+      args: ['--background', '--factory-startup', '--python-exit-code', '1', '--python', runnerScriptPath],
+    };
+  }
+  return { bin: 'blender', args: ['--background', '--factory-startup', '--python-exit-code', '1', '--python', runnerScriptPath] };
 }
 
 export function isBlenderRuntimeAvailable(): boolean {
-  return fs.existsSync(DEFAULT_PYTHON_BINARY);
+  return fs.existsSync(DEFAULT_PYTHON_BINARY) || Boolean(findSystemBlender());
 }
 
 function sanitizeOutputStem(raw?: string): string {
@@ -134,18 +159,37 @@ export async function runBlenderJob(opts: BlenderRunOptions): Promise<BlenderRun
 
   const runnerSource = `import bpy, bmesh, math, mathutils, os, json, runpy, traceback
 
-CONFIG = ${JSON.stringify({
-    baseDir,
-    exportsDir,
-    stem,
-    requestedFormats,
-    inputPath: safeInputPath,
-    userScriptPath,
-    resultJsonPath,
-    renderPreview: Boolean(opts.renderPreview),
-    previewSamples: Math.min(Math.max(Number(opts.previewSamples) || 12, 4), 48),
-    previewResolution: Math.min(Math.max(Number(opts.previewResolution) || 512, 256), 1024),
-  })}
+try:
+    import numpy as _np
+    if not hasattr(_np, "bool"): _np.bool = bool
+    if not hasattr(_np, "int"): _np.int = int
+    if not hasattr(_np, "float"): _np.float = float
+    if not hasattr(_np, "object"): _np.object = object
+    if not hasattr(_np, "str"): _np.str = str
+    if not hasattr(_np, "complex"): _np.complex = complex
+except Exception:
+    pass
+
+CONFIG = json.loads(${JSON.stringify(
+    JSON.stringify({
+      baseDir,
+      exportsDir,
+      stem,
+      requestedFormats,
+      inputPath: safeInputPath,
+      userScriptPath,
+      resultJsonPath,
+      renderPreview: Boolean(opts.renderPreview),
+      previewSamples: Math.min(Math.max(Number(opts.previewSamples) || 12, 4), 48),
+      previewResolution: Math.min(Math.max(Number(opts.previewResolution) || 512, 256), 1024),
+      darkStudio: Boolean(opts.darkStudio),
+      azimuthDeg: Number.isFinite(opts.cameraOrbit?.azimuthDeg) ? Number(opts.cameraOrbit?.azimuthDeg) : 42,
+      elevationDeg: Math.min(Math.max(Number.isFinite(opts.cameraOrbit?.elevationDeg) ? Number(opts.cameraOrbit?.elevationDeg) : 24, -80), 85),
+      zoom: Math.min(Math.max(Number.isFinite(opts.cameraOrbit?.zoom) ? Number(opts.cameraOrbit?.zoom) : 1.0, 0.45), 3.0),
+      previewFileName: opts.previewFileName || '',
+      skipExports: Boolean(opts.skipExports),
+    }),
+  )})
 
 def reset_or_load():
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -157,13 +201,22 @@ def reset_or_load():
         elif ext in (".glb", ".gltf"):
             bpy.ops.import_scene.gltf(filepath=inp)
         elif ext == ".obj":
-            bpy.ops.wm.obj_import(filepath=inp)
+            if hasattr(bpy.ops.wm, "obj_import"):
+                bpy.ops.wm.obj_import(filepath=inp)
+            else:
+                bpy.ops.import_scene.obj(filepath=inp)
         elif ext == ".stl":
-            bpy.ops.wm.stl_import(filepath=inp)
+            if hasattr(bpy.ops.wm, "stl_import"):
+                bpy.ops.wm.stl_import(filepath=inp)
+            else:
+                bpy.ops.import_mesh.stl(filepath=inp)
         elif ext == ".fbx":
             bpy.ops.import_scene.fbx(filepath=inp)
         elif ext == ".ply":
-            bpy.ops.wm.ply_import(filepath=inp)
+            if hasattr(bpy.ops.wm, "ply_import"):
+                bpy.ops.wm.ply_import(filepath=inp)
+            else:
+                bpy.ops.import_mesh.ply(filepath=inp)
 
 reset_or_load()
 
@@ -229,33 +282,43 @@ def record_file(abs_path):
         })
 
 # Check if user script already wrote any matching export files inside exportsDir
-for fmt in CONFIG["requestedFormats"]:
-    out_file = os.path.join(CONFIG["exportsDir"], f"{CONFIG['stem']}.{fmt}")
-    if not (os.path.exists(out_file) and os.path.getsize(out_file) > 0):
-        if fmt in ("glb", "gltf"):
-            bpy.ops.export_scene.gltf(
-                filepath=out_file,
-                export_format="GLB" if fmt == "glb" else "GLTF_SEPARATE",
-                export_apply=True,
-                export_texcoords=True,
-                export_normals=True,
-                export_materials="EXPORT",
-            )
-        elif fmt == "obj":
-            bpy.ops.wm.obj_export(filepath=out_file, export_materials=True)
-        elif fmt == "stl":
-            bpy.ops.wm.stl_export(filepath=out_file)
-        elif fmt == "fbx":
-            bpy.ops.export_scene.fbx(filepath=out_file, use_selection=False, bake_anim=True)
-        elif fmt == "ply":
-            bpy.ops.wm.ply_export(filepath=out_file)
-        elif fmt == "blend":
-            bpy.ops.wm.save_as_mainfile(filepath=out_file)
-    record_file(out_file)
-    if fmt == "obj":
-        mtl_file = os.path.join(CONFIG["exportsDir"], f"{CONFIG['stem']}.mtl")
-        if os.path.exists(mtl_file):
-            record_file(mtl_file)
+if not CONFIG["skipExports"]:
+    for fmt in CONFIG["requestedFormats"]:
+        out_file = os.path.join(CONFIG["exportsDir"], f"{CONFIG['stem']}.{fmt}")
+        if not (os.path.exists(out_file) and os.path.getsize(out_file) > 0):
+            if fmt in ("glb", "gltf"):
+                bpy.ops.export_scene.gltf(
+                    filepath=out_file,
+                    export_format="GLB" if fmt == "glb" else "GLTF_SEPARATE",
+                    export_apply=True,
+                    export_texcoords=True,
+                    export_normals=True,
+                    export_materials="EXPORT",
+                )
+            elif fmt == "obj":
+                if hasattr(bpy.ops.wm, "obj_export"):
+                    bpy.ops.wm.obj_export(filepath=out_file, export_materials=True)
+                else:
+                    bpy.ops.export_scene.obj(filepath=out_file, use_materials=True)
+            elif fmt == "stl":
+                if hasattr(bpy.ops.wm, "stl_export"):
+                    bpy.ops.wm.stl_export(filepath=out_file)
+                else:
+                    bpy.ops.export_mesh.stl(filepath=out_file)
+            elif fmt == "fbx":
+                bpy.ops.export_scene.fbx(filepath=out_file, use_selection=False, bake_anim=True)
+            elif fmt == "ply":
+                if hasattr(bpy.ops.wm, "ply_export"):
+                    bpy.ops.wm.ply_export(filepath=out_file)
+                else:
+                    bpy.ops.export_mesh.ply(filepath=out_file)
+            elif fmt == "blend":
+                bpy.ops.wm.save_as_mainfile(filepath=out_file)
+        record_file(out_file)
+        if fmt == "obj":
+            mtl_file = os.path.join(CONFIG["exportsDir"], f"{CONFIG['stem']}.mtl")
+            if os.path.exists(mtl_file):
+                record_file(mtl_file)
 
 # Render Cycles CPU preview if requested
 if CONFIG["renderPreview"] and bounds_info is not None:
@@ -270,23 +333,57 @@ if CONFIG["renderPreview"] and bounds_info is not None:
     scene.render.resolution_x = res
     scene.render.resolution_y = res
     scene.render.image_settings.file_format = "PNG"
-    scene.render.film_transparent = False
+    scene.render.image_settings.color_mode = "RGBA" if CONFIG["darkStudio"] else "RGB"
+    scene.render.film_transparent = bool(CONFIG["darkStudio"])
     if scene.world is None:
         scene.world = bpy.data.worlds.new("HorusWorld")
     scene.world.use_nodes = True
     bg = scene.world.node_tree.nodes.get("Background")
     if bg:
-        bg.inputs[0].default_value = (0.94, 0.95, 0.97, 1.0)
-        bg.inputs[1].default_value = 0.7
+        if CONFIG["darkStudio"]:
+            bg.inputs[0].default_value = (0.04, 0.06, 0.11, 1.0)
+            bg.inputs[1].default_value = 0.85
+        else:
+            bg.inputs[0].default_value = (0.94, 0.95, 0.97, 1.0)
+            bg.inputs[1].default_value = 0.7
 
-    if scene.camera is None:
-        cam_dist = radius * 2.65
-        cam_loc = center + mathutils.Vector((cam_dist * 0.72, -cam_dist * 0.78, cam_dist * 0.52))
-        bpy.ops.object.camera_add(location=cam_loc)
-        cam = bpy.context.active_object
+    if CONFIG["darkStudio"]:
+        # Add subtle shadow-catcher studio floor beneath the object bounding box
+        min_z = center.z - (dims.z * 0.5)
+        bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=radius * 4.5, depth=0.02, location=(center.x, center.y, min_z - 0.012))
+        floor_obj = bpy.context.active_object
+        floor_obj.name = "__HorusDarkStudioFloor"
+        if hasattr(floor_obj, "is_shadow_catcher"):
+            floor_obj.is_shadow_catcher = True
+        floor_mat = bpy.data.materials.new("__HorusDarkStudioFloorMat")
+        floor_mat.use_nodes = True
+        floor_bsdf = floor_mat.node_tree.nodes.get("Principled BSDF")
+        if floor_bsdf:
+            floor_bsdf.inputs["Base Color"].default_value = (0.018, 0.028, 0.048, 1.0)
+            floor_bsdf.inputs["Roughness"].default_value = 0.78
+            if "Specular IOR Level" in floor_bsdf.inputs:
+                floor_bsdf.inputs["Specular IOR Level"].default_value = 0.25
+        floor_obj.data.materials.append(floor_mat)
+
+    if CONFIG["skipExports"] or scene.camera is None:
+        az = math.radians(CONFIG["azimuthDeg"])
+        el = math.radians(CONFIG["elevationDeg"])
+        cam_dist = (radius * 2.55) / CONFIG["zoom"]
+        horiz = cam_dist * math.cos(el)
+        cam_loc = center + mathutils.Vector((
+            horiz * math.sin(az),
+            -horiz * math.cos(az),
+            cam_dist * math.sin(el),
+        ))
+        if scene.camera is not None:
+            cam = scene.camera
+            cam.location = cam_loc
+        else:
+            bpy.ops.object.camera_add(location=cam_loc)
+            cam = bpy.context.active_object
+            scene.camera = cam
         direction = center - cam_loc
         cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-        scene.camera = cam
 
     has_light = any(o.type == "LIGHT" for o in scene.objects)
     if not has_light:
@@ -298,11 +395,21 @@ if CONFIG["renderPreview"] and bounds_info is not None:
 
         bpy.ops.object.light_add(type="AREA", location=center + mathutils.Vector((-radius * 2.0, radius * 1.5, radius * 1.6)))
         rim = bpy.context.active_object
-        rim.data.energy = max(90.0, radius * radius * 80.0)
+        rim.data.energy = max(95.0, radius * radius * 90.0)
+        if CONFIG["darkStudio"]:
+            rim.data.color = (0.55, 0.82, 1.0)
         rim.data.size = radius * 1.5
         rim.rotation_euler = (center - rim.location).to_track_quat("-Z", "Y").to_euler()
 
-    preview_path = os.path.join(CONFIG["exportsDir"], f"{CONFIG['stem']}-preview.png")
+        if CONFIG["darkStudio"]:
+            bpy.ops.object.light_add(type="AREA", location=center + mathutils.Vector((0.0, -radius * 2.4, radius * 0.6)))
+            fill = bpy.context.active_object
+            fill.data.energy = max(55.0, radius * radius * 50.0)
+            fill.data.size = radius * 2.2
+            fill.rotation_euler = (center - fill.location).to_track_quat("-Z", "Y").to_euler()
+
+    preview_name = CONFIG["previewFileName"] or f"{CONFIG['stem']}-preview.png"
+    preview_path = os.path.join(CONFIG["exportsDir"], preview_name)
     scene.render.filepath = preview_path
     bpy.ops.render.render(write_still=True)
     record_file(preview_path)
@@ -324,11 +431,11 @@ with open(CONFIG["resultJsonPath"], "w", encoding="utf-8") as f:
 
   fs.writeFileSync(runnerScriptPath, runnerSource, 'utf8');
 
-  const pythonBin = resolvePythonBin();
+  const invocation = resolveBlenderInvocation(runnerScriptPath);
   const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 90000, 10000), 180000);
 
   return new Promise<BlenderRunResult>((resolve, reject) => {
-    const child = spawn(pythonBin, [runnerScriptPath], {
+    const child = spawn(invocation.bin, invocation.args, {
       cwd: baseDir,
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
     });
@@ -386,7 +493,11 @@ with open(CONFIG["resultJsonPath"], "w", encoding="utf-8") as f:
       cleanup();
 
       if (code !== 0 || !parsed) {
-        const msg = (stderr || stdout || `Blender exited with code ${code}`).trim();
+        const cleanedStderr = stderr
+          .replace(/could not get a list of mounted file-systems/gi, '')
+          .trim();
+        const combined = [cleanedStderr, stdout.trim()].filter(Boolean).join('\n').trim();
+        const msg = combined || stderr.trim() || `Blender exited with code ${code}`;
         reject(new Error(msg.slice(-3000)));
         return;
       }
@@ -444,3 +555,34 @@ with open(CONFIG["resultJsonPath"], "w", encoding="utf-8") as f:
     });
   });
 }
+
+export async function renderBlenderOrbitPreview(opts: {
+  baseDir: string;
+  inputFile: string;
+  azimuthDeg?: number;
+  elevationDeg?: number;
+  zoom?: number;
+  samples?: number;
+  resolution?: number;
+  darkStudio?: boolean;
+}): Promise<BlenderRunResult> {
+  return runBlenderJob({
+    baseDir: opts.baseDir,
+    inputFile: opts.inputFile,
+    outputName: 'orbit',
+    exportFormats: ['glb'],
+    skipExports: true,
+    renderPreview: true,
+    previewSamples: opts.samples ?? 8,
+    previewResolution: opts.resolution ?? 640,
+    darkStudio: opts.darkStudio !== false,
+    cameraOrbit: {
+      azimuthDeg: opts.azimuthDeg,
+      elevationDeg: opts.elevationDeg,
+      zoom: opts.zoom,
+    },
+    previewFileName: 'horus-lab-orbit.png',
+    timeoutMs: 60000,
+  });
+}
+

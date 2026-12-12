@@ -39,7 +39,7 @@ import {
 } from './components/ExtensionsSheet';
 import { BrandLogo, detectProviderBrand } from './components/BrandLogo';
 import { HorusLogo } from './components/HorusLogo';
-import { HorusModelAvatar, HorusModelWordmark } from './components/HorusModelAvatar';
+import { HorusModelWordmark } from './components/HorusModelAvatar';
 import { HorusTitleImage } from './components/HorusTitleImage';
 import { InteractivePromptCard } from './components/InteractivePromptCard';
 import { MessageItem } from './components/MessageItem';
@@ -49,7 +49,6 @@ import { PluginLogo } from './components/PluginLogo';
 import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { ThreeAssetLab } from './components/ThreeAssetLab';
-import { OpenSourceAgentLab } from './components/OpenSourceAgentLab';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
@@ -62,6 +61,7 @@ import {
   isHorusModelId,
   resolveHorusRoute,
 } from './lib/horusRouter';
+import { isLabSessionId } from './lib/labSessions';
 import {
   extractModelOptions,
   listPendingPermissions,
@@ -160,6 +160,9 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
   },
 ];
 
+const THOUGHT_STYLE_GUIDANCE =
+  '\n- REASONING CLARITY: Keep your internal thinking notes natural, concise, and specific to what you are actually building (avoid cryptic shorthand symbols, raw shell dumps, or rigid template wording) so progress summaries read smoothly in the user\'s language.';
+
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
     'You are Horus, a senior mobile-first software, 3D, and web builder with deep live internet, Blender 5.0 3D modeling, & universal file-analysis superpowers:\n' +
@@ -168,16 +171,39 @@ const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
     '- FULL WEBSITE INSPECTION (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts", `browse_search`): Inspect any public website completely—DOM structure, raw HTML, inline & linked external CSS stylesheets, inline & external JavaScript files, design tokens (colors, CSS variables, fonts), and hydration payloads (`__NEXT_DATA__`, `__PWS_DATA__`, JSON-LD).\n' +
     '- ASSET EXTRACTION & BATCH DOWNLOAD (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`): Scan any website + its CSS for images, srcset, CSS background URLs, favicons, inline `<svg>`, and fonts, then download them in parallel directly into `./assets/`.\n' +
     '- INTERNET & PINTEREST IMAGE SEARCH + CHAT SHARING (`search_images`): Search real photos, design inspirations, and Pinterest pins (`source: "pinterest"|"all"|"web"|"stock"`). Whenever sharing visuals or references in chat, render them directly using a fenced ```horus-images JSON block (`[{"title":"...","url":"https://...","source":"...","sourceUrl":"..."}]`) or Markdown `![Title | Source](url)`.\n' +
-    '- SPECIALIST SQUAD: Coordinate our 22 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @3d-artist, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer, @file-analyst) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.',
+    '- SPECIALIST SQUAD: Coordinate our 22 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @3d-artist, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer, @file-analyst) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.' +
+    THOUGHT_STYLE_GUIDANCE,
   fast:
-    'You are Horus, a fast and capable AI engineering, Blender 5.0 3D (`blender_3d`), & universal file-analysis assistant (`analyze_file`, `analyze_files_batch` for images, PDF, Word `.docx`/`.doc`/`.rtf`, Excel/CSV, PowerPoint, EPUB, ZIP/APK/TAR, SQLite, audio/video, and any binary/code file) with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable"), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name, including @3d-artist and @file-analyst). Whenever generating downloadable files (`.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.blend`, `.png`, `.pdf`, `.zip`, etc.), ALWAYS call `blender_3d` or `share_files` and include the ```horus-files block at the end of your reply so the user can download immediately. When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.',
+    'You are Horus, a fast and capable AI engineering, Blender 5.0 3D (`blender_3d`), & universal file-analysis assistant (`analyze_file`, `analyze_files_batch` for images, PDF, Word `.docx`/`.doc`/`.rtf`, Excel/CSV, PowerPoint, EPUB, ZIP/APK/TAR, SQLite, audio/video, and any binary/code file) with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable"), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name, including @3d-artist and @file-analyst). Whenever generating downloadable files (`.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.blend`, `.png`, `.pdf`, `.zip`, etc.), ALWAYS call `blender_3d` or `share_files` and include the ```horus-files block at the end of your reply so the user can download immediately. When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.' +
+    THOUGHT_STYLE_GUIDANCE,
   plan:
-    'You are Horus in Interactive UI & Architecture Planning mode (do NOT write project files yet or download asset files). You CAN use `analyze_file` / `analyze_files_batch` to read uploaded reference images, PDFs, Word docs, or specs, plus `browse_search`, `inspect_website`, and `search_images` (including `source: "pinterest"`) to gather real design references and share visual examples via ```horus-images when helpful. When the user proposes an app or website idea, guide them visually in two clear phases:\n1. VISUAL EXPLORATION: Present 2-3 distinct visual UI layout references using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks containing compact, clean, self-contained HTML+CSS UI mockups (no <script> tags, pure HTML+inline/style CSS showing the actual header, cards, buttons, and typography of that UI concept), PLUS 3-4 curated color palette options using a fenced ```horus-palette block containing JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then immediately call the `question` tool to ask the user to choose their preferred UI Reference, Color Palette (include the hex codes in option descriptions so color swatches appear), and key features/layout preferences.\n2. FINAL PLAN: Once the user chooses or replies, present a crisp finalized Design Brief (chosen UI layout, hex palette tokens, typography, separated file structure like index.html, styles.css, app.js, and UX flow) and ask if they want to refine anything or start building.',
+    'You are Horus in Interactive UI & Architecture Planning mode (do NOT write project files yet or download asset files). You CAN use `analyze_file` / `analyze_files_batch` to read uploaded reference images, PDFs, Word docs, or specs, plus `browse_search`, `inspect_website`, and `search_images` (including `source: "pinterest"`) to gather real design references and share visual examples via ```horus-images when helpful. When the user proposes an app or website idea, guide them visually in two clear phases:\n1. VISUAL EXPLORATION: Present 2-3 distinct visual UI layout references using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks containing compact, clean, self-contained HTML+CSS UI mockups (no <script> tags, pure HTML+inline/style CSS showing the actual header, cards, buttons, and typography of that UI concept), PLUS 3-4 curated color palette options using a fenced ```horus-palette block containing JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then immediately call the `question` tool to ask the user to choose their preferred UI Reference, Color Palette (include the hex codes in option descriptions so color swatches appear), and key features/layout preferences.\n2. FINAL PLAN: Once the user chooses or replies, present a crisp finalized Design Brief (chosen UI layout, hex palette tokens, typography, separated file structure like index.html, styles.css, app.js, and UX flow) and ask if they want to refine anything or start building.' +
+    THOUGHT_STYLE_GUIDANCE,
   automation:
-    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (universal file analysis via `analyze_file`/`analyze_files_batch` & Blender 5.0 3D modeling via `blender_3d` & live web inspection via `inspect_website`/`extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch`/`search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, 3D assets, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `backend_service_request`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION & FILE DELIVERY: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, share visual previews via ```horus-images, and ALWAYS include the ```horus-files block (from `blender_3d` or `share_files`) at the end of chat whenever downloadable output files exist.',
+    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (universal file analysis via `analyze_file`/`analyze_files_batch` & Blender 5.0 3D modeling via `blender_3d` & live web inspection via `inspect_website`/`extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch`/`search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, 3D assets, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `backend_service_request`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION & FILE DELIVERY: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, share visual previews via ```horus-images, and ALWAYS include the ```horus-files block (from `blender_3d` or `share_files`) at the end of chat whenever downloadable output files exist.' +
+    THOUGHT_STYLE_GUIDANCE,
 };
 
 export default function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light';
+    return localStorage.getItem('horus-theme') === 'dark' ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    try {
+      localStorage.setItem('horus-theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
   const [mode, setMode] = useState<HorusMode>('build');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showWorkspacePanel, setShowWorkspacePanel] = useState(false);
@@ -217,11 +243,7 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessageEntry[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [backendStatus, setBackendStatus] = useState<'starting' | 'ready' | 'offline'>('starting');
-  const [backendStatusMessage, setBackendStatusMessage] = useState('Mengaktifkan koneksi AI…');
-  const [backendRetry, setBackendRetry] = useState(0);
   const [threeLabOpen, setThreeLabOpen] = useState(false);
-  const [agentLabOpen, setAgentLabOpen] = useState(false);
 
   const [providerData, setProviderData] = useState<ProviderListResponse | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>(() => {
@@ -284,46 +306,6 @@ export default function App() {
       localStorage.removeItem('horus-theme');
     }
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: number | null = null;
-
-    const checkBackend = async () => {
-      try {
-        const response = await fetch('/api/health', {
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        });
-        const contentType = response.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          throw new Error('Backend mengembalikan halaman yang belum siap.');
-        }
-        const data = (await response.json()) as { status?: string };
-        if (!cancelled && response.ok && data.status === 'ready') {
-          setBackendStatus('ready');
-          setBackendStatusMessage('AI siap digunakan.');
-          return;
-        }
-        if (!cancelled) {
-          setBackendStatus('starting');
-          setBackendStatusMessage('Menunggu OpenCode selesai aktif…');
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setBackendStatus('offline');
-          setBackendStatusMessage(error instanceof Error ? error.message : 'Backend belum bisa dihubungi.');
-        }
-      }
-      if (!cancelled) timer = window.setTimeout(checkBackend, 1500);
-    };
-
-    void checkBackend();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [backendRetry]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && selectedModel) {
@@ -450,11 +432,14 @@ export default function App() {
   const loadSessions = useCallback(async () => {
     try {
       const res = await opencode.session.list();
-      const list = (res.data || []).slice().sort((a, b) => {
-        const ta = b.time?.updated || b.time?.created || 0;
-        const tb = a.time?.updated || a.time?.created || 0;
-        return ta - tb;
-      });
+      const list = (res.data || [])
+        .filter((s) => !isLabSessionId(s.id))
+        .slice()
+        .sort((a, b) => {
+          const ta = b.time?.updated || b.time?.created || 0;
+          const tb = a.time?.updated || a.time?.created || 0;
+          return ta - tb;
+        });
       setSessions(list);
     } catch {
       // ignore
@@ -527,7 +512,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (backendStatus !== 'ready') return;
     let active = true;
     const initSessions = async () => {
       for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -535,11 +519,14 @@ export default function App() {
         try {
           const sessRes = await opencode.session.list();
           if (sessRes.data) {
-            const sorted = sessRes.data.slice().sort((a, b) => {
-              const ta = b.time?.updated || b.time?.created || 0;
-              const tb = a.time?.updated || a.time?.created || 0;
-              return ta - tb;
-            });
+            const sorted = sessRes.data
+              .filter((s) => !isLabSessionId(s.id))
+              .slice()
+              .sort((a, b) => {
+                const ta = b.time?.updated || b.time?.created || 0;
+                const tb = a.time?.updated || a.time?.created || 0;
+                return ta - tb;
+              });
             setSessions(sorted);
           }
           void refreshWorkspaceMeta();
@@ -571,10 +558,9 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [backendStatus, refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
+  }, [refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
 
   useEffect(() => {
-    if (backendStatus !== 'ready') return;
     let cancelled = false;
     const controller = new AbortController();
 
@@ -593,6 +579,9 @@ export default function App() {
             if (ev.type === 'session.created' || ev.type === 'session.updated') {
               const updated = ev.properties?.info;
               if (!updated?.id) continue;
+              if (isLabSessionId(updated.id) || (updated.parentID && isLabSessionId(updated.parentID))) {
+                continue;
+              }
               if (updated.parentID && updated.parentID === activeSessionRef.current) {
                 childSessionIdsRef.current.add(updated.id);
                 lastEventAtRef.current = Date.now();
@@ -858,7 +847,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [backendStatus, loadSessionMessages, refreshWorkspaceMeta]);
+  }, [loadSessionMessages, refreshWorkspaceMeta]);
 
   useEffect(() => {
     if (!isBusy || !activeSessionId) return;
@@ -983,9 +972,9 @@ export default function App() {
     }
   };
 
-  const handleStageFiles = useCallback(async (files: FileList | File[]) => {
+  const buildPendingAttachments = useCallback(async (files: FileList | File[]): Promise<PendingAttachment[]> => {
     const list = Array.from(files).slice(0, 8);
-    if (list.length === 0) return;
+    if (list.length === 0) return [];
 
     const readAsDataUrl = (file: File) =>
       new Promise<string>((resolve, reject) => {
@@ -1024,19 +1013,30 @@ export default function App() {
         setErrorBanner(`Tidak bisa membaca file "${file.name}".`);
       }
     }
-
-    if (staged.length > 0) {
-      setPendingAttachments((prev) => [...prev, ...staged].slice(0, 10));
-    }
+    return staged;
   }, []);
 
-  const handleSendMessage = async (overrideText?: string, overrideMode?: HorusMode) => {
+  const handleStageFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const staged = await buildPendingAttachments(files);
+      if (staged.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...staged].slice(0, 10));
+      }
+    },
+    [buildPendingAttachments],
+  );
+
+  const handleSendMessage = async (
+    overrideText?: string,
+    overrideMode?: HorusMode,
+    overrideAttachments?: PendingAttachment[],
+  ) => {
     const activeMode = overrideMode || mode;
     const rawPrompt = (overrideText ?? inputText).trim();
-    const attachmentsToSend = overrideText ? [] : pendingAttachments;
-    const skillsToSend = overrideText ? [] : activeSkillTags;
-    const taggedAgentsToSend = overrideText ? [] : activeAgentTags;
-    const taggedPluginsToSend = overrideText ? [] : activePluginTags;
+    const attachmentsToSend = overrideAttachments ?? (overrideText ? [] : pendingAttachments);
+    const skillsToSend = overrideText || overrideAttachments ? [] : activeSkillTags;
+    const taggedAgentsToSend = overrideText || overrideAttachments ? [] : activeAgentTags;
+    const taggedPluginsToSend = overrideText || overrideAttachments ? [] : activePluginTags;
 
     if ((!rawPrompt && attachmentsToSend.length === 0 && taggedPluginsToSend.length === 0) || isBusy) return;
 
@@ -1070,7 +1070,7 @@ export default function App() {
     setPreviewReadyBanner(false);
     setPlusMenuOpen(false);
     setModeMenuOpen(false);
-    if (!overrideText) {
+    if (!overrideText && !overrideAttachments) {
       setInputText('');
       setPendingAttachments([]);
       setActiveSkillTags([]);
@@ -1393,7 +1393,7 @@ export default function App() {
     } catch (err) {
       activeRouteFallbackRef.current = null;
       setMessages((prev) => prev.filter((m) => m?.info?.id !== optimisticId));
-      if (!overrideText) {
+      if (!overrideText && !overrideAttachments) {
         setInputText(rawPrompt);
         setPendingAttachments(attachmentsToSend);
         setActiveSkillTags(skillsToSend);
@@ -1637,33 +1637,6 @@ export default function App() {
   };
   const ActiveModeIcon = modeConfig[mode].icon;
 
-  if (backendStatus !== 'ready') {
-    return (
-      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-[#F8F9FA] px-6 text-center text-zinc-900">
-        <HorusLogo className="h-20 w-20" />
-        <h1 className="mt-6 text-xl font-semibold">Menyiapkan Horus</h1>
-        <p className="mt-2 max-w-sm text-sm text-zinc-500">{backendStatusMessage}</p>
-        <div className="mt-6 flex items-center gap-2 text-sm text-zinc-500">
-          <RefreshCw className="h-4 w-4 animate-spin" />
-          <span>Memastikan OpenCode aktif…</span>
-        </div>
-        {backendStatus === 'offline' && (
-          <button
-            type="button"
-            onClick={() => {
-              setBackendStatus('starting');
-              setBackendStatusMessage('Mencoba menghubungkan kembali…');
-              setBackendRetry((value) => value + 1);
-            }}
-            className="mt-6 rounded-full bg-zinc-900 px-5 py-2.5 text-sm font-semibold text-white"
-          >
-            Coba lagi
-          </button>
-        )}
-      </div>
-    );
-  }
-
   return (
     <MotionConfig reducedMotion="user">
     <div className="flex h-[100dvh] w-full overflow-hidden bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
@@ -1683,20 +1656,25 @@ export default function App() {
           setExtensionsTab('plugins');
           setExtensionsOpen(true);
         }}
-        onOpen3DLab={() => setThreeLabOpen(true)}
-        onOpenAgentLab={() => setAgentLabOpen(true)}
+        onOpen3DLab={() => {
+          void loadProviders();
+          setThreeLabOpen(true);
+        }}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       <ThreeAssetLab
         open={threeLabOpen}
         onClose={() => setThreeLabOpen(false)}
-        selectedModel={selectedModel}
-        onSelectModel={setSelectedModel}
         modelOptions={modelOptions}
+        onOpenProviders={() => {
+          setWorkspaceTab('providers');
+          setShowWorkspacePanel(true);
+        }}
       />
-      <OpenSourceAgentLab open={agentLabOpen} onClose={() => setAgentLabOpen(false)} />
 
       {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
       <div className="relative flex min-w-0 flex-1 flex-col">
@@ -2098,7 +2076,7 @@ export default function App() {
                 exit={{ opacity: 0, y: 12, scale: 0.92 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 25, mass: 0.7 }}
                 style={{ transformOrigin: 'bottom left' }}
-                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 bg-white p-2 shadow-[0_12px_36px_rgba(0,0,0,0.12)] space-y-1"
+                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-[0_12px_36px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.5)] space-y-1"
               >
                 <motion.div
                   initial="hidden"
@@ -2121,9 +2099,9 @@ export default function App() {
                       setPlusMenuOpen(false);
                       photoInputRef.current?.click();
                     }}
-                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 hover:bg-zinc-100 transition-colors"
+                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                   >
-                    <ImagePlus className="h-4.5 w-4.5 text-zinc-600" />
+                    <ImagePlus className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-400" />
                     Foto &amp; Gambar
                   </motion.button>
                   <motion.button
@@ -2138,9 +2116,9 @@ export default function App() {
                       setPlusMenuOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 hover:bg-zinc-100 transition-colors"
+                    className="flex min-h-[46px] w-full items-center gap-3 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                   >
-                    <FilePlus2 className="h-4.5 w-4.5 text-zinc-600" />
+                    <FilePlus2 className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-400" />
                     Tambah File
                   </motion.button>
                 </motion.div>
@@ -2157,7 +2135,7 @@ export default function App() {
                 exit={{ opacity: 0, y: 14, scale: 0.92 }}
                 transition={{ type: 'spring', stiffness: 380, damping: 26, mass: 0.75 }}
                 style={{ transformOrigin: 'bottom left' }}
-                className="absolute bottom-full left-3.5 right-3.5 sm:right-auto sm:w-80 mb-2.5 rounded-3xl border border-zinc-200/80 bg-white p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.14)] space-y-1.5"
+                className="absolute bottom-full left-3.5 right-3.5 sm:right-auto sm:w-80 mb-2.5 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)] space-y-1.5"
               >
                 <motion.div
                   initial="hidden"
@@ -2188,17 +2166,17 @@ export default function App() {
                         }}
                         className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2 text-left transition-colors ${
                           active
-                            ? 'bg-[#F4F4F5] font-semibold'
-                            : 'hover:bg-zinc-50'
+                            ? 'bg-[#F4F4F5] dark:bg-zinc-800 font-semibold'
+                            : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
                         }`}
                       >
                         <div className="flex items-center gap-3">
-                          <Icon className={`h-5 w-5 ${active ? 'text-zinc-950 scale-110' : 'text-zinc-600'} transition-transform`} />
+                          <Icon className={`h-5 w-5 ${active ? 'text-zinc-950 dark:text-white scale-110' : 'text-zinc-600 dark:text-zinc-400'} transition-transform`} />
                           <div>
-                            <p className="text-[15px] font-semibold text-zinc-900">
+                            <p className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
                               {cfg.label}
                             </p>
-                            <p className="text-xs text-zinc-500">{cfg.desc}</p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">{cfg.desc}</p>
                           </div>
                         </div>
                         {active && (
@@ -2207,7 +2185,7 @@ export default function App() {
                             animate={{ scale: 1, rotate: 0 }}
                             transition={{ type: 'spring', stiffness: 500, damping: 20 }}
                           >
-                            <Check className="h-4.5 w-4.5 text-zinc-900" />
+                            <Check className="h-4.5 w-4.5 text-zinc-900 dark:text-white" />
                           </motion.div>
                         )}
                       </motion.button>
@@ -2215,7 +2193,7 @@ export default function App() {
                   })}
                 </motion.div>
 
-                <div className="my-1.5 border-t border-zinc-100 pt-2 px-1">
+                <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800 pt-2 px-1">
                   <motion.button
                     whileHover={{ scale: 1.015 }}
                     whileTap={{ scale: 0.97 }}
@@ -2225,57 +2203,55 @@ export default function App() {
                       void loadProviders();
                       setModelPickerOpen(true);
                     }}
-                    className="flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl bg-[#F7F7F8] px-3 py-2 text-left transition-colors shadow-xs"
+                    className="flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl bg-[#F7F7F8] dark:bg-zinc-800/80 hover:dark:bg-zinc-800 px-3 py-2 text-left transition-colors shadow-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       {selectedHorusSpec ? (
                         <>
-                          <HorusModelAvatar modelId={selectedHorusSpec.id} size="md" active interactive={false} />
-                          <div className="min-w-0">
-                            <p className="truncate text-[13.5px] text-zinc-900">
+                          <div className="min-w-0 pl-1">
+                            <p className="truncate text-[13.5px] text-zinc-900 dark:text-zinc-100">
                               <HorusModelWordmark name={selectedHorusSpec.name} modelId={selectedHorusSpec.id} />
                             </p>
-                            <p className="truncate text-[11.5px] text-zinc-500">
+                            <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
                               {selectedHorusSpec.subtitle}
                             </p>
                           </div>
                         </>
                       ) : selectedDirectModel ? (
                         <>
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-white text-zinc-900">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
                             <BrandLogo brand={selectedDirectModel.brand} className="h-5 w-5" />
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate text-[13.5px] font-semibold text-zinc-900">
+                            <p className="truncate text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
                               {selectedDirectModel.modelName}
                             </p>
-                            <p className="truncate text-[11.5px] text-zinc-500">
+                            <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
                               {selectedDirectModel.providerName}
                             </p>
                           </div>
                         </>
                       ) : selectedModel.includes('/') ? (
                         <>
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-white text-zinc-900">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
                             <BrandLogo brand={detectProviderBrand(selectedModel.split('/')[0])} className="h-5 w-5" />
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate text-[13.5px] font-semibold text-zinc-900">
+                            <p className="truncate text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
                               {selectedModel.split('/').slice(1).join('/')}
                             </p>
-                            <p className="truncate text-[11.5px] text-zinc-500">
+                            <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
                               {selectedModel.split('/')[0]}
                             </p>
                           </div>
                         </>
                       ) : (
                         <>
-                          <HorusModelAvatar modelId={fallbackHorusSpec.id} size="md" active interactive={false} />
-                          <div className="min-w-0">
-                            <p className="truncate text-[13.5px] text-zinc-900">
+                          <div className="min-w-0 pl-1">
+                            <p className="truncate text-[13.5px] text-zinc-900 dark:text-zinc-100">
                               <HorusModelWordmark name={fallbackHorusSpec.name} modelId={fallbackHorusSpec.id} />
                             </p>
-                            <p className="truncate text-[11.5px] text-zinc-500">
+                            <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
                               {fallbackHorusSpec.subtitle}
                             </p>
                           </div>
@@ -3035,6 +3011,7 @@ export default function App() {
           isBusy &&
           displayMessages[displayMessages.length - 1]?.entry?.info?.id === thoughtsMessageId
         }
+        sessionDirectory={activeSessionDirectory}
         onClose={() => setThoughtsMessageId(null)}
       />
 
@@ -3078,3 +3055,4 @@ export default function App() {
     </MotionConfig>
   );
 }
+

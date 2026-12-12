@@ -657,7 +657,7 @@ export function PluginsFullScreenView({
                                       setFeedback('Callback URL disalin!');
                                       setTimeout(() => setFeedback(null), 2000);
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 text-white px-2.5 py-1.5 text-[11px] font-medium"
+                                    className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 px-2.5 py-1.5 text-[11px] font-medium"
                                   >
                                     <Copy className="h-3 w-3" />
                                     Salin
