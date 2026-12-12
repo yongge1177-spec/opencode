@@ -55,9 +55,10 @@ let upstreamReady = false;
 
 function resolveOpencodeBin(): string {
   const candidates = [
+    process.env.OPENCODE_BIN,
     path.resolve(process.cwd(), 'node_modules/.bin/opencode'),
     '/usr/local/bin/opencode',
-  ];
+  ].filter((candidate): candidate is string => Boolean(candidate));
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
