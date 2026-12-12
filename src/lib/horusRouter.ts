@@ -216,6 +216,10 @@ function modelKey(opt: ModelOption): string {
   return `${opt.providerID}/${opt.modelID}`;
 }
 
+const NON_CHAT_MODEL_RE =
+  /(whisper|orpheus|prompt-guard|safeguard|qwen-image|magpie-tts|studiovoice|bevformer|sparsedrive|synthetic-video|lyria|toolcall|embedding)/i;
+const COPILOT_FREE_ENABLED_RE = /^(gpt-4o|gpt-4\.1|gpt-4o-mini|gpt-5\.4-nano)/i;
+
 function scoreCandidate(
   opt: ModelOption,
   tierId: HorusModelId,
@@ -223,8 +227,31 @@ function scoreCandidate(
   needs: { image: boolean; pdf: boolean; audio: boolean; video: boolean },
 ): number {
   const id = `${opt.providerID}/${opt.modelID}`.toLowerCase();
+  const rawModelId = opt.modelID.toLowerCase();
   const caps = opt.capabilities;
   let score = 0;
+
+  // Never auto-route to audio-only / TTS / guardrail / image-gen / embedding models
+  if (NON_CHAT_MODEL_RE.test(rawModelId)) {
+    score -= 1500;
+  }
+
+  // Avoid known payment-blocked or rate-limit-broken models during auto-routing
+  if (opt.providerID === 'sambanova') {
+    score -= 1000;
+  }
+  if (opt.providerID === 'openrouter' && !opt.isFree) {
+    score -= 900;
+  }
+  if (opt.providerID === 'github-copilot' && !COPILOT_FREE_ENABLED_RE.test(rawModelId)) {
+    score -= 900;
+  }
+  if (opt.providerID === 'nvidia' && /kimi-k3\.1-pro|llama-3\.1-8b/.test(rawModelId)) {
+    score -= 450;
+  }
+  if (opt.providerID === 'openrouter' && /(gemma-4|lfm-3)/.test(rawModelId)) {
+    score -= 220;
+  }
 
   // Hard capability alignment for attached media
   if (needs.audio && !caps.audio) score -= 500;
@@ -233,15 +260,27 @@ function scoreCandidate(
   if (needs.pdf && !caps.pdf && !caps.attachment) score -= 180;
 
   // Base reliability & tool readiness
-  if (caps.toolcall) score += 45;
-  if (opt.status === 'active') score += 20;
+  if (caps.toolcall) score += 55;
+  if (opt.status === 'active') score += 25;
   if (opt.status === 'beta') score -= 12;
-  if (opt.providerID === 'opencode' && opt.isFree) score += 18;
+  if (opt.providerID === 'opencode' && opt.isFree) score += 160;
+  if (opt.providerID === 'groq' && /gpt-oss-120b|qwen3\.8|gpt-oss-20b/.test(rawModelId)) {
+    score += 110;
+  }
+  if (opt.providerID === 'github-copilot' && COPILOT_FREE_ENABLED_RE.test(rawModelId)) {
+    score += 95;
+  }
+  if (opt.providerID === 'openrouter' && opt.isFree) {
+    score += 75;
+  }
+  if (opt.providerID === 'pollinations') {
+    score -= !caps.toolcall ? 60 : 0;
+  }
   if (opt.contextLimit >= 1_000_000) score += 16;
 
-  // High-capability BYOK providers (when user connected them)
+  // High-capability models (only boosted when not penalized above)
   const isClaudeStrong = /claude.*(sonnet|opus)/.test(id);
-  const isOpenAIStrong = /gpt-4o|gpt-4\.1|gpt-5|o3|o4|codex/.test(id);
+  const isOpenAIStrong = /gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|codex/.test(id);
   const isGeminiStrong = /gemini.*(pro|flash|2\.5|3)/.test(id);
 
   // Determine effective scoring goal

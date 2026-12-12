@@ -37,6 +37,7 @@ import {
   type OpenCodeCatalogPluginItem,
   type OpenCodePluginItem,
 } from './components/ExtensionsSheet';
+import { BrandLogo, detectProviderBrand } from './components/BrandLogo';
 import { HorusLogo } from './components/HorusLogo';
 import { HorusModelAvatar, HorusModelWordmark } from './components/HorusModelAvatar';
 import { HorusTitleImage } from './components/HorusTitleImage';
@@ -47,6 +48,8 @@ import { ModelPickerSheet } from './components/ModelPickerSheet';
 import { PluginLogo } from './components/PluginLogo';
 import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
+import { ThreeAssetLab } from './components/ThreeAssetLab';
+import { OpenSourceAgentLab } from './components/OpenSourceAgentLab';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
@@ -214,12 +217,14 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessageEntry[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [threeLabOpen, setThreeLabOpen] = useState(false);
+  const [agentLabOpen, setAgentLabOpen] = useState(false);
 
   const [providerData, setProviderData] = useState<ProviderListResponse | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     if (typeof window === 'undefined') return 'horus/auto';
     const saved = localStorage.getItem('horus-selected-model') || 'horus/auto';
-    return isHorusModelId(saved) ? saved : 'horus/auto';
+    return isHorusModelId(saved) || saved.includes('/') ? saved : 'horus/auto';
   });
   const [inputText, setInputText] = useState('');
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
@@ -244,6 +249,7 @@ export default function App() {
   const modeRef = useRef<HorusMode>(mode);
   modeRef.current = mode;
   const lastEventAtRef = useRef<number>(0);
+  const childSessionIdsRef = useRef<Set<string>>(new Set());
   const activeRouteFallbackRef = useRef<{
     sessionID: string;
     directory?: string;
@@ -277,7 +283,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && isHorusModelId(selectedModel)) {
+    if (typeof window !== 'undefined' && selectedModel) {
       localStorage.setItem('horus-selected-model', selectedModel);
     }
   }, [selectedModel]);
@@ -288,15 +294,16 @@ export default function App() {
   );
 
   const selectedHorusSpec = useMemo(
-    () => getHorusModelSpec(selectedModel) || getHorusModelSpec('horus/auto')!,
+    () => getHorusModelSpec(selectedModel),
     [selectedModel],
   );
 
-  useEffect(() => {
-    if (!isHorusModelId(selectedModel)) {
-      setSelectedModel('horus/auto');
-    }
-  }, [selectedModel]);
+  const selectedDirectModel = useMemo(
+    () => modelOptions.find((m) => `${m.providerID}/${m.modelID}` === selectedModel) || null,
+    [modelOptions, selectedModel],
+  );
+
+  const fallbackHorusSpec = useMemo(() => getHorusModelSpec('horus/auto')!, []);
 
   const artifacts = useMemo(() => extractArtifactsFromMessages(messages), [messages]);
   const previewableCount = useMemo(
@@ -541,6 +548,10 @@ export default function App() {
             if (ev.type === 'session.created' || ev.type === 'session.updated') {
               const updated = ev.properties?.info;
               if (!updated?.id) continue;
+              if (updated.parentID && updated.parentID === activeSessionRef.current) {
+                childSessionIdsRef.current.add(updated.id);
+                lastEventAtRef.current = Date.now();
+              }
               setSessions((prev) => {
                 const rest = prev.filter((s) => s.id !== updated.id);
                 return [updated, ...rest].sort(
@@ -550,6 +561,7 @@ export default function App() {
             } else if (ev.type === 'session.deleted') {
               const deletedId = ev.properties?.info?.id;
               if (!deletedId) continue;
+              childSessionIdsRef.current.delete(deletedId);
               setSessions((prev) => prev.filter((s) => s.id !== deletedId));
               if (activeSessionRef.current === deletedId) {
                 setActiveSessionId(null);
@@ -559,7 +571,11 @@ export default function App() {
                 setWorkspaceHtmlCount(0);
               }
             } else if (ev.type === 'session.status') {
-              if (ev.properties?.sessionID === activeSessionRef.current) {
+              const sid = ev.properties?.sessionID;
+              if (sid && childSessionIdsRef.current.has(sid)) {
+                lastEventAtRef.current = Date.now();
+              }
+              if (sid === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
                 setIsBusy(ev.properties?.status?.type !== 'idle');
               }
@@ -586,7 +602,14 @@ export default function App() {
                 }
               }
             } else if (ev.type === 'session.error') {
-              if (!ev.properties?.sessionID || ev.properties.sessionID === activeSessionRef.current) {
+              const errSessionId = ev.properties?.sessionID;
+              if (errSessionId && childSessionIdsRef.current.has(errSessionId)) {
+                const errObj = ev.properties?.error as { data?: { message?: string }; name?: string } | undefined;
+                const msg = errObj?.data?.message || errObj?.name || '';
+                if (msg && !/abort/i.test(msg)) {
+                  setErrorBanner(`Subagent error: ${msg}`);
+                }
+              } else if (!errSessionId || errSessionId === activeSessionRef.current) {
                 const routeState = activeRouteFallbackRef.current;
                 if (
                   routeState &&
@@ -625,6 +648,9 @@ export default function App() {
             } else if (ev.type === 'message.updated') {
               const info = ev.properties?.info;
               if (!info?.id || !info?.role) continue;
+              if (childSessionIdsRef.current.has(info.sessionID)) {
+                lastEventAtRef.current = Date.now();
+              }
               if (info.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
                 if (
@@ -653,6 +679,9 @@ export default function App() {
             } else if (ev.type === 'message.part.updated') {
               const part: Part | undefined = ev.properties?.part;
               if (!part?.id || !part?.messageID) continue;
+              if (childSessionIdsRef.current.has(part.sessionID)) {
+                lastEventAtRef.current = Date.now();
+              }
               if (part.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
                 if (
@@ -690,6 +719,9 @@ export default function App() {
                   };
                 }
               ).properties;
+              if (props && childSessionIdsRef.current.has(props.sessionID)) {
+                lastEventAtRef.current = Date.now();
+              }
               if (
                 props &&
                 props.sessionID === activeSessionRef.current &&
@@ -846,6 +878,7 @@ export default function App() {
     setActiveAgentTags([]);
     setActiveSessionId(id);
     activeSessionRef.current = id;
+    childSessionIdsRef.current.clear();
     activeDirectoryRef.current = targetDir;
     activeRouteFallbackRef.current = null;
     setModelPickerOpen(false);
@@ -1578,9 +1611,20 @@ export default function App() {
           setExtensionsTab('plugins');
           setExtensionsOpen(true);
         }}
+        onOpen3DLab={() => setThreeLabOpen(true)}
+        onOpenAgentLab={() => setAgentLabOpen(true)}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
       />
+
+      <ThreeAssetLab
+        open={threeLabOpen}
+        onClose={() => setThreeLabOpen(false)}
+        selectedModel={selectedModel}
+        onSelectModel={setSelectedModel}
+        modelOptions={modelOptions}
+      />
+      <OpenSourceAgentLab open={agentLabOpen} onClose={() => setAgentLabOpen(false)} />
 
       {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
       <div className="relative flex min-w-0 flex-1 flex-col">
@@ -1607,9 +1651,9 @@ export default function App() {
               </span>
             </motion.button>
 
-            <div className="flex items-center gap-2">
-              <HorusLogo className="h-8 w-8" />
-              <HorusTitleImage size="md" />
+            <div className="flex items-center gap-1.5">
+              <HorusLogo className="h-8 w-8 shrink-0" />
+              <HorusTitleImage size="md" className="-mt-1" />
             </div>
           </div>
 
@@ -1695,10 +1739,11 @@ export default function App() {
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.94, y: -6 }}
                       transition={{ duration: 0.2 }}
-                      className="flex flex-col items-center gap-2.5"
+                      className="flex flex-col items-center gap-2"
                     >
-                      <HorusLogo className="h-16 w-16 animate-horus-float" />
-                      <h1 className="font-display text-lg font-medium text-zinc-900 dark:text-zinc-100">
+                      <HorusLogo className="h-14 w-14 animate-horus-float" />
+                      <HorusTitleImage size="hero" />
+                      <h1 className="font-display text-sm font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
                         Build App
                       </h1>
                     </motion.div>
@@ -2105,20 +2150,65 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setModeMenuOpen(false);
+                      void loadProviders();
                       setModelPickerOpen(true);
                     }}
                     className="flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl bg-[#F7F7F8] px-3 py-2 text-left transition-colors shadow-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <HorusModelAvatar modelId={selectedHorusSpec.id} size="md" active interactive={false} />
-                      <div className="min-w-0">
-                        <p className="truncate text-[13.5px] text-zinc-900">
-                          <HorusModelWordmark name={selectedHorusSpec.name} modelId={selectedHorusSpec.id} />
-                        </p>
-                        <p className="truncate text-[11.5px] text-zinc-500">
-                          {selectedHorusSpec.subtitle}
-                        </p>
-                      </div>
+                      {selectedHorusSpec ? (
+                        <>
+                          <HorusModelAvatar modelId={selectedHorusSpec.id} size="md" active interactive={false} />
+                          <div className="min-w-0">
+                            <p className="truncate text-[13.5px] text-zinc-900">
+                              <HorusModelWordmark name={selectedHorusSpec.name} modelId={selectedHorusSpec.id} />
+                            </p>
+                            <p className="truncate text-[11.5px] text-zinc-500">
+                              {selectedHorusSpec.subtitle}
+                            </p>
+                          </div>
+                        </>
+                      ) : selectedDirectModel ? (
+                        <>
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-white text-zinc-900">
+                            <BrandLogo brand={selectedDirectModel.brand} className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-[13.5px] font-semibold text-zinc-900">
+                              {selectedDirectModel.modelName}
+                            </p>
+                            <p className="truncate text-[11.5px] text-zinc-500">
+                              {selectedDirectModel.providerName}
+                            </p>
+                          </div>
+                        </>
+                      ) : selectedModel.includes('/') ? (
+                        <>
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-white text-zinc-900">
+                            <BrandLogo brand={detectProviderBrand(selectedModel.split('/')[0])} className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-[13.5px] font-semibold text-zinc-900">
+                              {selectedModel.split('/').slice(1).join('/')}
+                            </p>
+                            <p className="truncate text-[11.5px] text-zinc-500">
+                              {selectedModel.split('/')[0]}
+                            </p>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <HorusModelAvatar modelId={fallbackHorusSpec.id} size="md" active interactive={false} />
+                          <div className="min-w-0">
+                            <p className="truncate text-[13.5px] text-zinc-900">
+                              <HorusModelWordmark name={fallbackHorusSpec.name} modelId={fallbackHorusSpec.id} />
+                            </p>
+                            <p className="truncate text-[11.5px] text-zinc-500">
+                              {fallbackHorusSpec.subtitle}
+                            </p>
+                          </div>
+                        </>
+                      )}
                     </div>
                     <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400 -rotate-90" />
                   </motion.button>
@@ -2296,7 +2386,9 @@ export default function App() {
                   messages={messages}
                   isBusy={isBusy}
                   mode={mode}
-                  selectedModel={selectedHorusSpec.shortLabel}
+                  selectedModel={
+                    selectedHorusSpec?.shortLabel || selectedDirectModel?.modelName || selectedModel
+                  }
                   sessionId={activeSessionId}
                 />
               </motion.div>
@@ -2855,8 +2947,13 @@ export default function App() {
       <ModelPickerSheet
         open={modelPickerOpen}
         onClose={() => setModelPickerOpen(false)}
-        selectedModel={selectedHorusSpec.id}
+        selectedModel={selectedModel}
         onSelectModel={(val) => setSelectedModel(val)}
+        modelOptions={modelOptions}
+        onOpenProviders={() => {
+          setWorkspaceTab('providers');
+          setShowWorkspacePanel(true);
+        }}
       />
 
       <ThoughtsSheet

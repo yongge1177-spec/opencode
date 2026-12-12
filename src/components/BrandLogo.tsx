@@ -14,6 +14,10 @@ export type BrandId =
   | 'kimi'
   | 'minimax'
   | 'nvidia'
+  | 'poe'
+  | 'gitlab'
+  | 'digitalocean'
+  | 'snowflake'
   | 'opencode';
 
 export interface BrandMeta {
@@ -35,6 +39,10 @@ const BRAND_META: Record<BrandId, BrandMeta> = {
   kimi: { id: 'kimi', label: 'Kimi' },
   minimax: { id: 'minimax', label: 'MiniMax' },
   nvidia: { id: 'nvidia', label: 'NVIDIA' },
+  poe: { id: 'poe', label: 'Poe' },
+  gitlab: { id: 'gitlab', label: 'GitLab Duo' },
+  digitalocean: { id: 'digitalocean', label: 'DigitalOcean' },
+  snowflake: { id: 'snowflake', label: 'Snowflake Cortex' },
   opencode: { id: 'opencode', label: 'OpenCode' },
 };
 
@@ -45,7 +53,7 @@ export function getBrandMeta(brand: BrandId): BrandMeta {
 export function detectProviderBrand(providerID: string): BrandId {
   const p = (providerID || '').toLowerCase();
   if (p.includes('github-copilot') || p.includes('copilot')) return 'github-copilot';
-  if (p.includes('openai')) return 'openai';
+  if (p.includes('openai') || p.includes('pollinations')) return 'openai';
   if (p.includes('anthropic') || p.includes('claude')) return 'anthropic';
   if (p.includes('google') || p.includes('gemini')) return 'google';
   if (p.includes('deepseek')) return 'deepseek';
@@ -57,6 +65,10 @@ export function detectProviderBrand(providerID: string): BrandId {
   if (p.includes('moonshot') || p.includes('kimi')) return 'kimi';
   if (p.includes('minimax')) return 'minimax';
   if (p.includes('nvidia')) return 'nvidia';
+  if (p === 'poe' || p.includes('poe')) return 'poe';
+  if (p.includes('gitlab')) return 'gitlab';
+  if (p.includes('digitalocean')) return 'digitalocean';
+  if (p.includes('snowflake')) return 'snowflake';
   return 'opencode';
 }
 
@@ -64,7 +76,7 @@ export function detectModelBrand(providerID: string, modelID: string, modelName?
   const text = `${modelID || ''} ${modelName || ''}`.toLowerCase();
   if (text.includes('claude')) return 'anthropic';
   if (text.includes('gemini') || text.includes('gemma')) return 'google';
-  if (/\bgpt\b|gpt-|o1-|o3-|o4-|codex|chatgpt/.test(text)) return 'openai';
+  if (/\bgpt\b|gpt-|o1-|o3-|o4-|codex|chatgpt|luna|openai-fast/.test(text)) return 'openai';
   if (text.includes('grok')) return 'grok';
   if (text.includes('deepseek')) return 'deepseek';
   if (text.includes('qwen') || text.includes('qwq')) return 'qwen';
@@ -280,6 +292,50 @@ export function BrandLogo({ brand, className = 'h-5 w-5' }: BrandLogoProps) {
             d="M10.212 8.976V7.62c.127-.01.256-.017.388-.021 3.596-.117 5.957 3.184 5.957 3.184s-2.548 3.647-5.282 3.647a3.227 3.227 0 01-1.063-.175v-4.109c1.4.174 1.681.812 2.523 2.258l1.873-1.627a4.905 4.905 0 00-3.67-1.846 6.594 6.594 0 00-.729.044m0-4.476v2.025c.13-.01.259-.019.388-.024 5.002-.174 8.261 4.226 8.261 4.226s-3.743 4.69-7.643 4.69c-.338 0-.675-.031-1.007-.092v1.25c.278.038.558.057.838.057 3.629 0 6.253-1.91 8.794-4.169.421.347 2.146 1.193 2.501 1.564-2.416 2.083-8.048 3.763-11.24 3.763-.308 0-.603-.02-.894-.048V19.5H24v-15H10.21zm0 9.756v1.068c-3.356-.616-4.287-4.21-4.287-4.21a7.173 7.173 0 014.287-2.138v1.172h-.005a3.182 3.182 0 00-2.502 1.178s.615 2.276 2.507 2.931m-5.961-3.3c1.436-1.935 3.604-3.148 5.961-3.336V6.523C5.81 6.887 2 10.723 2 10.723s2.158 6.427 8.21 7.015v-1.166C5.77 16 4.25 10.958 4.25 10.958h-.002z"
             fill="#74B71B"
             fillRule="nonzero"
+          />
+        </svg>
+      );
+
+    case 'poe':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path
+            d="M12 2C6.48 2 2 6.03 2 11c0 2.75 1.38 5.21 3.55 6.86L4.5 22l4.4-2.2c.99.26 2.03.4 3.1.4 5.52 0 10-4.03 10-9S17.52 2 12 2zm0 13.5c-2.9 0-5.25-2.01-5.25-4.5S9.1 6.5 12 6.5s5.25 2.01 5.25 4.5-2.35 4.5-5.25 4.5z"
+            fill="#6C5CE7"
+          />
+          <circle cx="12" cy="11" r="2.2" fill="#6C5CE7" />
+        </svg>
+      );
+
+    case 'gitlab':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path d="M22.65 14.39L12 22.13 1.35 14.39a.84.84 0 01-.3-.94l1.22-3.78 2.44-7.51A.42.42 0 014.82 2a.43.43 0 01.58 0 .42.42 0 01.11.18l2.44 7.49h8.1l2.44-7.51A.42.42 0 0118.6 2a.43.43 0 01.58 0 .42.42 0 01.11.18l2.44 7.51L23 13.45a.84.84 0 01-.35.94z" fill="#E24329" />
+          <path d="M12 22.13l4.06-12.46H7.94L12 22.13z" fill="#E24329" />
+          <path d="M12 22.13l-4.06-12.46H2.27L12 22.13z" fill="#FC6D26" />
+          <path d="M2.27 9.67l-1.22 3.78a.84.84 0 00.3.94L12 22.13 2.27 9.67z" fill="#FCA326" />
+          <path d="M12 22.13l4.06-12.46h5.67L12 22.13z" fill="#FC6D26" />
+          <path d="M21.73 9.67l1.22 3.78a.84.84 0 01-.3.94L12 22.13l9.73-12.46z" fill="#FCA326" />
+        </svg>
+      );
+
+    case 'digitalocean':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path
+            d="M12.04 2C6.46 2 1.98 6.48 2 12.06h4.24c0-3.2 2.6-5.8 5.8-5.8 3.2 0 5.8 2.6 5.8 5.8 0 3.2-2.6 5.8-5.8 5.8v4.24c5.58 0 10.06-4.48 10.06-10.04C22.1 6.48 17.62 2 12.04 2z"
+            fill="#0080FF"
+          />
+          <path d="M12.04 17.86H8.62v-3.42h3.42v3.42zm-3.42 0H5.98v-2.64h2.64v2.64zm0 2.64H6.5v-2.12h2.12v2.12z" fill="#0080FF" />
+        </svg>
+      );
+
+    case 'snowflake':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path
+            d="M11 2h2v4.17l1.88-1.88 1.41 1.42L13 9v2h2l3.29-3.29 1.42 1.41L17.83 11H22v2h-4.17l1.88 1.88-1.42 1.41L15 13h-2v2l3.29 3.29-1.41 1.42L13 17.83V22h-2v-4.17l-1.88 1.88-1.41-1.42L11 15v-2H9l-3.29 3.29-1.42-1.41L6.17 13H2v-2h4.17L4.29 9.12l1.42-1.41L9 11h2V9L7.71 5.71l1.41-1.42L11 6.17V2z"
+            fill="#29B5E8"
           />
         </svg>
       );

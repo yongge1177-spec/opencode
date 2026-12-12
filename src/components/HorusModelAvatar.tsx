@@ -123,11 +123,11 @@ export function HorusModelWordmark({
       {isHorusPrefix ? (
         <>
           <img
-            src="/assets/horus-wordmark-light.png"
-            alt="horus"
+            src="/assets/horus-title-custom.png"
+            alt="HORUS"
             draggable={false}
             referrerPolicy="no-referrer"
-            className="h-3.5 w-auto object-contain"
+            className="h-5 -mt-0.5 w-auto object-contain"
           />
           {rest && (
             <span

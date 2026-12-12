@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
+import { BrandLogo, detectProviderBrand } from './BrandLogo';
 
 interface ProvidersTabProps {
   providerData: ProviderListResponse | null;
@@ -29,13 +30,82 @@ interface IntegrationItem {
   connections?: Array<{ id?: string; label?: string; methodID?: string }>;
 }
 
+interface AuthPromptSpec {
+  type: 'text' | 'select';
+  key: string;
+  message: string;
+  placeholder?: string;
+  options?: Array<{ label: string; value: string; hint?: string }>;
+  when?: { key: string; op: 'eq' | 'neq'; value: string };
+}
+
+interface ProviderAuthMethodSpec {
+  type: 'oauth' | 'api';
+  label: string;
+  prompts?: AuthPromptSpec[];
+}
+
+type ProviderAuthMap = Record<string, ProviderAuthMethodSpec[]>;
+
 interface ActiveOAuthFlow {
-  provider: 'opencode' | 'github-copilot';
+  provider: string;
+  title: string;
+  methodIndex: number;
+  methodType: 'auto' | 'code';
   url: string;
   code: string;
   instructions: string;
   attemptID?: string;
 }
+
+interface OAuthCardMeta {
+  id: string;
+  title: string;
+  subtitle: string;
+}
+
+const CURATED_OAUTH_PROVIDERS: OAuthCardMeta[] = [
+  {
+    id: 'opencode',
+    title: 'OpenCode Console',
+    subtitle: 'Masuk dengan akun OpenCode Console (Zen / OpenCode Go) langsung lewat browser.',
+  },
+  {
+    id: 'openai',
+    title: 'ChatGPT Pro / Plus',
+    subtitle: 'Pakai kuota langganan ChatGPT Plus atau Pro milikmu tanpa API key.',
+  },
+  {
+    id: 'github-copilot',
+    title: 'GitHub Copilot',
+    subtitle: 'Gunakan langganan GitHub Copilot (GitHub.com atau Enterprise) via OAuth.',
+  },
+  {
+    id: 'poe',
+    title: 'Poe',
+    subtitle: 'Login akun Poe untuk akses ratusan model populer lewat langganan Poe.',
+  },
+  {
+    id: 'xai',
+    title: 'xAI / SuperGrok',
+    subtitle: 'Hubungkan akun SuperGrok Subscription untuk memakai keluarga model Grok.',
+  },
+  {
+    id: 'gitlab',
+    title: 'GitLab Duo',
+    subtitle: 'Masuk dengan akun GitLab.com atau instance GitLab self-hosted milikmu.',
+  },
+  {
+    id: 'digitalocean',
+    title: 'DigitalOcean',
+    subtitle: 'Login dengan akun DigitalOcean GenAI untuk akses model cloud tanpa API key.',
+  },
+  {
+    id: 'snowflake-cortex',
+    title: 'Snowflake Cortex',
+    subtitle: 'Masuk via External Browser SSO menggunakan Snowflake Account Identifier.',
+  },
+];
 
 function extractDeviceCode(instructions?: string, url?: string): string {
   if (instructions) {
@@ -54,14 +124,31 @@ function extractDeviceCode(instructions?: string, url?: string): string {
   return '';
 }
 
+function shouldShowPrompt(prompt: AuthPromptSpec, values: Record<string, string>): boolean {
+  if (!prompt.when) return true;
+  const targetVal = values[prompt.when.key] ?? '';
+  if (prompt.when.op === 'eq') return targetVal === prompt.when.value;
+  if (prompt.when.op === 'neq') return targetVal !== prompt.when.value;
+  return true;
+}
+
 export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabProps) {
   const [consoleState, setConsoleState] = useState<ConsoleState | null>(null);
   const [opencodeConnected, setOpencodeConnected] = useState(false);
+  const [authMap, setAuthMap] = useState<ProviderAuthMap>({});
 
-  const [copilotType, setCopilotType] = useState<'github.com' | 'enterprise'>('github.com');
-  const [enterpriseUrl, setEnterpriseUrl] = useState('');
+  // Per-provider selected OAuth method index & form inputs
+  const [selectedMethodMap, setSelectedMethodMap] = useState<Record<string, number>>({
+    openai: 1, // Default to headless device code for iframe/remote compatibility
+  });
+  const [promptValuesMap, setPromptValuesMap] = useState<Record<string, Record<string, string>>>({
+    'github-copilot': { deploymentType: 'github.com', enterpriseUrl: '' },
+    gitlab: { instanceUrl: 'https://gitlab.com' },
+    'snowflake-cortex': { account: '', role: '' },
+  });
 
   const [oauthFlow, setOauthFlow] = useState<ActiveOAuthFlow | null>(null);
+  const [manualCodeInput, setManualCodeInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -77,9 +164,10 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
 
   const loadLoginStatus = useCallback(async () => {
     try {
-      const [consoleRes, intRes] = await Promise.all([
+      const [consoleRes, intRes, authRes] = await Promise.all([
         fetch('/api/opencode/experimental/console'),
         fetch('/api/opencode/api/integration/opencode'),
+        fetch('/api/opencode/provider/auth'),
       ]);
       if (consoleRes.ok) {
         const cData = (await consoleRes.json()) as ConsoleState;
@@ -89,6 +177,10 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
         const iJson = (await intRes.json()) as { data?: IntegrationItem };
         const conns = iJson.data?.connections || [];
         setOpencodeConnected(conns.length > 0);
+      }
+      if (authRes.ok) {
+        const aData = (await authRes.json()) as ProviderAuthMap;
+        setAuthMap(aData || {});
       }
     } catch {
       // ignore transient status fetch errors
@@ -124,6 +216,7 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
     }
 
     setOauthFlow(null);
+    setManualCodeInput('');
     setOauthBusy(false);
   };
 
@@ -153,6 +246,9 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
       const code = extractDeviceCode(instructions, url);
       setOauthFlow({
         provider: 'opencode',
+        title: 'Login OpenCode Console',
+        methodIndex: 0,
+        methodType: 'auto',
         url,
         code,
         instructions,
@@ -208,71 +304,159 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
     }
   };
 
-  const handleLoginCopilot = async () => {
+  const handleStartGenericOAuth = async (meta: OAuthCardMeta) => {
     await cancelOngoingFlow();
     setOauthBusy(true);
     setOauthError(null);
     setOauthMessage(null);
+    setManualCodeInput('');
 
     try {
-      const inputs: Record<string, string> = { deploymentType: copilotType };
-      if (copilotType === 'enterprise') {
-        if (!enterpriseUrl.trim()) {
-          throw new Error('Masukkan URL GitHub Enterprise terlebih dahulu.');
+      const methods = authMap[meta.id] || [];
+      const oauthEntries = methods
+        .map((m, index) => ({ ...m, index }))
+        .filter((m) => m.type === 'oauth');
+
+      const fallbackMethodIdx = meta.id === 'openai' ? 1 : 0;
+      const chosenIdx =
+        selectedMethodMap[meta.id] !== undefined
+          ? selectedMethodMap[meta.id]
+          : (oauthEntries[0]?.index ?? fallbackMethodIdx);
+
+      const activeMethod = methods[chosenIdx];
+      const rawInputs = promptValuesMap[meta.id] || {};
+      const inputs: Record<string, string> = {};
+
+      if (activeMethod?.prompts?.length) {
+        for (const prompt of activeMethod.prompts) {
+          if (!shouldShowPrompt(prompt, rawInputs)) continue;
+          const val = (rawInputs[prompt.key] || '').trim();
+          const isOptional = /optional|opsional/i.test(prompt.message);
+          if (!val && !isOptional) {
+            if (prompt.type === 'select' && prompt.options?.[0]) {
+              inputs[prompt.key] = prompt.options[0].value;
+            } else if (prompt.key === 'instanceUrl') {
+              inputs[prompt.key] = 'https://gitlab.com';
+            } else {
+              throw new Error(`Isi "${prompt.message}" untuk ${meta.title} terlebih dahulu.`);
+            }
+          } else if (val) {
+            inputs[prompt.key] = val;
+          }
         }
-        inputs.enterpriseUrl = enterpriseUrl.trim();
+      } else if (meta.id === 'github-copilot') {
+        const depType = rawInputs.deploymentType || 'github.com';
+        inputs.deploymentType = depType;
+        if (depType === 'enterprise') {
+          if (!(rawInputs.enterpriseUrl || '').trim()) {
+            throw new Error('Masukkan URL GitHub Enterprise terlebih dahulu.');
+          }
+          inputs.enterpriseUrl = rawInputs.enterpriseUrl.trim();
+        }
       }
 
-      const authRes = await fetch('/api/opencode/provider/github-copilot/oauth/authorize', {
+      const authRes = await fetch(`/api/opencode/provider/${encodeURIComponent(meta.id)}/oauth/authorize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: 0, inputs }),
+        body: JSON.stringify({
+          method: chosenIdx,
+          ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+        }),
       });
 
       const authJson = (await authRes.json()) as {
         url?: string;
+        method?: 'auto' | 'code';
         instructions?: string;
         data?: { message?: string };
         message?: string;
       };
 
       if (!authRes.ok || !authJson.url) {
-        throw new Error(authJson.data?.message || authJson.message || 'Gagal memulai login GitHub Copilot.');
+        throw new Error(authJson.data?.message || authJson.message || `Gagal memulai login ${meta.title}.`);
       }
 
+      const flowMethodType: 'auto' | 'code' = authJson.method === 'code' ? 'code' : 'auto';
       const code = extractDeviceCode(authJson.instructions, authJson.url);
+
       setOauthFlow({
-        provider: 'github-copilot',
+        provider: meta.id,
+        title: `Login ${meta.title}`,
+        methodIndex: chosenIdx,
+        methodType: flowMethodType,
         url: authJson.url,
         code,
         instructions: authJson.instructions || '',
       });
 
+      if (flowMethodType === 'code') {
+        // User opens URL, logs in, and submits authorization code / callback URL manually
+        setOauthBusy(false);
+        return;
+      }
+
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const cbRes = await fetch('/api/opencode/provider/github-copilot/oauth/callback', {
+      const cbRes = await fetch(`/api/opencode/provider/${encodeURIComponent(meta.id)}/oauth/callback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: 0 }),
+        body: JSON.stringify({ method: chosenIdx }),
         signal: controller.signal,
       });
 
       if (!cbRes.ok) {
         const errBody = await cbRes.text().catch(() => '');
-        throw new Error(errBody || 'Autentikasi GitHub Copilot dibatalkan atau gagal.');
+        throw new Error(errBody || `Autentikasi ${meta.title} dibatalkan atau gagal.`);
       }
 
       setOauthFlow(null);
       setOauthBusy(false);
-      setOauthMessage('Berhasil login GitHub Copilot! Model Copilot sudah siap dipakai.');
+      setOauthMessage(`Berhasil login ${meta.title}! Model dari ${meta.title} sudah siap dipakai.`);
       onProvidersUpdated();
       void loadLoginStatus();
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setOauthFlow(null);
       setOauthBusy(false);
-      setOauthError(err instanceof Error ? err.message : 'Gagal login GitHub Copilot.');
+      setOauthError(err instanceof Error ? err.message : `Gagal login ${meta.title}.`);
+    }
+  };
+
+  const handleSubmitManualOAuthCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oauthFlow || !manualCodeInput.trim()) return;
+
+    setOauthBusy(true);
+    setOauthError(null);
+    try {
+      const cbRes = await fetch(
+        `/api/opencode/provider/${encodeURIComponent(oauthFlow.provider)}/oauth/callback`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            method: oauthFlow.methodIndex,
+            code: manualCodeInput.trim(),
+          }),
+        },
+      );
+
+      if (!cbRes.ok) {
+        const errBody = await cbRes.text().catch(() => '');
+        throw new Error(errBody || 'Kode otorisasi tidak valid atau kedaluwarsa.');
+      }
+
+      const title = oauthFlow.title.replace(/^Login\s+/i, '');
+      setOauthFlow(null);
+      setManualCodeInput('');
+      setOauthBusy(false);
+      setOauthMessage(`Berhasil login ${title}! Model dari ${title} sudah siap dipakai.`);
+      onProvidersUpdated();
+      void loadLoginStatus();
+    } catch (err) {
+      setOauthBusy(false);
+      setOauthError(err instanceof Error ? err.message : 'Gagal memverifikasi kode login.');
     }
   };
 
@@ -280,7 +464,7 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
     setOauthError(null);
     setOauthMessage(null);
     try {
-      await fetch(`/api/opencode/auth/${providerId}`, { method: 'DELETE' });
+      await fetch(`/api/opencode/auth/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
       onProvidersUpdated();
       void loadLoginStatus();
       setOauthMessage(`Sesi ${providerId} berhasil diputuskan.`);
@@ -316,24 +500,71 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
     setTimeout(() => setCopiedCode(false), 1800);
   };
 
-  const copilotConnected = (providerData?.connected || []).includes('github-copilot');
+  const providerById = useMemo(() => {
+    const map = new Map<string, (NonNullable<ProviderListResponse['all']>[number])>();
+    for (const p of providerData?.all || []) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [providerData]);
+
+  const connectedSet = useMemo(
+    () => new Set(providerData?.connected || []),
+    [providerData?.connected],
+  );
   const isConsoleActive = opencodeConnected || Boolean(consoleState?.activeOrgName);
 
-  const sortedProviders = [...(providerData?.all || [])].sort((a, b) => {
-    const connectedSet = new Set(providerData?.connected || []);
-    const aConn = connectedSet.has(a.id) ? 0 : 1;
-    const bConn = connectedSet.has(b.id) ? 0 : 1;
-    if (aConn !== bConn) return aConn - bConn;
-    const priority = ['opencode', 'github-copilot', 'google', 'openai', 'anthropic'];
-    const aIdx = priority.indexOf(a.id);
-    const bIdx = priority.indexOf(b.id);
-    if (aIdx !== -1 || bIdx !== -1) {
-      if (aIdx === -1) return 1;
-      if (bIdx === -1) return -1;
-      return aIdx - bIdx;
+  // Merge curated OAuth cards + any extra OAuth providers discovered dynamically from /provider/auth
+  const oauthCards = useMemo(() => {
+    const seen = new Set(CURATED_OAUTH_PROVIDERS.map((c) => c.id));
+    const extras: OAuthCardMeta[] = [];
+    for (const [provId, methods] of Object.entries(authMap)) {
+      if (seen.has(provId)) continue;
+      if (!Array.isArray(methods) || !methods.some((m) => m.type === 'oauth')) continue;
+      const info = providerById.get(provId);
+      extras.push({
+        id: provId,
+        title: info?.name || provId,
+        subtitle: `Masuk dengan akun ${info?.name || provId} via OAuth tanpa API key.`,
+      });
     }
-    return (a.name || a.id).localeCompare(b.name || b.id);
-  });
+    return [...CURATED_OAUTH_PROVIDERS, ...extras];
+  }, [authMap, providerById]);
+
+  const sortedProviders = useMemo(() => {
+    return [...(providerData?.all || [])].sort((a, b) => {
+      const aConn = connectedSet.has(a.id) ? 0 : 1;
+      const bConn = connectedSet.has(b.id) ? 0 : 1;
+      if (aConn !== bConn) return aConn - bConn;
+      const priority = [
+        'pollinations',
+        'opencode',
+        'openai',
+        'github-copilot',
+        'poe',
+        'xai',
+        'gitlab',
+        'digitalocean',
+        'snowflake-cortex',
+        'google',
+        'anthropic',
+      ];
+      const aIdx = priority.indexOf(a.id);
+      const bIdx = priority.indexOf(b.id);
+      if (aIdx !== -1 || bIdx !== -1) {
+        if (aIdx === -1) return 1;
+        if (bIdx === -1) return -1;
+        return aIdx - bIdx;
+      }
+      return (a.name || a.id).localeCompare(b.name || b.id);
+    });
+  }, [providerData?.all, connectedSet]);
+
+  const visibleProviders = useMemo(() => {
+    const connectedOnes = sortedProviders.filter((p) => connectedSet.has(p.id));
+    const others = sortedProviders.filter((p) => !connectedSet.has(p.id)).slice(0, 12);
+    return [...connectedOnes, ...others];
+  }, [sortedProviders, connectedSet]);
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -365,7 +596,7 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
         )}
       </AnimatePresence>
 
-      {/* Active Device Login Step Card */}
+      {/* Active OAuth Step Card (Supports both Device-Auto and Manual-Code OAuth) */}
       <AnimatePresence>
         {oauthFlow && (
           <motion.div
@@ -377,12 +608,12 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-zinc-900 dark:text-white" />
-                <h3 className="font-display text-sm font-semibold">
-                  {oauthFlow.provider === 'opencode'
-                    ? 'Login OpenCode Console'
-                    : 'Login GitHub Copilot'}
-                </h3>
+                {oauthBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-zinc-900 dark:text-white" />
+                ) : (
+                  <BrandLogo brand={detectProviderBrand(oauthFlow.provider)} className="h-4 w-4" />
+                )}
+                <h3 className="font-display text-sm font-semibold">{oauthFlow.title}</h3>
               </div>
               <button
                 type="button"
@@ -394,7 +625,10 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
             </div>
 
             <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-              Buka halaman login di bawah, masuk dengan akunmu, lalu masukkan kode verifikasi berikut:
+              {oauthFlow.instructions ||
+                (oauthFlow.methodType === 'code'
+                  ? 'Buka halaman login di bawah, masuk dengan akunmu, lalu tempel kode atau URL callback-nya di kolom bawah.'
+                  : 'Buka halaman login di bawah, masuk dengan akunmu, lalu masukkan kode verifikasi berikut:')}
             </p>
 
             {oauthFlow.code && (
@@ -424,152 +658,242 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
               <span>Buka Halaman Login</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </motion.a>
+
+            {oauthFlow.methodType === 'code' && (
+              <form onSubmit={handleSubmitManualOAuthCode} className="flex items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={manualCodeInput}
+                  onChange={(e) => setManualCodeInput(e.target.value)}
+                  placeholder="Tempel kode otorisasi / URL callback..."
+                  className="h-10 flex-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={oauthBusy || !manualCodeInput.trim()}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
+                >
+                  {oauthBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Konfirmasi</span>
+                </button>
+              </form>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* OAuth Login Cards (OpenCode Console & GitHub Copilot) */}
+      {/* All Account-Login (OAuth) Providers */}
       <div className="space-y-3">
-        <div className="flex items-center gap-2 px-1">
-          <ShieldCheck className="h-4 w-4 text-zinc-600 dark:text-zinc-300" />
-          <h3 className="font-display text-sm font-semibold">Login Akun (Tanpa API Key)</h3>
-        </div>
-
-        {/* OpenCode Console Account */}
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  OpenCode Console
-                </p>
-                {isConsoleActive && (
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                    {consoleState?.activeOrgName ? consoleState.activeOrgName : 'Terhubung'}
-                  </span>
-                )}
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                Masuk dengan akun OpenCode Console (Zen / OpenCode Go) langsung lewat browser.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={oauthBusy}
-              onClick={() => void handleLoginOpenCodeConsole()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>{isConsoleActive ? 'Login Ulang Console' : 'Login OpenCode Console'}</span>
-            </button>
-            {isConsoleActive && (
-              <button
-                type="button"
-                onClick={() => void handleDisconnectProvider('opencode')}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Putuskan</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* GitHub Copilot Account */}
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  GitHub Copilot
-                </p>
-                {copilotConnected && (
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                    Terhubung
-                  </span>
-                )}
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                Gunakan langganan GitHub Copilot milikmu via OAuth Device Login.
-              </p>
-            </div>
-          </div>
-
+        <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2">
-            {(['github.com', 'enterprise'] as const).map((typeOpt) => {
-              const active = copilotType === typeOpt;
-              return (
-                <motion.button
-                  key={typeOpt}
-                  type="button"
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => setCopilotType(typeOpt)}
-                  className={`relative min-h-[34px] rounded-full px-3 text-xs font-medium transition-colors ${
-                    active
-                      ? 'text-white dark:text-zinc-900'
-                      : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="copilot-deploy-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white"
-                    />
-                  )}
-                  <span className="relative z-10">
-                    {typeOpt === 'github.com' ? 'GitHub.com' : 'Enterprise'}
-                  </span>
-                </motion.button>
-              );
-            })}
+            <ShieldCheck className="h-4 w-4 text-zinc-600 dark:text-zinc-300" />
+            <h3 className="font-display text-sm font-semibold">Login Akun (Tanpa API Key)</h3>
           </div>
-
-          <AnimatePresence>
-            {copilotType === 'enterprise' && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.16 }}
-                className="overflow-hidden"
-              >
-                <input
-                  type="text"
-                  value={enterpriseUrl}
-                  onChange={(e) => setEnterpriseUrl(e.target.value)}
-                  placeholder="company.ghe.com"
-                  className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={oauthBusy}
-              onClick={() => void handleLoginCopilot()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>{copilotConnected ? 'Login Ulang Copilot' : 'Login GitHub Copilot'}</span>
-            </button>
-            {copilotConnected && (
-              <button
-                type="button"
-                onClick={() => void handleDisconnectProvider('github-copilot')}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Putuskan</span>
-              </button>
-            )}
-          </div>
+          <span className="rounded-full bg-zinc-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+            {oauthCards.length} provider
+          </span>
         </div>
+
+        {oauthCards.map((card) => {
+          const isOpenCode = card.id === 'opencode';
+          const isConnected = isOpenCode ? isConsoleActive : connectedSet.has(card.id);
+          const providerInfo = providerById.get(card.id);
+          const modelCount = Object.keys(providerInfo?.models || {}).length;
+          const brand = detectProviderBrand(card.id);
+
+          const methods = authMap[card.id] || [];
+          const oauthMethods = methods
+            .map((m, index) => ({ ...m, index }))
+            .filter((m) => m.type === 'oauth');
+
+          const activeMethodIdx =
+            selectedMethodMap[card.id] !== undefined
+              ? selectedMethodMap[card.id]
+              : card.id === 'openai' && oauthMethods.length > 1
+                ? 1
+                : (oauthMethods[0]?.index ?? 0);
+
+          const activeMethodSpec = methods[activeMethodIdx];
+          const cardPromptValues = promptValuesMap[card.id] || {};
+          const promptsToRender: AuthPromptSpec[] = activeMethodSpec?.prompts?.length
+            ? activeMethodSpec.prompts
+            : card.id === 'github-copilot'
+              ? [
+                  {
+                    type: 'select',
+                    key: 'deploymentType',
+                    message: 'Deployment GitHub',
+                    options: [
+                      { label: 'GitHub.com', value: 'github.com' },
+                      { label: 'Enterprise', value: 'enterprise' },
+                    ],
+                  },
+                  {
+                    type: 'text',
+                    key: 'enterpriseUrl',
+                    message: 'URL GitHub Enterprise',
+                    placeholder: 'company.ghe.com',
+                    when: { key: 'deploymentType', op: 'eq', value: 'enterprise' },
+                  },
+                ]
+              : [];
+
+          return (
+            <div
+              key={card.id}
+              className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+                    <BrandLogo brand={brand} className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {card.title}
+                      </p>
+                      {isConnected && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          {isOpenCode && consoleState?.activeOrgName
+                            ? consoleState.activeOrgName
+                            : 'Terhubung'}
+                        </span>
+                      )}
+                      {modelCount > 0 && (
+                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                          · {modelCount} model
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      {card.subtitle}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Multiple OAuth method selector (e.g., ChatGPT Pro/Plus Headless vs Browser) */}
+              {!isOpenCode && oauthMethods.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {oauthMethods.map((m) => {
+                    const active = activeMethodIdx === m.index;
+                    const shortLabel = m.label
+                      .replace(/^ChatGPT Pro\/Plus\s*/i, '')
+                      .replace(/[()]/g, '')
+                      .trim();
+                    const displayLabel =
+                      card.id === 'openai' && shortLabel.toLowerCase() === 'headless'
+                        ? 'Kode Perangkat (Disarankan)'
+                        : shortLabel || m.label;
+
+                    return (
+                      <button
+                        key={`${card.id}-method-${m.index}`}
+                        type="button"
+                        onClick={() =>
+                          setSelectedMethodMap((prev) => ({ ...prev, [card.id]: m.index }))
+                        }
+                        className={`min-h-[34px] rounded-full px-3 text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                            : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                        }`}
+                      >
+                        {displayLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Provider-specific OAuth Prompts (GitHub Enterprise, GitLab URL, Snowflake Account/Role) */}
+              {!isOpenCode && promptsToRender.length > 0 && (
+                <div className="space-y-2">
+                  {promptsToRender.map((prompt) => {
+                    if (!shouldShowPrompt(prompt, cardPromptValues)) return null;
+                    const val = cardPromptValues[prompt.key] ?? '';
+
+                    if (prompt.type === 'select' && prompt.options) {
+                      return (
+                        <div key={prompt.key} className="flex flex-wrap items-center gap-2">
+                          {prompt.options.map((opt) => {
+                            const active = (val || prompt.options?.[0]?.value) === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  setPromptValuesMap((prev) => ({
+                                    ...prev,
+                                    [card.id]: { ...(prev[card.id] || {}), [prompt.key]: opt.value },
+                                  }))
+                                }
+                                className={`min-h-[34px] rounded-full px-3 text-xs font-medium transition-colors ${
+                                  active
+                                    ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
+                                    : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div key={prompt.key} className="space-y-1">
+                        <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                          {prompt.message}
+                        </label>
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            setPromptValuesMap((prev) => ({
+                              ...prev,
+                              [card.id]: { ...(prev[card.id] || {}), [prompt.key]: e.target.value },
+                            }))
+                          }
+                          placeholder={prompt.placeholder || prompt.message}
+                          className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={oauthBusy}
+                  onClick={() =>
+                    isOpenCode
+                      ? void handleLoginOpenCodeConsole()
+                      : void handleStartGenericOAuth(card)
+                  }
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>{isConnected ? `Login Ulang ${card.title}` : `Login ${card.title}`}</span>
+                </button>
+                {isConnected && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectProvider(card.id)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Putuskan</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Optional API Key Section */}
@@ -582,17 +906,45 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
           <h3 className="font-display text-sm font-semibold">API Key (Opsional)</h3>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-[140px_1fr]">
+        <div className="grid gap-2.5 sm:grid-cols-[150px_1fr]">
           <select
             value={apiKeyProvider}
             onChange={(e) => setApiKeyProvider(e.target.value)}
             className="h-11 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-sm"
           >
-            <option value="google">Google Gemini</option>
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="groq">Groq</option>
+            {[
+              { id: 'google', label: 'Google Gemini' },
+              { id: 'openai', label: 'OpenAI' },
+              { id: 'anthropic', label: 'Anthropic' },
+              { id: 'openrouter', label: 'OpenRouter' },
+              { id: 'groq', label: 'Groq' },
+              { id: 'deepseek', label: 'DeepSeek' },
+              { id: 'xai', label: 'xAI Grok' },
+              { id: 'mistral', label: 'Mistral' },
+              { id: 'poe', label: 'Poe' },
+              { id: 'pollinations', label: 'Pollinations AI' },
+              ...sortedProviders
+                .filter(
+                  (p) =>
+                    ![
+                      'google',
+                      'openai',
+                      'anthropic',
+                      'openrouter',
+                      'groq',
+                      'deepseek',
+                      'xai',
+                      'mistral',
+                      'poe',
+                      'pollinations',
+                    ].includes(p.id),
+                )
+                .map((p) => ({ id: p.id, label: p.name || p.id })),
+            ].map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
           </select>
           <input
             type="password"
@@ -624,8 +976,8 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
           Provider Tersedia
         </h4>
         <div className="space-y-1.5">
-          {sortedProviders.slice(0, 12).map((prov, idx) => {
-            const connected = (providerData?.connected || []).includes(prov.id);
+          {visibleProviders.map((prov, idx) => {
+            const connected = connectedSet.has(prov.id);
             const modelCount = Object.keys(prov.models || {}).length;
             return (
               <motion.div
@@ -636,16 +988,19 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
                 whileHover={{ x: 2 }}
                 className="flex items-center justify-between rounded-2xl border border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5 transition-colors hover:border-zinc-300 dark:hover:border-zinc-700"
               >
-                <div>
-                  <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {prov.name || prov.id}
-                  </p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {modelCount} model
-                  </p>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BrandLogo brand={detectProviderBrand(prov.id)} className="h-4 w-4 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      {prov.name || prov.id}
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      {modelCount} model
+                    </p>
+                  </div>
                 </div>
                 <span
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                     connected
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                       : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'

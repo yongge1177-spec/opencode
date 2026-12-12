@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  Box,
+  Bot,
   ChevronDown,
   ChevronsLeft,
   Cpu,
@@ -29,6 +31,8 @@ interface WorkspaceSidebarProps {
   onDeleteSession: (id: string) => void;
   onOpenWorkspaceTab: (tab: WorkspaceTab) => void;
   onOpenPlugins: () => void;
+  onOpen3DLab: () => void;
+  onOpenAgentLab: () => void;
   artifactCount: number;
   previewCount: number;
 }
@@ -43,6 +47,8 @@ export function WorkspaceSidebar({
   onDeleteSession,
   onOpenWorkspaceTab,
   onOpenPlugins,
+  onOpen3DLab,
+  onOpenAgentLab,
   artifactCount,
   previewCount,
 }: WorkspaceSidebarProps) {
@@ -56,14 +62,18 @@ export function WorkspaceSidebar({
   }, [sessions, searchQuery]);
 
   const navCards: {
-    id: WorkspaceTab | 'plugins';
+    id: WorkspaceTab | 'plugins' | '3d-lab' | 'agent-lab';
     label: string;
     icon: typeof Eye;
     badge?: number;
     isPlugin?: boolean;
+    is3D?: boolean;
+    isAgent?: boolean;
   }[] = [
     { id: 'preview', label: 'Preview', icon: Eye, badge: previewCount > 0 ? previewCount : undefined },
     { id: 'artifacts', label: 'Artifacts', icon: Layers, badge: artifactCount > 0 ? artifactCount : undefined },
+    { id: '3d-lab', label: '3D Asset Lab', icon: Box, is3D: true },
+    { id: 'agent-lab', label: 'AI Agent Lab', icon: Bot, isAgent: true },
     { id: 'plugins', label: 'Plugin', icon: Plug, isPlugin: true },
     { id: 'providers', label: 'Providers', icon: Cpu },
   ];
@@ -72,9 +82,9 @@ export function WorkspaceSidebar({
     <div className="flex h-full flex-col bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
       {/* Top header */}
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
-        <div className="flex items-center gap-2.5">
-          <HorusLogo className="h-9 w-9" />
-          <HorusTitleImage size="md" />
+        <div className="flex items-center gap-2">
+          <HorusLogo className="h-9 w-9 shrink-0" />
+          <HorusTitleImage size="md" className="-mt-1" />
         </div>
 
         <button
@@ -115,6 +125,10 @@ export function WorkspaceSidebar({
                 onClick={() => {
                   if (card.isPlugin) {
                     onOpenPlugins();
+                  } else if (card.is3D) {
+                    onOpen3DLab();
+                  } else if (card.isAgent) {
+                    onOpenAgentLab();
                   } else {
                     onOpenWorkspaceTab(card.id as WorkspaceTab);
                   }

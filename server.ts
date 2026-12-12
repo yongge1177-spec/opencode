@@ -15,27 +15,27 @@ import {
   listHorusAgents,
   OPENCODE_AGENTS_DIR,
   sanitizeAgentSlug,
-} from './horus-agents.ts';
+} from './horus-agents';
 import {
   clearPluginOAuthCredentials,
   ensureHorusBackendPlugin,
   listHorusCatalogPlugins,
   savePluginOAuthCredentials,
   setHorusCatalogPluginState,
-} from './horus-plugins.ts';
+} from './horus-plugins';
 import {
   extractWebAssets,
   fetchWithSafeRedirects,
   inferSmartReferer,
   inspectWebsite,
   searchInternetImages,
-} from './horus-web-tools.ts';
-import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
+} from './horus-web-tools';
+import { analyzeWorkspaceFile } from './horus-file-analyzer';
 import {
   isBlenderRuntimeAvailable,
   runBlenderJob,
   type BlenderExportFormat,
-} from './horus-blender.ts';
+} from './horus-blender';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -1122,12 +1122,58 @@ export default (async () => {
         ? { ...(cfg.permission as Record<string, unknown>) }
         : {};
     let changed = false;
+    if (!cfg.model || typeof cfg.model !== 'string') {
+      cfg.model = 'opencode/deepseek-v4.1-flash-free';
+      changed = true;
+    }
+    if (!cfg.small_model || typeof cfg.small_model !== 'string') {
+      cfg.small_model = 'opencode/nemotron-3.5-lightning-free';
+      changed = true;
+    }
     if (!currentPerm.webfetch) {
       currentPerm.webfetch = 'allow';
       changed = true;
     }
     if (!currentPerm.websearch) {
       currentPerm.websearch = 'allow';
+      changed = true;
+    }
+    const currentProviders =
+      cfg.provider && typeof cfg.provider === 'object' && !Array.isArray(cfg.provider)
+        ? { ...(cfg.provider as Record<string, unknown>) }
+        : {};
+    const localPollinationsUrl = `http://127.0.0.1:${PORT}/api/pollinations/v1`;
+    const existingPollinations = currentProviders.pollinations as
+      | { models?: Record<string, { tool_call?: boolean }>; options?: { baseURL?: string; apiKey?: string } }
+      | undefined;
+    if (
+      !existingPollinations ||
+      !existingPollinations.models?.['openai-fast'] ||
+      existingPollinations.models['openai-fast']?.tool_call !== false ||
+      existingPollinations.options?.baseURL !== localPollinationsUrl ||
+      !existingPollinations.options?.apiKey
+    ) {
+      currentProviders.pollinations = {
+        npm: '@ai-sdk/openai-compatible',
+        name: 'Pollinations AI (Free)',
+        options: {
+          baseURL: localPollinationsUrl,
+          apiKey: 'pollinations',
+        },
+        models: {
+          ...(existingPollinations?.models || {}),
+          'openai-fast': {
+            name: 'GPT-6 Luna (Free)',
+            reasoning: true,
+            temperature: true,
+            tool_call: false,
+            cost: { input: 0, output: 0 },
+            limit: { context: 16000, output: 4096 },
+            modalities: { input: ['text'], output: ['text'] },
+          },
+        },
+      };
+      cfg.provider = currentProviders;
       changed = true;
     }
     if (changed || !fs.existsSync(configFile)) {
@@ -3263,6 +3309,132 @@ This archive contains your complete web application formatted for Android instal
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to restart OpenCode',
+      });
+    }
+  });
+
+  app.get('/api/pollinations/v1/models', (_req, res) => {
+    res.json({
+      object: 'list',
+      data: [{ id: 'openai-fast', object: 'model', owned_by: 'pollinations' }],
+    });
+  });
+
+  app.post('/api/pollinations/v1/chat/completions', jsonParser, async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const isAnonymousFree =
+        !authHeader || authHeader.toLowerCase() === 'bearer pollinations';
+
+      const payload = { ...((req.body || {}) as Record<string, unknown>) };
+
+      if (isAnonymousFree) {
+        // Pollinations Classic Free API enforces a strict 16,000 char budget across messages + tools.
+        delete payload.tools;
+        delete payload.tool_choice;
+
+        const rawMessages = Array.isArray(payload.messages)
+          ? (payload.messages as Array<{ role?: string; content?: unknown }>)
+          : [];
+
+        const extractText = (content: unknown): string => {
+          if (typeof content === 'string') return content;
+          if (Array.isArray(content)) {
+            return content
+              .map((part) => {
+                if (typeof part === 'string') return part;
+                if (part && typeof part === 'object' && 'text' in part) {
+                  return String((part as { text?: unknown }).text || '');
+                }
+                return '';
+              })
+              .filter(Boolean)
+              .join('\n');
+          }
+          return '';
+        };
+
+        const normalized = rawMessages
+          .map((m) => {
+            const role = m.role === 'developer' ? 'system' : m.role || 'user';
+            let text = extractText(m.content);
+            if (role === 'system' && text.length > 2200) {
+              text = `${text.slice(0, 2000)}\n[Instruksi diringkas agar sesuai batas gratis.]`;
+            }
+            return { role, content: text };
+          })
+          .filter((m) => m.content.trim().length > 0);
+
+        const sysMsgs = normalized.filter((m) => m.role === 'system').slice(0, 1);
+        const convMsgs = normalized.filter((m) => m.role !== 'system');
+        while (
+          convMsgs.length > 1 &&
+          JSON.stringify({ ...payload, messages: [...sysMsgs, ...convMsgs] }).length > 14200
+        ) {
+          convMsgs.shift();
+        }
+        if (convMsgs.length === 1 && convMsgs[0].content.length > 11000) {
+          convMsgs[0] = {
+            ...convMsgs[0],
+            content: convMsgs[0].content.slice(-11000),
+          };
+        }
+        payload.messages = [...sysMsgs, ...convMsgs];
+      }
+
+      const upstreamUrl = isAnonymousFree
+        ? 'https://text.pollinations.ai/openai/chat/completions'
+        : 'https://gen.pollinations.ai/v1/chat/completions';
+
+      const upstreamRes = await fetch(upstreamUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!upstreamRes.ok) {
+        const errText = await upstreamRes.text().catch(() => '');
+        if (upstreamRes.status === 402 || /free limit|100 replies/i.test(errText)) {
+          res.status(402).json({
+            error: {
+              message:
+                'Kuota gratis harian IP Pollinations (100 balasan/hari) sedang penuh. Coba lagi setelah reset (00:00 UTC) atau pasang API key Pollinations di menu Providers.',
+              type: 'insufficient_quota',
+            },
+          });
+          return;
+        }
+        res.status(upstreamRes.status).type('application/json').send(
+          errText || JSON.stringify({ error: { message: `Pollinations error ${upstreamRes.status}` } }),
+        );
+        return;
+      }
+
+      const contentType = upstreamRes.headers.get('content-type') || 'application/json';
+      res.status(upstreamRes.status);
+      res.setHeader('Content-Type', contentType);
+
+      if (payload.stream && upstreamRes.body) {
+        res.setHeader('Cache-Control', 'no-cache');
+        const reader = upstreamRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(Buffer.from(value));
+        }
+        res.end();
+      } else {
+        const text = await upstreamRes.text();
+        res.send(text);
+      }
+    } catch (err) {
+      res.status(502).json({
+        error: {
+          message: err instanceof Error ? err.message : 'Gagal terhubung ke Pollinations AI',
+        },
       });
     }
   });

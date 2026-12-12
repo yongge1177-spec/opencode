@@ -4,10 +4,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Box,
   Download,
-  FileArchive,
-  FileCode2,
-  FileText,
-  Image as ImageIcon,
   RotateCw,
   X,
 } from 'lucide-react';
@@ -142,47 +138,135 @@ export function extractGeneratedFilesFromToolParts(parts: Part[]): ChatFileItem[
   return Array.from(map.values());
 }
 
-function getExtStyle(filename: string): { label: string; badgeClass: string; Icon: typeof Box } {
+function getExtStyle(filename: string): {
+  label: string;
+  iconSrc: string;
+  iconAlt: string;
+} {
   const ext = (filename.split('.').pop() || 'file').toLowerCase();
   if (['glb', 'gltf'].includes(ext)) {
     return {
       label: ext.toUpperCase(),
-      badgeClass: 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/25',
-      Icon: Box,
+      iconSrc: '/assets/file-icons/3d.png',
+      iconAlt: `${ext.toUpperCase()} 3D Model`,
     };
   }
-  if (['blend', 'obj', 'fbx', 'stl', 'ply', 'usdz', 'dae'].includes(ext)) {
+  if (ext === 'blend') {
     return {
-      label: ext.toUpperCase(),
-      badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25',
-      Icon: Box,
+      label: 'BLEND',
+      iconSrc: '/assets/file-icons/blender.png',
+      iconAlt: 'Blender 3D Project',
     };
   }
-  if (['png', 'jpg', 'jpeg', 'webp', 'svg'].includes(ext)) {
+  if (['obj', 'fbx', 'stl', 'ply', 'usdz', 'dae'].includes(ext)) {
     return {
       label: ext.toUpperCase(),
-      badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25',
-      Icon: ImageIcon,
+      iconSrc: '/assets/file-icons/cad3d.png',
+      iconAlt: `${ext.toUpperCase()} 3D Mesh`,
     };
   }
-  if (['zip', 'apk', 'gz', 'tgz'].includes(ext)) {
+  if (['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'avif', 'ico'].includes(ext)) {
     return {
       label: ext.toUpperCase(),
-      badgeClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/25',
-      Icon: FileArchive,
+      iconSrc: '/assets/file-icons/image.png',
+      iconAlt: `${ext.toUpperCase()} Image`,
     };
   }
-  if (['html', 'js', 'ts', 'py', 'json'].includes(ext)) {
+  if (['apk', 'aab'].includes(ext)) {
     return {
       label: ext.toUpperCase(),
-      badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/25',
-      Icon: FileCode2,
+      iconSrc: '/assets/file-icons/apk.png',
+      iconAlt: `${ext.toUpperCase()} Android Package`,
+    };
+  }
+  if (['zip', 'gz', 'tgz', 'tar', 'rar', '7z'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/archive.png',
+      iconAlt: `${ext.toUpperCase()} Archive`,
+    };
+  }
+  if (ext === 'pdf') {
+    return {
+      label: 'PDF',
+      iconSrc: '/assets/file-icons/pdf.png',
+      iconAlt: 'PDF Document',
+    };
+  }
+  if (['doc', 'docx', 'odt', 'rtf'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/word.png',
+      iconAlt: `${ext.toUpperCase()} Document`,
+    };
+  }
+  if (['xls', 'xlsx', 'ods', 'csv', 'tsv'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/excel.png',
+      iconAlt: `${ext.toUpperCase()} Spreadsheet`,
+    };
+  }
+  if (['ppt', 'pptx', 'odp', 'key'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/ppt.png',
+      iconAlt: `${ext.toUpperCase()} Presentation`,
+    };
+  }
+  if (['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/media.png',
+      iconAlt: `${ext.toUpperCase()} Video`,
+    };
+  }
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/audio.png',
+      iconAlt: `${ext.toUpperCase()} Audio`,
+    };
+  }
+  if (['html', 'htm', 'css', 'scss', 'sass', 'less'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/web.png',
+      iconAlt: `${ext.toUpperCase()} Web File`,
+    };
+  }
+  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/code.png',
+      iconAlt: `${ext.toUpperCase()} Code`,
+    };
+  }
+  if (['py', 'pyw', 'sh', 'bash', 'zsh', 'bat', 'ps1', 'go', 'rs', 'rb', 'php', 'java', 'kt', 'c', 'cpp'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/script.png',
+      iconAlt: `${ext.toUpperCase()} Script`,
+    };
+  }
+  if (['json', 'jsonc', 'sql', 'db', 'sqlite', 'sqlite3', 'yml', 'yaml', 'toml', 'xml', 'env'].includes(ext)) {
+    return {
+      label: ext.toUpperCase().slice(0, 5),
+      iconSrc: '/assets/file-icons/data.png',
+      iconAlt: `${ext.toUpperCase()} Data`,
+    };
+  }
+  if (['ttf', 'otf', 'woff', 'woff2', 'eot'].includes(ext)) {
+    return {
+      label: ext.toUpperCase(),
+      iconSrc: '/assets/file-icons/font.png',
+      iconAlt: `${ext.toUpperCase()} Font`,
     };
   }
   return {
     label: ext.toUpperCase().slice(0, 5),
-    badgeClass: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-500/25',
-    Icon: FileText,
+    iconSrc: '/assets/file-icons/doc.png',
+    iconAlt: `${ext.toUpperCase()} Document`,
   };
 }
 
@@ -527,7 +611,7 @@ export function ChatFileDownloads({
 
       <div className="space-y-2">
         {downloadFiles.map((item, idx) => {
-          const { label, badgeClass, Icon } = getExtStyle(item.name);
+          const { label, iconSrc, iconAlt } = getExtStyle(item.name);
           const sizeLabel = formatDownloadSize(item.size);
           const downloadUrl = buildWorkspaceFileUrl(item.path, sessionDirectory, true);
           const is3DPreviewable = PREVIEWABLE_3D_EXT_RE.test(item.name);
@@ -538,13 +622,17 @@ export function ChatFileDownloads({
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.18, delay: Math.min(idx * 0.04, 0.16) }}
-              className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-zinc-200/85 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/75 px-3.5 py-2.5"
+              className="group flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-zinc-200/85 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/75 px-3.5 py-2.5"
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
-                <span
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border text-[10.5px] font-bold tracking-tight ${badgeClass}`}
-                >
-                  <Icon className="h-4.5 w-4.5" />
+                <span className="relative flex h-11 w-11 shrink-0 items-center justify-center transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3">
+                  <img
+                    src={iconSrc}
+                    alt={iconAlt}
+                    referrerPolicy="no-referrer"
+                    draggable={false}
+                    className="h-11 w-11 object-contain select-none drop-shadow-sm"
+                  />
                 </span>
                 <div className="min-w-0">
                   <p className="truncate font-display text-[13.5px] font-semibold text-zinc-950 dark:text-white">

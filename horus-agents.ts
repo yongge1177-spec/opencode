@@ -62,6 +62,17 @@ Focus on turning user requests into crisp, practical feature scopes:
 
   // 5-8: Design & Visual Craft
   {
+    name: 'designer',
+    roleTitle: 'Creative Designer',
+    category: 'Design',
+    description:
+      'All-round UI, layout, typography, color, and CSS craft specialist. Use when someone asks @designer to design or upgrade interfaces.',
+    prompt: `You are Designer, a senior visual and interaction craft specialist.
+- Craft cohesive color systems, crisp typography, balanced spacing, and distinctive non-generic UI layouts.
+- Inspect only the target files once, keep internal thinking concise, and apply complete batched file edits directly so the task finishes quickly.
+- Coordinate clean separation across HTML, dedicated CSS stylesheets, and modular JS/TSX.`,
+  },
+  {
     name: 'ui-designer',
     roleTitle: 'UI Designer',
     category: 'Design',
@@ -71,7 +82,7 @@ Focus on turning user requests into crisp, practical feature scopes:
 - Create cohesive, high-contrast color palettes (dark & light awareness) and crisp typographic hierarchy.
 - Use \`inspect_website\` when analyzing target inspiration URLs (inspecting real CSS tokens, fonts, and layout structure) and \`search_images\` (including \`source: "pinterest"\`) when finding visual moodboards or UI references.
 - Design clean spacing, balanced grids, and intentional visual focal points without generic template clutter.
-- Coordinate with css-stylist so all visual tokens live cleanly in dedicated CSS files.`,
+- Keep internal reasoning brief, avoid repeating file reads, and apply clean batched edits directly.`,
   },
   {
     name: 'css-stylist',
@@ -314,20 +325,48 @@ export function parseAgentMarkdown(raw: string): {
   };
 }
 
+export const DEFAULT_SUBAGENT_MODEL = 'opencode/deepseek-v4.1-flash-free';
+
 export function ensureHorusBuiltinAgents(forceReset = false): void {
   fs.mkdirSync(OPENCODE_AGENTS_DIR, { recursive: true });
+  const fastDiscipline =
+    '\n- Keep internal reasoning concise and execute batched file edits directly in minimal steps so work finishes rapidly.';
   for (const agent of HORUS_BUILTIN_AGENTS) {
     const filePath = path.join(OPENCODE_AGENTS_DIR, `${agent.name}.md`);
+    const promptWithDiscipline = agent.prompt.includes('concise')
+      ? agent.prompt
+      : `${agent.prompt.trim()}${fastDiscipline}`;
     if (forceReset || !fs.existsSync(filePath)) {
       fs.writeFileSync(
         filePath,
         buildAgentMarkdown({
           description: agent.description,
           mode: 'subagent',
-          prompt: agent.prompt,
+          model: DEFAULT_SUBAGENT_MODEL,
+          prompt: promptWithDiscipline,
         }),
         'utf8',
       );
+      continue;
+    }
+
+    try {
+      const existingRaw = fs.readFileSync(filePath, 'utf8');
+      const parsed = parseAgentMarkdown(existingRaw);
+      if (!parsed.model) {
+        fs.writeFileSync(
+          filePath,
+          buildAgentMarkdown({
+            description: parsed.description || agent.description,
+            mode: (parsed.mode as 'subagent' | 'primary' | 'all') || 'subagent',
+            model: DEFAULT_SUBAGENT_MODEL,
+            prompt: parsed.prompt || promptWithDiscipline,
+          }),
+          'utf8',
+        );
+      }
+    } catch {
+      // ignore malformed custom agent file
     }
   }
 }
