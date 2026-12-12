@@ -217,6 +217,9 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessageEntry[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [backendStatus, setBackendStatus] = useState<'starting' | 'ready' | 'offline'>('starting');
+  const [backendStatusMessage, setBackendStatusMessage] = useState('Mengaktifkan koneksi AI…');
+  const [backendRetry, setBackendRetry] = useState(0);
   const [threeLabOpen, setThreeLabOpen] = useState(false);
   const [agentLabOpen, setAgentLabOpen] = useState(false);
 
@@ -281,6 +284,46 @@ export default function App() {
       localStorage.removeItem('horus-theme');
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const checkBackend = async () => {
+      try {
+        const response = await fetch('/api/health', {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        });
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('Backend mengembalikan halaman yang belum siap.');
+        }
+        const data = (await response.json()) as { status?: string };
+        if (!cancelled && response.ok && data.status === 'ready') {
+          setBackendStatus('ready');
+          setBackendStatusMessage('AI siap digunakan.');
+          return;
+        }
+        if (!cancelled) {
+          setBackendStatus('starting');
+          setBackendStatusMessage('Menunggu OpenCode selesai aktif…');
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setBackendStatus('offline');
+          setBackendStatusMessage(error instanceof Error ? error.message : 'Backend belum bisa dihubungi.');
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(checkBackend, 1500);
+    };
+
+    void checkBackend();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [backendRetry]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && selectedModel) {
@@ -484,6 +527,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (backendStatus !== 'ready') return;
     let active = true;
     const initSessions = async () => {
       for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -527,9 +571,10 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
+  }, [backendStatus, refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
 
   useEffect(() => {
+    if (backendStatus !== 'ready') return;
     let cancelled = false;
     const controller = new AbortController();
 
@@ -813,7 +858,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [loadSessionMessages, refreshWorkspaceMeta]);
+  }, [backendStatus, loadSessionMessages, refreshWorkspaceMeta]);
 
   useEffect(() => {
     if (!isBusy || !activeSessionId) return;
@@ -1591,6 +1636,33 @@ export default function App() {
     automation: { label: 'Automation', desc: 'Autopilot build & workflow', icon: Workflow },
   };
   const ActiveModeIcon = modeConfig[mode].icon;
+
+  if (backendStatus !== 'ready') {
+    return (
+      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-[#F8F9FA] px-6 text-center text-zinc-900">
+        <HorusLogo className="h-20 w-20" />
+        <h1 className="mt-6 text-xl font-semibold">Menyiapkan Horus</h1>
+        <p className="mt-2 max-w-sm text-sm text-zinc-500">{backendStatusMessage}</p>
+        <div className="mt-6 flex items-center gap-2 text-sm text-zinc-500">
+          <RefreshCw className="h-4 w-4 animate-spin" />
+          <span>Memastikan OpenCode aktif…</span>
+        </div>
+        {backendStatus === 'offline' && (
+          <button
+            type="button"
+            onClick={() => {
+              setBackendStatus('starting');
+              setBackendStatusMessage('Mencoba menghubungkan kembali…');
+              setBackendRetry((value) => value + 1);
+            }}
+            className="mt-6 rounded-full bg-zinc-900 px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Coba lagi
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -3006,4 +3078,3 @@ export default function App() {
     </MotionConfig>
   );
 }
-
