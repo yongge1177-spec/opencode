@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 
 const SERVER = 'http://127.0.0.1:3000/';
 const host = http.createServer((q, r) => r.end('<div id=host style="height:700px"></div>')).listen(5555);
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
