@@ -1,0 +1,6 @@
+                android.title=String (Serial console enabled)
+                android.text=String (Performance is impacted. To disable, check bootloader.)
+                android.title=String (AT Translated Set 2 keyboard configured)
+                android.text=String (Keyboard layout set to English (US). Tap to change.)
+                android.title=String (Horus lagi standby 😼)
+                android.text=String (Aku tetap siap dipanggil. Tinggal balik ke app kalau mau lanjut ngoding!)
