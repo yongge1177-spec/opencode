@@ -5,27 +5,20 @@ import * as cheerio from 'cheerio';
 export const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
+// BlockList juga menangkap bentuk IPv4-mapped (mis. ::ffff:7f00:1) yang lolos kalau dicek pakai teks
+const BLOCKED_NETS = new net.BlockList();
+for (const [subnet, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3],
+] as const) BLOCKED_NETS.addSubnet(subnet, prefix, 'ipv4');
+for (const [subnet, prefix] of [
+  ['::', 128], ['::1', 128], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+] as const) BLOCKED_NETS.addSubnet(subnet, prefix, 'ipv6');
+
 export function isBlockedIp(ip: string): boolean {
-  const clean = ip.replace(/^::ffff:/i, '');
-  if (net.isIPv4(clean)) {
-    const parts = clean.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (net.isIPv6(clean)) {
-    const lower = clean.toLowerCase();
-    if (lower === '::1' || lower === '::') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-    if (lower.startsWith('fe80')) return true;
-    return false;
-  }
-  return false;
+  const family = net.isIP(ip);
+  if (!family) return true;
+  return BLOCKED_NETS.check(ip, family === 4 ? 'ipv4' : 'ipv6');
 }
 
 export function isBlockedHostname(hostname: string): boolean {

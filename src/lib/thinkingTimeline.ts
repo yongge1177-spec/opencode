@@ -255,7 +255,9 @@ function classifyToolKind(toolName: string): TimelineNodeKind {
     name.includes('inspect_website') ||
     name.includes('extract_web_assets') ||
     name.includes('search_images') ||
-    name.includes('webfetch')
+    name.includes('webfetch') ||
+    name.includes('web_screenshot') ||
+    name.includes('web_record')
   ) {
     return 'web';
   }
@@ -558,6 +560,16 @@ function describeToolNode(
   }
 
   if (kind === 'web') {
+    if (name.includes('web_screenshot') || name.includes('web_record')) {
+      const video = name.includes('web_record');
+      return {
+        phase: running ? (video ? 'Recording' : 'Capturing') : 'Web',
+        label: running ? (video ? 'Merekam halaman web' : 'Mengambil screenshot web') : video ? 'Rekaman web siap' : 'Screenshot web siap',
+        detail: target || undefined,
+        outputPreview,
+        expandable: Boolean(outputPreview),
+      };
+    }
     if (name.includes('search_images')) {
       return {
         phase: running ? 'Searching' : 'Gambar',

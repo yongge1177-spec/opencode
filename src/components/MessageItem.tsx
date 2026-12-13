@@ -16,6 +16,7 @@ import {
   splitImageAlt,
   type ChatImageItem,
 } from './ChatImageGallery';
+import { collectWebCaptures, WebCaptureCards } from './WebCaptureCards';
 import {
   ChatFileDownloads,
   extractGeneratedFilesFromToolParts,
@@ -899,6 +900,7 @@ export function MessageItem({
       )}
 
       {autoImages.length > 0 && <ChatImageGallery items={autoImages} />}
+      {!isUser && <WebCaptureCards items={collectWebCaptures(safeParts)} />}
 
       {!isStreaming && (entry.info as { error?: { name?: string } }).error?.name === 'MessageAbortedError' && (
         <motion.div
