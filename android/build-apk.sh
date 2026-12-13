@@ -15,7 +15,8 @@ else
   [ -f "$SRC/index.html" ] || { echo "index.html tidak ada di folder" >&2; exit 1; }
   mkdir "$TMP/assets/www"
   # Lewati file tersembunyi, APK lama, dan folder berat
-  (cd "$SRC" && tar --exclude='./.*' --exclude='*.apk' --exclude=node_modules -cf - .) | tar -xf - -C "$TMP/assets/www"
+  cp -R "$SRC/." "$TMP/assets/www/"
+  find "$TMP/assets/www" -mindepth 1 \( -name '.*' -o -name '*.apk' -o -name node_modules \) -prune -exec rm -rf {} +
 fi
 cat > "$TMP/AndroidManifest.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>

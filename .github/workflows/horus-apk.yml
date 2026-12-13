@@ -43,6 +43,8 @@ jobs:
           bash android/build-apk.sh out/Tes.apk com.horus.tes Tes android/test-www /tmp/key.jks
           apksigner verify --min-sdk-version 23 out/Horus.apk
           aapt dump badging out/Horus.apk
+          aapt list out/Tes.apk | grep -q '^assets/www/index.html$'
+          ! aapt list out/Tes.apk | grep -q '\.env'
       - uses: actions/upload-artifact@v4
         with:
           name: apk
