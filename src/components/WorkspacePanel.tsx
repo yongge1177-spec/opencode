@@ -96,7 +96,6 @@ export function WorkspacePanel({
   const [workspaceHtmlFiles, setWorkspaceHtmlFiles] = useState<string[]>([]);
   const [selectedHtmlFile, setSelectedHtmlFile] = useState<string>('');
   const [previewNonce, setPreviewNonce] = useState(0);
-  const [showQuickRevisions, setShowQuickRevisions] = useState(false);
 
   const [currentDir, setCurrentDir] = useState('.');
   const [fileNodes, setFileNodes] = useState<FileNode[]>([]);
@@ -205,15 +204,33 @@ export function WorkspacePanel({
     }
   }, [activeTab, currentDir, loadDirectory, workspaceRefreshKey]);
 
+  // Sembunyikan juga bar browser/HP bila didukung; kalau tidak, overlay tetap menutupi seluruh halaman
+  const openFullScreen = () => {
+    setTrueFullScreen(true);
+    void document.documentElement.requestFullscreen?.().catch(() => {});
+  };
+  const closeFullScreen = () => {
+    setTrueFullScreen(false);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  };
+
   useEffect(() => {
     if (!trueFullScreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setTrueFullScreen(false);
+        closeFullScreen();
       }
     };
+    // Tombol kembali Android keluar dari mode layar penuh browser: tutup juga overlay-nya
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) setTrueFullScreen(false);
+    };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
   }, [trueFullScreen]);
 
   useEffect(() => {
@@ -455,21 +472,6 @@ export function WorkspacePanel({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {onQuickRevision && hasRenderablePreview && (
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => setShowQuickRevisions((prev) => !prev)}
-                      aria-label="Revisi cepat"
-                      className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                        showQuickRevisions
-                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                          : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
-                      }`}
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                    </motion.button>
-                  )}
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.92 }}
@@ -486,7 +488,7 @@ export function WorkspacePanel({
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.92 }}
-                    onClick={() => setTrueFullScreen(true)}
+                    onClick={openFullScreen}
                     aria-label="Full screen preview"
                     className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-emerald-500 hover:text-white transition-colors"
                     title="Full screen"
@@ -507,43 +509,6 @@ export function WorkspacePanel({
                   </motion.button>
                 </div>
               </div>
-
-              <AnimatePresence>
-                {onQuickRevision && showQuickRevisions && hasRenderablePreview && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.18 }}
-                    className="overflow-hidden border-b border-zinc-100 dark:border-zinc-800/80 bg-white dark:bg-[#0B0F17]"
-                  >
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 py-2">
-                      {[
-                        { label: 'Rapikan di HP', prompt: 'Rapikan tata letak dan ukuran tombol supaya lebih nyaman dan responsif di layar HP.' },
-                        { label: 'Ubah warna', prompt: 'Segarkan palet warna tampilan web ini agar lebih modern dan kontrasnya nyaman dibaca.' },
-                        { label: 'Tambah animasi', prompt: 'Tambahkan animasi transisi yang halus dan interaktif tanpa membuat tampilan berat.' },
-                        { label: 'Perbaiki bug', prompt: 'Periksa dan perbaiki jika ada bug atau elemen yang kurang pas pada web yang barusan dibuat.' },
-                      ].map((item, idx) => (
-                        <motion.button
-                          key={item.label}
-                          type="button"
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.14, delay: idx * 0.03 }}
-                          whileTap={{ scale: 0.95 }}
-                          onClick={() => {
-                            setShowQuickRevisions(false);
-                            onQuickRevision(item.prompt);
-                          }}
-                          className="min-h-[34px] shrink-0 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
-                        >
-                          {item.label}
-                        </motion.button>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
 
               {/* Preview Frame — Edge-to-Edge Full Screen on Mobile */}
               <div
@@ -591,10 +556,11 @@ export function WorkspacePanel({
               </div>
             </div>
 
-            <AnimatePresence>
-              {trueFullScreen &&
-                createPortal(
+            {createPortal(
+              <AnimatePresence>
+                {trueFullScreen && (
                   <motion.div
+                    key="preview-fullscreen"
                     initial={{ opacity: 0, scale: 0.97 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.97 }}
@@ -604,7 +570,7 @@ export function WorkspacePanel({
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.9 }}
-                      onClick={() => setTrueFullScreen(false)}
+                      onClick={closeFullScreen}
                       className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900/70 text-white backdrop-blur-md shadow-md hover:bg-zinc-900/90 transition-colors"
                       aria-label="Exit full screen"
                     >
@@ -625,10 +591,11 @@ export function WorkspacePanel({
                         className="h-full w-full border-0 bg-white block"
                       />
                     ) : null}
-                  </motion.div>,
-                  document.body,
+                  </motion.div>
                 )}
-            </AnimatePresence>
+              </AnimatePresence>,
+              document.body,
+            )}
           </motion.div>
         )}
 

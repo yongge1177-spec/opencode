@@ -900,6 +900,17 @@ export function MessageItem({
 
       {autoImages.length > 0 && <ChatImageGallery items={autoImages} />}
 
+      {!isStreaming && (entry.info as { error?: { name?: string } }).error?.name === 'MessageAbortedError' && (
+        <motion.div
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="inline-flex items-center gap-2 rounded-full bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 text-[12.5px] font-semibold text-zinc-600 dark:text-zinc-300"
+        >
+          <span className="h-2.5 w-2.5 rounded-[3px] bg-red-500" />
+          Berhenti
+        </motion.div>
+      )}
+
       {/* Downloadable Output Files (3D Models .glb/.blend/.obj/.stl, Renders, Exports) at the end of chat */}
       {!isStreaming && downloadFiles.length > 0 && (
         <ChatFileDownloads items={downloadFiles} sessionDirectory={sessionDirectory} />
