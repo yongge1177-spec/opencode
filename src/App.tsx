@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAcodeBridge } from './lib/acodeBridge';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Archive,
@@ -941,6 +942,23 @@ export default function App() {
       })
       .catch(() => {});
   }, [sessions]);
+
+  // Plugin Acode: kirim file ke folder chat aktif (dibuatkan chat baru bila belum ada)
+  useAcodeBridge(async (create) => {
+    if (activeDirectoryRef.current || !create) return activeDirectoryRef.current;
+    const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+    const directory = ((await dirRes.json()) as { directory?: string }).directory;
+    if (!directory) return null;
+    const created = await opencode.session.create({ query: { directory }, body: { title: 'File dari Acode' } });
+    const id = created.data?.id;
+    if (!id) return null;
+    setSessionDirMap((prev) => ({ ...prev, [id]: directory }));
+    setActiveSessionId(id);
+    activeSessionRef.current = id;
+    activeDirectoryRef.current = directory;
+    void loadSessions();
+    return directory;
+  });
 
   const handleSelectSession = async (id: string) => {
     const targetSession = sessions.find((s) => s.id === id);
