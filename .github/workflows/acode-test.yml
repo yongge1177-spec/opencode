@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
       - run: bun install --frozen-lockfile && bun run build
       - run: npm install --no-save --prefix /tmp/pw playwright@1.56.1
-      - run: ln -s /tmp/pw/node_modules/playwright /tmp/pw/node_modules/playwright-core node_modules/
+      - run: for p in playwright playwright-core; do rm -rf node_modules/$p; cp -R /tmp/pw/node_modules/$p node_modules/; done
       - name: Jalankan server dan tes plugin
         run: |
           NODE_ENV=production PORT=3000 node server.ts > server.log 2>&1 &
