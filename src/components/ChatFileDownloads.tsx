@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Part } from '../lib/opencode';
+import { downloadUrlToDownloads } from '../lib/nativeDownloads';
 
 export interface ChatFileItem {
   name: string;
@@ -659,16 +660,16 @@ export function ChatFileDownloads({
                   </motion.button>
                 )}
 
-                <motion.a
+                <motion.button
+                  type="button"
                   whileHover={{ y: -1 }}
                   whileTap={{ scale: 0.95 }}
-                  href={downloadUrl}
-                  download={item.name}
+                  onClick={() => void downloadUrlToDownloads(downloadUrl, item.name)}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 hover:opacity-90 transition-opacity"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Download</span>
-                </motion.a>
+                </motion.button>
               </div>
             </motion.div>
           );
@@ -710,14 +711,14 @@ export function ChatFileDownloads({
                   alt={zoomedImage.item.name}
                   className="max-h-[70dvh] w-auto rounded-2xl object-contain shadow-2xl"
                 />
-                <a
-                  href={zoomedImage.downloadUrl}
-                  download={zoomedImage.item.name}
+                <button
+                  type="button"
+                  onClick={() => void downloadUrlToDownloads(zoomedImage.downloadUrl, zoomedImage.item.name)}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-zinc-900"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Download {zoomedImage.item.name}</span>
-                </a>
+                </button>
               </div>
             </motion.div>,
             document.body,

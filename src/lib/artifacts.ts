@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type { ChatMessageEntry } from './opencode';
+import { downloadTextToDownloads, saveBlobToDownloads } from './nativeDownloads';
 
 export interface CodeArtifact {
   id: string;
@@ -274,16 +275,8 @@ export function getFileExtBadge(filename: string): { label: string; colorClass: 
   return { label: (ext || 'FILE').toUpperCase().slice(0, 4), colorClass: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-400' };
 }
 
-export function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
+export async function downloadTextFile(filename: string, content: string): Promise<void> {
+  await downloadTextToDownloads(filename, content);
 }
 
 export async function downloadArtifactsAsZip(artifacts: CodeArtifact[], zipName = 'horus-artifacts.zip'): Promise<void> {
@@ -299,12 +292,5 @@ export async function downloadArtifactsAsZip(artifacts: CodeArtifact[], zipName 
   }
 
   const blob = await zip.generateAsync({ type: 'blob' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = zipName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
+  await saveBlobToDownloads(blob, zipName);
 }

@@ -33,6 +33,7 @@ import {
   getFileExtBadge,
   type CodeArtifact,
 } from '../lib/artifacts';
+import { downloadUrlToDownloads } from '../lib/nativeDownloads';
 import {
   opencode,
   type FileNode,
@@ -280,12 +281,10 @@ export function WorkspacePanel({
     if (!sessionDirectory) return;
     setZipLoading(true);
     try {
-      const anchor = document.createElement('a');
-      anchor.href = `/api/workspace/download-zip?dir=${encodeURIComponent(sessionDirectory)}&name=${encodeURIComponent(zipSlug)}`;
-      anchor.download = `${zipSlug}.zip`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      await downloadUrlToDownloads(
+        `/api/workspace/download-zip?dir=${encodeURIComponent(sessionDirectory)}&name=${encodeURIComponent(zipSlug)}`,
+        `${zipSlug}.zip`,
+      );
     } finally {
       setTimeout(() => setZipLoading(false), 600);
     }

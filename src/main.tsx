@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import './lib/nativeDownload';
+import { initializeBackgroundNotification } from './lib/backgroundNotification';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -44,3 +45,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </ErrorBoundary>,
 );
+
+void initializeBackgroundNotification().catch((error) => {
+  console.warn('[Horus background notification]', error);
+});

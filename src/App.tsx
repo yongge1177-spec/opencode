@@ -56,6 +56,7 @@ import {
   extractArtifactsFromMessages,
   type CodeArtifact,
 } from './lib/artifacts';
+import { downloadUrlToDownloads } from './lib/nativeDownloads';
 import {
   getHorusModelSpec,
   isHorusModelId,
@@ -1561,12 +1562,10 @@ export default function App() {
       .slice(0, 36) || 'horus-project';
 
     if (activeSessionDirectory && workspaceHtmlCount > 0) {
-      const anchor = document.createElement('a');
-      anchor.href = `/api/workspace/download-zip?dir=${encodeURIComponent(activeSessionDirectory)}&name=${encodeURIComponent(baseName)}`;
-      anchor.download = `${baseName}.zip`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      await downloadUrlToDownloads(
+        `/api/workspace/download-zip?dir=${encodeURIComponent(activeSessionDirectory)}&name=${encodeURIComponent(baseName)}`,
+        `${baseName}.zip`,
+      );
       return;
     }
 
@@ -1576,12 +1575,10 @@ export default function App() {
     }
 
     if (activeSessionDirectory) {
-      const anchor = document.createElement('a');
-      anchor.href = `/api/workspace/download-zip?dir=${encodeURIComponent(activeSessionDirectory)}&name=${encodeURIComponent(baseName)}`;
-      anchor.download = `${baseName}.zip`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      await downloadUrlToDownloads(
+        `/api/workspace/download-zip?dir=${encodeURIComponent(activeSessionDirectory)}&name=${encodeURIComponent(baseName)}`,
+        `${baseName}.zip`,
+      );
       return;
     }
 
