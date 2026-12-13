@@ -1,0 +1,109 @@
+name: Horus APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/apk]
+    paths: ['android/**', '.github/workflows/horus-apk.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  dex:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kompilasi kode Java
+        run: |
+          mkdir -p /tmp/classes
+          javac -source 8 -target 8 -classpath "$ANDROID_HOME/platforms/android-34/android.jar" -d /tmp/classes android/java/com/horus/web/*.java
+          D8=$(ls "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)
+          "$D8" --min-api 23 --lib "$ANDROID_HOME/platforms/android-34/android.jar" --output android $(find /tmp/classes -name '*.class')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dex
+          path: android/classes.dex
+
+  # Dirakit di Debian trixie, sama dengan server Railway
+  package:
+    needs: dex
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends aapt zipalign apksigner android-sdk-platform-23 default-jre-headless
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dex
+          path: android
+      - name: Rakit APK Horus dan APK tes
+        run: |
+          bash android/build-apk.sh out/Horus.apk com.horus.studio Horus https://opencode-production-57ac3353.up.railway.app/ /tmp/key.jks
+          bash android/build-apk.sh out/Tes.apk com.horus.tes Tes android/test-www /tmp/key.jks
+          apksigner verify --min-sdk-version 23 out/Horus.apk
+          aapt dump badging out/Horus.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
+
+  emulator:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: out
+      - name: Aktifkan KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: |
+            adb install -g out/Tes.apk
+            adb install -g out/Horus.apk
+            adb shell am start -W -n com.horus.tes/com.horus.web.MainActivity
+            sleep 20
+            adb exec-out screencap -p > out/tes.png
+            adb shell ls /sdcard/Download/ > out/download.txt
+            adb shell am force-stop com.horus.tes
+            adb shell am start -W -n com.horus.studio/com.horus.web.MainActivity
+            sleep 45
+            adb exec-out screencap -p > out/horus.png
+            adb logcat -d -s AndroidRuntime:E > out/crash.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasil-tes
+          path: out/*
+
+  # APK dan hasil tes disimpan ke branch ini supaya bisa diperiksa dan diunduh
+  publish:
+    needs: emulator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hasil-tes
+          path: hasil
+      - uses: actions/download-artifact@v4
+        with:
+          name: dex
+          path: android
+      - run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p apk-tes && cp hasil/tes.png hasil/horus.png hasil/download.txt hasil/crash.txt apk-tes/
+          git add -f android/classes.dex apk-tes
+          git commit -m "Hasil build APK [skip ci]"
+          git push
+          gh release delete horus-apk --yes --cleanup-tag || true
+          gh release create horus-apk hasil/Horus.apk --target "$GITHUB_SHA" --title "APK Horus" --notes "APK Horus dengan download ke folder Download."
+        env:
+          GH_TOKEN: ${{ github.token }}
