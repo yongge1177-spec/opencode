@@ -162,6 +162,7 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
 
 const THOUGHT_STYLE_GUIDANCE =
   '\n- REASONING CLARITY: Keep your internal thinking notes natural, concise, and specific to what you are actually building (avoid cryptic shorthand symbols, raw shell dumps, or rigid template wording) so progress summaries read smoothly in the user\'s language.' +
+  '\n- PROGRESS NARRATION: In multi-step work, before each new group of tool calls write one short sentence in the user\'s language saying what you are about to do.' +
   '\n- IMAGE REQUESTS: When the user asks for a photo, picture or image of something (e.g. "foto kucing"), call `search_images` right away without asking first, and put the results in your reply as a fenced ```horus-images block. Never answer with only links or a description, and do not generate or download images unless asked.';
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
@@ -212,6 +213,7 @@ export default function App() {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [previewReadyBanner, setPreviewReadyBanner] = useState(false);
   const [thoughtsMessageId, setThoughtsMessageId] = useState<string | null>(null);
+  const [thoughtsBlock, setThoughtsBlock] = useState<number | undefined>(undefined);
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -1953,7 +1955,10 @@ export default function App() {
                     artifacts={artifacts}
                     sessionDirectory={activeSessionDirectory}
                     onOpenArtifact={handleOpenArtifact}
-                    onOpenThoughts={(id) => setThoughtsMessageId(id)}
+                    onOpenThoughts={(id, block) => {
+                      setThoughtsMessageId(id);
+                      setThoughtsBlock(block);
+                    }}
                     isStreaming={isBusy && isLastAssistant}
                     onSelectDesignChoice={(choiceText) => {
                       if (!isBusy) {
@@ -3013,6 +3018,7 @@ export default function App() {
           displayMessages[displayMessages.length - 1]?.entry?.info?.id === thoughtsMessageId
         }
         sessionDirectory={activeSessionDirectory}
+        blockIndex={thoughtsBlock}
         onClose={() => setThoughtsMessageId(null)}
       />
 

@@ -8,7 +8,6 @@ import {
 import type { ChatMessageEntry, Part } from '../lib/opencode';
 import {
   buildConnectedTimeline,
-  buildTimelineSheetTitle,
 } from '../lib/thinkingTimeline';
 import { TimelineNodeGlyph } from './TimelineIcons';
 import {
@@ -26,6 +25,7 @@ import {
 import { PaletteShowcaseCard, UiReferenceCard } from './DesignVisualCards';
 import { PluginLogo } from './PluginLogo';
 import { PlanCard } from './PlanCard';
+import { splitActivityBlocks } from '../lib/activityBlocks';
 
 interface MessageItemProps {
   entry: ChatMessageEntry;
@@ -33,7 +33,7 @@ interface MessageItemProps {
   artifacts: CodeArtifact[];
   sessionDirectory?: string | null;
   onOpenArtifact: (artifact: CodeArtifact, mode: 'preview' | 'code') => void;
-  onOpenThoughts: (messageId: string) => void;
+  onOpenThoughts: (messageId: string, blockIndex?: number) => void;
   isStreaming: boolean;
   onSelectDesignChoice?: (text: string) => void;
   onStartBuildFromPlan?: () => void;
@@ -442,14 +442,6 @@ export function MessageItem({
   );
   const messageArtifacts = artifacts.filter((a) => idSet.has(a.messageId));
 
-  const timelineNodes = useMemo(
-    () => buildConnectedTimeline(safeParts, isStreaming),
-    [safeParts, isStreaming],
-  );
-  const latestStatusNode = useMemo(() => {
-    const running = [...timelineNodes].reverse().find((n) => n.running);
-    return running || timelineNodes[timelineNodes.length - 1] || null;
-  }, [timelineNodes]);
   const agentActivity = useMemo(
     () => summarizeAgentActivity(safeParts, isStreaming),
     [safeParts, isStreaming],
@@ -718,108 +710,9 @@ export function MessageItem({
     );
   }
 
-  const downloadFiles = useMemo(() => {
-    const merged = new Map<string, ChatFileItem>();
-    for (const part of textParts) {
-      const regex = /```horus-files[^\n]*\n([\s\S]*?)```/gi;
-      let m: RegExpExecArray | null;
-      while ((m = regex.exec(part.text || '')) !== null) {
-        for (const item of parseHorusFilesBlock(m[1] || '')) {
-          merged.set(item.path, item);
-        }
-      }
-    }
-    for (const item of extractGeneratedFilesFromToolParts(safeParts)) {
-      const existing = merged.get(item.path);
-      if (!existing) {
-        merged.set(item.path, item);
-      } else if (!existing.size && item.size) {
-        merged.set(item.path, { ...existing, size: item.size });
-      }
-    }
-    return Array.from(merged.values());
-  }, [textParts, safeParts]);
+  const blocks = splitActivityBlocks(safeParts);
 
-  const primaryPreview = messageArtifacts.find((a) => a.isPreviewable) || null;
-  const primaryArtifact = primaryPreview || messageArtifacts[0] || null;
-
-  const handleZip = async () => {
-    if (messageArtifacts.length === 0) return;
-    setZipLoading(true);
-    try {
-      await downloadArtifactsAsZip(messageArtifacts, 'horus-build.zip');
-    } finally {
-      setZipLoading(false);
-    }
-  };
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18 }}
-      className="space-y-3"
-    >
-      {/* Clean Single-Line Status Toggle with Action SVG Icon (Tap to open Ringkasan timeline) */}
-      {(timelineNodes.length > 0 || isStreaming) && (
-        <button
-          type="button"
-          onClick={() => onOpenThoughts(entry.info.id)}
-          className="group flex max-w-full flex-col items-start gap-1 py-0.5 text-left transition-opacity active:opacity-60"
-        >
-          <div className="inline-flex min-h-[30px] max-w-full items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
-            {isStreaming ? (
-              <DottedSpinner active />
-            ) : latestStatusNode && latestStatusNode.kind !== 'thought' ? (
-              <TimelineNodeGlyph kind={latestStatusNode.kind} running={false} />
-            ) : (
-              <Clock3 className="h-4 w-4 shrink-0 text-zinc-400 dark:text-zinc-500" />
-            )}
-
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={latestStatusNode ? `${latestStatusNode.id}-${latestStatusNode.label}` : 'idle-think'}
-                initial={{ opacity: 0, y: 3 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -3 }}
-                transition={{ duration: 0.16 }}
-                className="truncate max-w-[260px] sm:max-w-lg"
-              >
-                {isStreaming
-                  ? latestStatusNode?.label || 'Sedang berpikir...'
-                  : buildTimelineSheetTitle(timelineNodes, false) !== 'Ringkasan'
-                    ? buildTimelineSheetTitle(timelineNodes, false)
-                    : latestStatusNode?.label || 'Ringkasan proses'}
-              </motion.span>
-            </AnimatePresence>
-
-            <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5" />
-          </div>
-
-          <AnimatePresence>
-            {isStreaming && agentActivity.runningNames.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: -4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.16 }}
-                className="pl-6 flex items-center gap-1.5 text-[11.5px] text-zinc-400 dark:text-zinc-500"
-              >
-                <Bot className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span className="truncate">
-                  {agentActivity.runningNames.slice(0, 3).map((n) => `@${n}`).join(' · ')}
-                  {agentActivity.runningNames.length > 3
-                    ? ` +${agentActivity.runningNames.length - 3}`
-                    : ''}
-                </span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </button>
-      )}
-
-      {/* Clean Assistant Text */}
-      {textParts.map((part) => {
+  const renderTextPart = (part: Extract<Part, { type: 'text' }>) => {
         const segments = parseCodeSegments(part.text || '');
         return (
           <div key={part.id} className="space-y-2.5">
@@ -910,7 +803,100 @@ export function MessageItem({
             })}
           </div>
         );
+  };
+
+  const downloadFiles = useMemo(() => {
+    const merged = new Map<string, ChatFileItem>();
+    for (const part of textParts) {
+      const regex = /```horus-files[^\n]*\n([\s\S]*?)```/gi;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(part.text || '')) !== null) {
+        for (const item of parseHorusFilesBlock(m[1] || '')) {
+          merged.set(item.path, item);
+        }
+      }
+    }
+    for (const item of extractGeneratedFilesFromToolParts(safeParts)) {
+      const existing = merged.get(item.path);
+      if (!existing) {
+        merged.set(item.path, item);
+      } else if (!existing.size && item.size) {
+        merged.set(item.path, { ...existing, size: item.size });
+      }
+    }
+    return Array.from(merged.values());
+  }, [textParts, safeParts]);
+
+  const primaryPreview = messageArtifacts.find((a) => a.isPreviewable) || null;
+  const primaryArtifact = primaryPreview || messageArtifacts[0] || null;
+
+  const handleZip = async () => {
+    if (messageArtifacts.length === 0) return;
+    setZipLoading(true);
+    try {
+      await downloadArtifactsAsZip(messageArtifacts, 'horus-build.zip');
+    } finally {
+      setZipLoading(false);
+    }
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18 }}
+      className="space-y-3"
+    >
+      {/* Aktivitas dan teks berselang-seling; tiap baris aktivitas hanya berisi tugasnya sendiri */}
+      {blocks.map((block, blockPos) => {
+        if (block.kind === 'text') return renderTextPart(block.part);
+
+        const isLive = isStreaming && blockPos === blocks.length - 1;
+        const nodes = buildConnectedTimeline(block.parts, isLive);
+        if (nodes.length === 0) return null;
+        const reversed = [...nodes].reverse();
+        const node =
+          reversed.find((n) => n.running) || reversed.find((n) => n.kind !== 'thought') || reversed[0];
+
+        return (
+          <button
+            key={`activity-${block.index}`}
+            type="button"
+            onClick={() => onOpenThoughts(entry.info.id, block.index)}
+            className="group flex max-w-full flex-col items-start gap-1 py-0.5 text-left transition-opacity active:opacity-60"
+          >
+            <div className="inline-flex min-h-[30px] max-w-full items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
+              {isLive ? (
+                <DottedSpinner active />
+              ) : node.kind !== 'thought' ? (
+                <TimelineNodeGlyph kind={node.kind} running={false} />
+              ) : (
+                <Clock3 className="h-4 w-4 shrink-0 text-zinc-400 dark:text-zinc-500" />
+              )}
+              <span className="truncate max-w-[260px] sm:max-w-lg">{node.label}</span>
+              {nodes.length > 1 && (
+                <span className="shrink-0 text-[11.5px] text-zinc-400 dark:text-zinc-500">+{nodes.length - 1}</span>
+              )}
+              <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5" />
+            </div>
+            {isLive && agentActivity.runningNames.length > 0 && (
+              <div className="pl-6 flex items-center gap-1.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">
+                <Bot className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate">
+                  {agentActivity.runningNames.slice(0, 3).map((n) => `@${n}`).join(' · ')}
+                </span>
+              </div>
+            )}
+          </button>
+        );
       })}
+
+      {isStreaming && blocks.length === 0 && (
+        <div className="inline-flex min-h-[30px] items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
+          <DottedSpinner active />
+          <span>Sedang berpikir...</span>
+        </div>
+      )}
 
       {autoImages.length > 0 && <ChatImageGallery items={autoImages} />}
 

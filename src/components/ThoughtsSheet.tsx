@@ -1,3 +1,4 @@
+import { splitActivityBlocks } from '../lib/activityBlocks';
 import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, X } from 'lucide-react';
@@ -15,6 +16,7 @@ interface ThoughtsSheetProps {
   entry: ChatMessageEntry | null;
   isStreaming: boolean;
   sessionDirectory?: string | null;
+  blockIndex?: number;
   onClose: () => void;
 }
 
@@ -259,14 +261,20 @@ function TimelineRow({
 
 export function ThoughtsSheet({
   entry,
+  blockIndex,
   isStreaming,
   sessionDirectory,
   onClose,
 }: ThoughtsSheetProps) {
   const nodes = useMemo(() => {
     if (!entry || !Array.isArray(entry.parts)) return [];
-    return buildConnectedTimeline(entry.parts, isStreaming);
-  }, [entry, isStreaming]);
+    if (blockIndex === undefined) return buildConnectedTimeline(entry.parts, isStreaming);
+    const blocks = splitActivityBlocks(entry.parts);
+    const at = blocks.findIndex((b) => b.kind === 'activity' && b.index === blockIndex);
+    const block = blocks[at];
+    if (!block || block.kind !== 'activity') return [];
+    return buildConnectedTimeline(block.parts, isStreaming && at === blocks.length - 1);
+  }, [entry, isStreaming, blockIndex]);
 
   const sheetTitle = useMemo(
     () => buildTimelineSheetTitle(nodes, isStreaming),
