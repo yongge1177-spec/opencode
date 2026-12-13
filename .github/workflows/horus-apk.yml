@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:trixie
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends aapt zipalign apksigner android-sdk-platform-23 default-jre-headless
+      - run: apt-get update && apt-get install -y --no-install-recommends aapt zipalign apksigner android-framework-res default-jre-headless
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:

@@ -3,7 +3,7 @@
 set -euo pipefail
 OUT=$(realpath -m "$1"); PKG=$2; LABEL=$3; SRC=$4; KEY=$(realpath -m "$5")
 HERE=$(cd "$(dirname "$0")" && pwd)
-JAR=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
+JAR=${ANDROID_JAR:-/usr/share/android-framework-res/framework-res.apk}
 [[ $PKG =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || { echo "Nama paket tidak valid" >&2; exit 1; }
 LABEL=$(printf '%s' "$LABEL" | tr -d '<>&"\\@?' | cut -c1-40)
 [ -n "$LABEL" ] || LABEL=App
