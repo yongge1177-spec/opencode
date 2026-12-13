@@ -164,7 +164,8 @@ const THOUGHT_STYLE_GUIDANCE =
   '\n- REASONING CLARITY: Keep your internal thinking notes natural, concise, and specific to what you are actually building (avoid cryptic shorthand symbols, raw shell dumps, or rigid template wording) so progress summaries read smoothly in the user\'s language.' +
   '\n- PROGRESS NARRATION: In multi-step work, before each new group of tool calls write one short sentence in the user\'s language saying what you are about to do.' +
   '\n- IMAGE REQUESTS: When the user asks for a photo, picture or image of something (e.g. "foto kucing"), call `search_images` right away without asking first, and put the results in your reply as a fenced ```horus-images block. Never answer with only links or a description, and do not generate or download images unless asked.' +
-  '\n- WEB CAPTURE: When the user asks to see, screenshot or record a website, call `web_screenshot` or `web_record` right away. Use `web_screenshot` to study a real UI reference, then `fetch_assets_batch` for assets they want.';
+  '\n- WEB CAPTURE: When the user asks to see, screenshot or record a website, call `web_screenshot` or `web_record` right away. Use `web_screenshot` to study a real UI reference, then `fetch_assets_batch` for assets they want.' +
+  '\n- APK: When the user asks for an APK, make sure the app has a working index.html, then call `build_apk`. Never claim an APK exists without calling it.';
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
@@ -902,6 +903,43 @@ export default function App() {
     textareaRef.current.style.height = 'auto';
     textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 144)}px`;
   }, [inputText]);
+
+  // Kotak komputer hanya muncul saat tool terakhir di giliran ini menulis/mengedit kode
+  const isWritingCode = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].info.role === 'user') break;
+      const parts = messages[i].parts;
+      for (let j = parts.length - 1; j >= 0; j -= 1) {
+        const part = parts[j];
+        if (part.type === 'tool') return /^(write|edit|multiedit|patch|apply_patch)$/.test(part.tool);
+      }
+    }
+    return false;
+  })();
+
+  // App ditutup saat agent masih bekerja di server: buka lagi chat itu
+  useEffect(() => {
+    if (isBusy && activeSessionId) localStorage.setItem('horus-busy-session', activeSessionId);
+  }, [isBusy, activeSessionId]);
+
+  const resumeCheckedRef = useRef(false);
+  useEffect(() => {
+    if (resumeCheckedRef.current || sessions.length === 0) return;
+    resumeCheckedRef.current = true;
+    const id = localStorage.getItem('horus-busy-session');
+    const session = sessions.find((s) => s.id === id);
+    if (!id || !session || activeSessionRef.current) return;
+    const dir = sessionDirMap[id] || session.directory;
+    void opencode.session
+      .status({ query: dir ? { directory: dir } : undefined })
+      .then(async (res) => {
+        const type = (res.data as Record<string, { type?: string }> | undefined)?.[id]?.type;
+        if (!type || type === 'idle' || activeSessionRef.current) return;
+        await handleSelectSession(id);
+        if (activeSessionRef.current === id) setIsBusy(true);
+      })
+      .catch(() => {});
+  }, [sessions]);
 
   const handleSelectSession = async (id: string) => {
     const targetSession = sessions.find((s) => s.id === id);
@@ -2432,26 +2470,31 @@ export default function App() {
                 transition={{ duration: 0.2, ease: 'easeOut' }}
                 className="relative mt-2 -mb-6 h-[74px] rounded-t-[28px] border border-b-0 border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60"
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceTab('virtual-pc');
-                    setShowWorkspacePanel(true);
-                  }}
-                  aria-label="Komputer Horus"
-                  className="absolute left-[18px] -top-2 flex h-11 w-[66px] flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-950 shadow-md active:scale-95 transition-transform"
+                {isWritingCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceTab('virtual-pc');
+                      setShowWorkspacePanel(true);
+                    }}
+                    aria-label="Komputer Horus"
+                    className="absolute left-[18px] -top-2 flex h-11 w-[66px] flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-950 shadow-md active:scale-95 transition-transform"
+                  >
+                    <MiniTerminalPreview
+                      messages={messages}
+                      isBusy={isBusy}
+                      mode={mode}
+                      selectedModel={
+                        selectedHorusSpec?.shortLabel || selectedDirectModel?.modelName || selectedModel
+                      }
+                      sessionId={activeSessionId}
+                    />
+                  </button>
+                )}
+                <div
+                  className={`flex h-[50px] items-center gap-2 pr-4 transition-all ${isWritingCode ? 'pl-[96px]' : 'pl-5'}`}
+                  role="status"
                 >
-                  <MiniTerminalPreview
-                    messages={messages}
-                    isBusy={isBusy}
-                    mode={mode}
-                    selectedModel={
-                      selectedHorusSpec?.shortLabel || selectedDirectModel?.modelName || selectedModel
-                    }
-                    sessionId={activeSessionId}
-                  />
-                </button>
-                <div className="flex h-[50px] items-center gap-2 pl-[96px] pr-4" role="status">
                   <span className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center overflow-hidden rounded-md bg-blue-500/10">
                     <span className="horus-orb h-3 w-3 rounded-full" />
                   </span>

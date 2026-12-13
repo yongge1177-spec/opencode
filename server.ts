@@ -32,6 +32,7 @@ import {
 } from './horus-web-tools.ts';
 import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
 import { captureWeb } from './horus-browser.ts';
+import { buildApk } from './horus-apk.ts';
 import {
   isBlenderRuntimeAvailable,
   renderBlenderOrbitPreview,
@@ -647,6 +648,24 @@ export default (async () => {
           }
 
           return "No live search results returned for: " + effectiveQuery;
+        },
+      }),
+
+      build_apk: tool({
+        description:
+          "Build a real installable Android APK. Packages a static web project (a folder containing index.html with plain HTML/CSS/JS; build React/Vite projects first and pass the dist folder), or wraps a live https URL. The APK is saved in exports/ and shown to the user with a download button. Use it when the user asks to make an APK.",
+        args: {
+          name: tool.schema.string().describe("App name shown on the phone"),
+          folder: tool.schema.string().optional().describe("Folder with index.html, relative to the workspace (default: workspace root)"),
+          url: tool.schema.string().optional().describe("https URL to wrap instead of a folder"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ dir: string; path: string; packageName: string; size: number }>(
+            "/api/agent/build-apk", { ...args, dir: context.directory }, 180000);
+          return [
+            "HORUS_CAPTURE " + JSON.stringify({ type: "apk", dir: data.dir, path: data.path, title: args.name, url: "" }),
+            "APK built: " + data.path + " (" + data.packageName + ", " + data.size + " bytes). The download button is already shown to the user.",
+          ].join("\\n");
         },
       }),
 
@@ -1600,6 +1619,27 @@ async function bootstrap(): Promise<void> {
       res.json({ ...result, dir: baseDir, files: result.files.map((f) => `assets/web/${f}`) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuka halaman' });
+    }
+  });
+
+  app.post('/api/agent/build-apk', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.dir);
+      const folder = String(req.body?.folder || '').trim();
+      const source = baseDir && folder && folder !== '.' ? resolveSafePath(baseDir, folder) : baseDir;
+      if (!baseDir || !source) {
+        res.status(400).json({ error: 'Folder tidak valid' });
+        return;
+      }
+      const url = String(req.body?.url || '').trim();
+      const apk = await buildApk({ name: String(req.body?.name || 'App'), source: url || source, outDir: path.join(baseDir, 'exports') });
+      res.json({ dir: baseDir, path: `exports/${apk.file}`, packageName: apk.packageName, size: apk.size });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat APK' });
     }
   });
 

@@ -1,6 +1,9 @@
 {
   "$schema": "https://schema.railpack.com",
   "deploy": {
-    "aptPackages": ["...", "chromium", "ffmpeg", "fonts-liberation", "fonts-noto-color-emoji"]
+    "aptPackages": [
+      "...", "chromium", "ffmpeg", "fonts-liberation", "fonts-noto-color-emoji",
+      "aapt", "zipalign", "apksigner", "android-framework-res", "default-jre-headless"
+    ]
   }
 }

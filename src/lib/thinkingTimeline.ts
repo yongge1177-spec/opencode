@@ -559,6 +559,16 @@ function describeToolNode(
     };
   }
 
+  if (name.includes('build_apk')) {
+    return {
+      phase: running ? 'Building' : 'APK',
+      label: running ? 'Membuat APK' : 'APK selesai dibuat',
+      detail: target || undefined,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
   if (kind === 'web') {
     if (name.includes('web_screenshot') || name.includes('web_record')) {
       const video = name.includes('web_record');
