@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { downloadUrlToDownloads } from './nativeDownloads';
+
 // Di dalam APK Horus, unduhan diteruskan ke Android (folder Download + notifikasi).
 // Di browser biasa file ini tidak mengubah apa pun.
 interface HorusAndroidBridge {
@@ -5,7 +8,15 @@ interface HorusAndroidBridge {
   saveBase64(name: string, base64: string): void;
 }
 
-const bridge = (window as unknown as { HorusAndroid?: HorusAndroidBridge }).HorusAndroid;
+// APK Capacitor menyimpan lewat plugin HorusNative; APK WebView memakai window.HorusAndroid
+const capacitorBridge: HorusAndroidBridge = {
+  download: (url, name) => void downloadUrlToDownloads(url, name).catch(() => {}),
+  saveBase64: () => {},
+};
+
+const bridge = Capacitor.isNativePlatform()
+  ? capacitorBridge
+  : (window as unknown as { HorusAndroid?: HorusAndroidBridge }).HorusAndroid;
 
 function fileName(anchor: HTMLAnchorElement, url: URL): string {
   const fromQuery = url.searchParams.get('path') || url.searchParams.get('name') || '';
@@ -16,7 +27,8 @@ function handOff(anchor: HTMLAnchorElement): boolean {
   if (!bridge || !anchor.hasAttribute('download') || !anchor.href) return false;
   const url = new URL(anchor.href, window.location.href);
   const name = fileName(anchor, url);
-  if (url.protocol === 'http:' || url.protocol === 'https:') {
+  // Capacitor bisa mengambil blob:/data: sendiri lewat fetch
+  if (url.protocol === 'http:' || url.protocol === 'https:' || bridge === capacitorBridge) {
     bridge.download(url.href, name);
     return true;
   }

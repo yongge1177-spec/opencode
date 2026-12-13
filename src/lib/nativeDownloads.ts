@@ -41,18 +41,44 @@ export async function saveBlobToDownloads(blob: Blob, filename: string): Promise
     return;
   }
 
-  const data = await blobToBase64(blob);
-  await HorusNative.saveFile({
-    filename: cleanName,
-    data,
-    mimeType: blob.type || 'application/octet-stream',
-  });
+  showToast(`Sedang mendownload ${cleanName}`);
+  try {
+    const data = await blobToBase64(blob);
+    await HorusNative.saveFile({
+      filename: cleanName,
+      data,
+      mimeType: blob.type || 'application/octet-stream',
+    });
+    showToast(`Selesai: ${cleanName} ada di folder Download`);
+  } catch (error) {
+    showToast(`Gagal menyimpan ${cleanName}`);
+    throw error;
+  }
+}
+
+function showToast(message: string): void {
+  document.getElementById('horus-download-toast')?.remove();
+  const toast = document.createElement('div');
+  toast.id = 'horus-download-toast';
+  toast.setAttribute('role', 'status');
+  toast.textContent = message;
+  toast.style.cssText =
+    'position:fixed;left:16px;right:16px;bottom:96px;z-index:2147483647;margin:auto;max-width:360px;' +
+    'padding:12px 16px;border-radius:16px;background:#18181b;color:#fff;font-size:13px;text-align:center';
+  document.body.appendChild(toast);
+  window.setTimeout(() => toast.remove(), 3500);
 }
 
 export async function downloadUrlToDownloads(url: string, filename: string): Promise<void> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Download gagal (${response.status})`);
-  await saveBlobToDownloads(await response.blob(), filename);
+  if (Capacitor.isNativePlatform()) showToast(`Sedang mendownload ${safeFilename(filename)}`);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Download gagal (${response.status})`);
+    await saveBlobToDownloads(await response.blob(), filename);
+  } catch (error) {
+    if (Capacitor.isNativePlatform()) showToast(`Gagal mendownload ${safeFilename(filename)}`);
+    throw error;
+  }
 }
 
 export async function downloadTextToDownloads(

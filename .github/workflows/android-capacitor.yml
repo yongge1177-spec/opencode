@@ -1,0 +1,63 @@
+name: APK Horus (Capacitor)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/capacitor]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Perbarui lockfile
+        run: |
+          npm install --package-lock-only --ignore-scripts --legacy-peer-deps
+          bun install
+          bun install --frozen-lockfile
+          grep -o '"@capacitor/[a-z]*@[0-9.]*"' bun.lock | sort -u
+      - name: Build web dan APK
+        run: |
+          bun run build
+          npx cap sync android
+          mkdir -p ~/.android
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: horus-debug-keystore
+      - run: |
+          cd android && chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+          mkdir -p ../out && cp app/build/outputs/apk/debug/app-debug.apk ../out/Horus.apk
+      - name: Aktifkan KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: bash .github/scripts/apk-test.sh
+      - name: Simpan hasil ke branch dan release
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p apk-tes && cp out/*.png out/*.txt apk-tes/
+          git checkout -- android
+          git add bun.lock package-lock.json apk-tes
+          git commit -m "Hasil build APK Capacitor [skip ci]" || true
+          git push
+          gh release delete horus-apk --yes --cleanup-tag || true
+          gh release create horus-apk out/Horus.apk --target "$GITHUB_SHA" --title "APK Horus" --notes "APK Horus (Capacitor): download ke folder Download dan notifikasi latar belakang."
+        env:
+          GH_TOKEN: ${{ github.token }}
