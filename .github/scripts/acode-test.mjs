@@ -9,6 +9,9 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => console.log('CONSOLE', m.text().slice(0, 300)));
+page.on('request', (r) => /workspace|\/session/.test(r.url()) && console.log('REQ', r.method(), r.url()));
+page.on('response', (r) => /workspace|\/session/.test(r.url()) && console.log('RES', r.status(), r.url()));
 await page.goto('http://localhost:5555/');
 await page.evaluate((server) => {
   localStorage.setItem('horus-server', server);
@@ -47,6 +50,7 @@ await app.locator('textarea').first().waitFor({ state: 'attached', timeout: 6000
 await page.waitForTimeout(3000);
 const toasts = async (n) => { await page.waitForFunction((c) => log.length >= c, n, { timeout: 40000 }); return page.evaluate(() => log.at(-1)); };
 
+await page.frames()[1].evaluate(() => window.addEventListener('message', (e) => console.log('MSG', e.origin, e.source === window.parent, JSON.stringify(e.data).slice(0, 120))));
 await page.click('text=Kirim folder');
 console.log('1', await toasts(1));
 await page.waitForTimeout(3000);
