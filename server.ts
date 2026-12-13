@@ -1451,6 +1451,66 @@ async function bootstrap(): Promise<void> {
     return null;
   }
 
+  // Sinkron file teks dengan plugin Acode
+  const SYNC_EXT = /\.(html?|css|s[ac]ss|less|[cm]?[jt]sx?|json|md|txt|py|php|java|kt|c|h|cpp|cs|go|rs|rb|sh|sql|xml|svg|ya?ml|toml|vue|svelte|dart|lua)$/i;
+  const SYNC_MAX_FILES = 100;
+  const SYNC_MAX_FILE = 500_000;
+  const SYNC_MAX_TOTAL = 3_000_000;
+
+  app.post('/api/workspace/sync', express.json({ limit: '5mb' }), (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.dir);
+      const files = Array.isArray(req.body?.files) ? req.body.files : [];
+      if (!baseDir || files.length === 0 || files.length > SYNC_MAX_FILES) {
+        res.status(400).json({ error: `Kirim 1 sampai ${SYNC_MAX_FILES} file.` });
+        return;
+      }
+      let count = 0;
+      for (const file of files) {
+        const target = typeof file?.path === 'string' ? resolveSafePath(baseDir, file.path) : null;
+        if (!target || target === baseDir || typeof file.content !== 'string' || file.content.length > SYNC_MAX_FILE) continue;
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, file.content);
+        count += 1;
+      }
+      res.json({ count });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan file' });
+    }
+  });
+
+  app.get('/api/workspace/sync', (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.query.dir);
+      if (!baseDir || !fs.existsSync(baseDir)) {
+        res.status(404).json({ error: 'Folder chat tidak ditemukan' });
+        return;
+      }
+      const files: Array<{ path: string; content: string }> = [];
+      let total = 0;
+      const walk = (folder: string) => {
+        for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+          if (files.length >= SYNC_MAX_FILES) return;
+          if (entry.name.startsWith('.') || IGNORED_DIRS.has(entry.name)) continue;
+          const full = path.join(folder, entry.name);
+          const relative = path.relative(baseDir, full).split(path.sep).join('/');
+          if (entry.isDirectory()) {
+            if (!['uploads', 'exports', 'assets/web'].includes(relative)) walk(full);
+          } else if (entry.isFile() && SYNC_EXT.test(entry.name)) {
+            const size = fs.statSync(full).size;
+            if (size > SYNC_MAX_FILE || total + size > SYNC_MAX_TOTAL) continue;
+            total += size;
+            files.push({ path: relative, content: fs.readFileSync(full, 'utf8') });
+          }
+        }
+      };
+      walk(baseDir);
+      res.json({ files });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membaca file' });
+    }
+  });
+
   app.get('/api/workspace/html-files', (req, res) => {
     try {
       const baseDir = resolveSessionBaseDir(req.query.dir);
