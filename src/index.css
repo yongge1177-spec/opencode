@@ -122,3 +122,31 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Titik biru berputar + tulisan mengkilap untuk status "Sedang bekerja" */
+.horus-orb {
+  background: conic-gradient(from 0deg, #1d4ed8, #38bdf8, #bae6fd, #2563eb, #1d4ed8);
+  animation: horusOrbSpin 1.1s linear infinite;
+}
+
+@keyframes horusOrbSpin {
+  to { transform: rotate(360deg); }
+}
+
+.horus-shimmer {
+  background: linear-gradient(100deg, #a1a1aa 40%, #27272a 50%, #a1a1aa 60%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: horusShimmer 1.8s linear infinite;
+}
+
+.dark .horus-shimmer {
+  background-image: linear-gradient(100deg, #71717a 40%, #fafafa 50%, #71717a 60%);
+}
+
+@keyframes horusShimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}

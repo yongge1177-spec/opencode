@@ -2422,36 +2422,47 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* Floating Mini Code, JSON & Terminal Stream Card */}
+          {/* Baki "Sedang bekerja" yang menyatu dengan kolom teks */}
           <AnimatePresence>
             {isBusy && (
               <motion.div
-                initial={{ opacity: 0, scale: 0.9, y: 4 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.9, y: 4 }}
-                transition={{ duration: 0.16 }}
-                onClick={() => {
-                  setWorkspaceTab('virtual-pc');
-                  setShowWorkspacePanel(true);
-                }}
-                className="mb-2 inline-flex h-14 w-20 shrink-0 cursor-pointer flex-col rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-950 shadow-lg overflow-hidden relative group"
-                title="Komputer Horus"
+                initial={{ opacity: 0, y: 24 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 24 }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+                className="relative mt-2 -mb-6 h-[74px] rounded-t-[28px] border border-b-0 border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60"
               >
-                <MiniTerminalPreview
-                  messages={messages}
-                  isBusy={isBusy}
-                  mode={mode}
-                  selectedModel={
-                    selectedHorusSpec?.shortLabel || selectedDirectModel?.modelName || selectedModel
-                  }
-                  sessionId={activeSessionId}
-                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceTab('virtual-pc');
+                    setShowWorkspacePanel(true);
+                  }}
+                  aria-label="Komputer Horus"
+                  className="absolute left-[18px] -top-2 flex h-11 w-[66px] flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-950 shadow-md active:scale-95 transition-transform"
+                >
+                  <MiniTerminalPreview
+                    messages={messages}
+                    isBusy={isBusy}
+                    mode={mode}
+                    selectedModel={
+                      selectedHorusSpec?.shortLabel || selectedDirectModel?.modelName || selectedModel
+                    }
+                    sessionId={activeSessionId}
+                  />
+                </button>
+                <div className="flex h-[50px] items-center gap-2 pl-[96px] pr-4" role="status">
+                  <span className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center overflow-hidden rounded-md bg-blue-500/10">
+                    <span className="horus-orb h-3 w-3 rounded-full" />
+                  </span>
+                  <span className="horus-shimmer truncate text-[14px] font-medium">Sedang bekerja</span>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
 
           {/* Floating Composer Card */}
-          <div className="rounded-[28px] border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 pt-3 pb-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="relative z-10 rounded-[28px] border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 pt-3 pb-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
             <AnimatePresence>
               {(pendingAttachments.length > 0 ||
                 activeSkillTags.length > 0 ||
