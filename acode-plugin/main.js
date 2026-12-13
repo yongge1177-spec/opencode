@@ -39,7 +39,7 @@
       var timer = setTimeout(function () {
         delete waiting[id];
         reject(new Error('Horus tidak menjawab. Pastikan server sudah versi terbaru, lalu Muat ulang.'));
-      }, 25000);
+      }, 120000);
       waiting[id] = function (msg) {
         clearTimeout(timer);
         if (msg.ok) resolve(msg);
@@ -89,6 +89,7 @@
       if (found) name = found.path;
     }
     if (content.length > MAX_SIZE) throw new Error('File terlalu besar (maks 500 KB).');
+    toast('Mengirim... pertama kali bisa sekitar 1 menit.');
     await ask('push', [{ path: name, content: content }]);
     toast(name + ' terkirim. Sekarang minta Horus di chat.');
   }
@@ -105,6 +106,7 @@
       files.push({ path: list[i].path, content: content });
     }
     if (!files.length) throw new Error('Tidak ada file teks di folder itu.');
+    toast('Mengirim... pertama kali bisa sekitar 1 menit.');
     var res = await ask('push', files);
     toast(res.count + ' file terkirim ke Horus.');
   }

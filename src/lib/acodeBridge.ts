@@ -15,6 +15,8 @@ interface Request {
 export function useAcodeBridge(getDirectory: (create: boolean) => Promise<string | null>) {
   const getDirectoryRef = useRef(getDirectory);
   getDirectoryRef.current = getDirectory;
+  // Dua kiriman beruntun tidak boleh membuat dua chat
+  const pendingRef = useRef<Promise<string | null> | null>(null);
 
   useEffect(() => {
     if (window.parent === window) return;
@@ -24,7 +26,12 @@ export function useAcodeBridge(getDirectory: (create: boolean) => Promise<string
       const target = /^https?:/.test(event.origin) ? event.origin : '*';
       const reply = (body: object) => window.parent.postMessage({ horus: 'web', id: msg.id, ...body }, target);
       try {
-        const dir = await getDirectoryRef.current(msg.type === 'push');
+        const create = msg.type === 'push';
+        const pending = pendingRef.current ?? getDirectoryRef.current(create);
+        if (create) pendingRef.current = pending;
+        const dir = await pending.finally(() => {
+          if (pendingRef.current === pending) pendingRef.current = null;
+        });
         if (!dir) throw new Error('Buka dulu chat yang mau diambil filenya.');
         const res =
           msg.type === 'push'

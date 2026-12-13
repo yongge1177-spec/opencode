@@ -9,9 +9,6 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => console.log('CONSOLE', m.text().slice(0, 300)));
-page.on('request', (r) => /workspace|\/session/.test(r.url()) && console.log('REQ', r.method(), r.url()));
-page.on('response', (r) => /workspace|\/session/.test(r.url()) && console.log('RES', r.status(), r.url()));
 await page.goto('http://localhost:5555/');
 await page.evaluate((server) => {
   localStorage.setItem('horus-server', server);
@@ -48,14 +45,14 @@ await page.evaluate(() => { const el = document.getElementById('host'); el.show 
 const app = page.frameLocator('iframe');
 await app.locator('textarea').first().waitFor({ state: 'attached', timeout: 60000 }).catch(async (e) => { await page.screenshot({ path: 'acode-ui.png' }); throw e; });
 await page.waitForTimeout(3000);
-const toasts = async (n) => { await page.waitForFunction((c) => log.length >= c, n, { timeout: 40000 }); return page.evaluate(() => log.at(-1)); };
+const toasts = async (n) => { await page.waitForFunction((c) => log.length >= c, n, { timeout: 130000 }); return page.evaluate(() => log.at(-1)); };
+const done = async (re) => { await page.waitForFunction((r) => log.some((t) => new RegExp(r).test(t)), re, { timeout: 130000 }); return page.evaluate(() => log.join(' | ')); };
 
-await page.frames()[1].evaluate(() => window.addEventListener('message', (e) => console.log('MSG', e.origin, e.source === window.parent, JSON.stringify(e.data).slice(0, 120))));
 await page.click('text=Kirim folder');
-console.log('1', await toasts(1));
+console.log('1', await done('file terkirim'));
 await page.waitForTimeout(3000);
 await page.click('text=Kirim file');
-console.log('2', await toasts(2));
+console.log('2', await done('a\\.js terkirim'));
 
 // Tiru hasil kerja agent: ubah satu file & buat satu file baru di folder chat
 const root = 'workspace/sessions';
@@ -66,11 +63,11 @@ fs.mkdirSync(`${dir}/css`);
 fs.writeFileSync(`${dir}/css/style.css`, 'body{}');
 
 await page.click('text=Ambil hasil');
-await page.locator('text=Terapkan').waitFor({ timeout: 40000 });
+await page.locator('text=Terapkan').waitFor({ timeout: 130000 });
 console.log('sebelum Terapkan', await page.evaluate(() => files['root/index.html']));
 await page.screenshot({ path: 'acode-ui.png' });
 await page.click('text=Terapkan');
-console.log('3', await toasts(3));
+console.log('3', await done('file disimpan'));
 const after = await page.evaluate(() => files);
 console.log('sesudah', JSON.stringify(after), 'error', errors);
 if (after['root/index.html'] !== '<h1>baru</h1>' || after['root/css/style.css'] !== 'body{}') throw new Error('GAGAL');
