@@ -23,7 +23,7 @@ jobs:
           java-version: '21'
       - name: Perbarui lockfile
         run: |
-          npm install --package-lock-only --ignore-scripts
+          npm install --package-lock-only --ignore-scripts --legacy-peer-deps
           bun install
           bun install --frozen-lockfile
           grep -o '"@capacitor/[a-z]*@[0-9.]*"' bun.lock | sort -u
