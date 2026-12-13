@@ -38,7 +38,10 @@ export const HORUS_BACKEND_PLUGIN_FILE = path.join(
   'horus-backend.ts',
 );
 
-export const HORUS_PLUGIN_CATALOG: HorusCatalogPluginDef[] = [
+// Hanya plugin yang koneksinya benar-benar jalan yang ditampilkan
+const WORKING_PLUGIN_IDS = new Set(['github', 'supabase', 'firebase', 'capcut']);
+
+const ALL_PLUGIN_DEFS: HorusCatalogPluginDef[] = [
   {
     id: 'figma',
     name: 'Figma',
@@ -379,6 +382,8 @@ export const HORUS_PLUGIN_CATALOG: HorusCatalogPluginDef[] = [
   },
 ];
 
+export const HORUS_PLUGIN_CATALOG = ALL_PLUGIN_DEFS.filter((p) => WORKING_PLUGIN_IDS.has(p.id));
+
 export interface PersistedPluginsState {
   enabledIds: string[];
   configs: Record<string, Record<string, string>>;
@@ -405,7 +410,7 @@ export interface CatalogPluginView {
   >;
 }
 
-export const OAUTH_SUPPORTED_PLUGIN_IDS = new Set(['figma', 'canva', 'github']);
+export const OAUTH_SUPPORTED_PLUGIN_IDS = new Set(['github']);
 
 function maskSecret(val: string): string {
   const s = val.trim();
@@ -768,59 +773,6 @@ export default (async () => {
             url.searchParams.set("key", cfg.apiKey);
           }
           const res = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
-          const text = await res.text();
-          return "HTTP " + res.status + "\\n" + text.slice(0, 14000);
-        },
-      }),
-
-      backend_service_request: tool({
-        description:
-          "Make an authenticated HTTPS request to an active plugin's official API (Figma, Canva, Stripe, Vercel, Cloudflare, Resend, Neon, Sentry, Clerk, Railway, or configured Upstash REST URL) using credentials saved safely in Horus Plugins.",
-        args: {
-          pluginId: tool.schema.enum(["figma", "canva", "stripe", "vercel", "cloudflare", "resend", "neon", "sentry", "clerk", "railway", "upstash"]).describe("Backend or design plugin id"),
-          url: tool.schema.string().describe("Full official HTTPS API URL for that service"),
-          method: tool.schema.enum(["GET", "POST"]).optional().describe("HTTP method (default GET)"),
-          bodyJson: tool.schema.string().optional().describe("Optional JSON body"),
-        },
-        async execute(args) {
-          const state = loadState();
-          const cfg = (state.configs && state.configs[args.pluginId]) || {};
-          const parsed = new URL(args.url);
-          if (parsed.protocol !== "https:") {
-            throw new Error("Only https:// URLs are allowed");
-          }
-          const allowed = ALLOWED_SERVICE_HOSTS[args.pluginId] || [];
-          if (args.pluginId === "upstash") {
-            const savedHost = cfg.restUrl ? new URL(cfg.restUrl).hostname : "";
-            if (!savedHost || parsed.hostname !== savedHost) {
-              throw new Error("Upstash host must match configured restUrl.");
-            }
-          } else if (!allowed.some((h) => parsed.hostname === h || parsed.hostname.endsWith("." + h))) {
-            throw new Error("Hostname " + parsed.hostname + " is not allowed for plugin " + args.pluginId);
-          }
-
-          const token = cfg.accessToken || cfg.secretKey || cfg.apiKey || cfg.apiToken || cfg.token || cfg.authToken || cfg.restToken || "";
-          if (!token) {
-            return "Credential untuk plugin " + args.pluginId + " belum diisi di menu + -> Plugin -> Config. Tetap bisa membuatkan kode integrasi SDK yang lengkap dengan .env.example.";
-          }
-
-          const headers = {
-            Accept: "application/json",
-          };
-          if (args.pluginId === "figma" && token.startsWith("figd_")) {
-            headers["X-Figma-Token"] = token;
-          } else {
-            headers["Authorization"] = "Bearer " + token;
-          }
-          if (args.bodyJson) {
-            headers["Content-Type"] = "application/json";
-          }
-          const res = await fetch(parsed.toString(), {
-            method: args.method || "GET",
-            headers,
-            body: args.bodyJson || undefined,
-            signal: AbortSignal.timeout(15000),
-          });
           const text = await res.text();
           return "HTTP " + res.status + "\\n" + text.slice(0, 14000);
         },
