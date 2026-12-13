@@ -43,7 +43,8 @@ await page.evaluate((server) => {
 await page.addScriptTag({ content: fs.readFileSync('acode-plugin/main.js', 'utf8') });
 await page.evaluate(() => { const el = document.getElementById('host'); el.show = () => {}; init('file:///x', el); cmd.exec(); });
 const app = page.frameLocator('iframe');
-await app.locator('textarea, input').first().waitFor({ timeout: 60000 });
+await app.locator('textarea').first().waitFor({ state: 'attached', timeout: 60000 }).catch(async (e) => { await page.screenshot({ path: 'acode-ui.png' }); throw e; });
+await page.waitForTimeout(3000);
 const toasts = async (n) => { await page.waitForFunction((c) => log.length >= c, n, { timeout: 40000 }); return page.evaluate(() => log.at(-1)); };
 
 await page.click('text=Kirim folder');
