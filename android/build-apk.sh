@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Rakit APK WebView tanpa Gradle: build-apk.sh <keluaran.apk> <paket> <nama> <url|folder-web> <keystore>
+# Rakit APK WebView tanpa Gradle: build-apk.sh <keluaran.apk> <paket> <nama> <url|folder-web> <keystore> [ikon.png]
 set -euo pipefail
-OUT=$(realpath -m "$1"); PKG=$2; LABEL=$3; SRC=$4; KEY=$(realpath -m "$5")
+OUT=$(realpath -m "$1"); PKG=$2; LABEL=$3; SRC=$4; KEY=$(realpath -m "$5"); ICON=${6:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 JAR=${ANDROID_JAR:-/usr/share/android-framework-res/framework-res.apk}
 [[ $PKG =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || { echo "Nama paket tidak valid" >&2; exit 1; }
@@ -39,7 +39,9 @@ cat > "$TMP/AndroidManifest.xml" <<XML
     </application>
 </manifest>
 XML
-aapt package -f -M "$TMP/AndroidManifest.xml" -S "$HERE/res" -A "$TMP/assets" -I "$JAR" -F "$TMP/raw.apk"
+cp -R "$HERE/res" "$TMP/res"
+[ -z "$ICON" ] || cp "$ICON" "$TMP/res/drawable-xxxhdpi/ic_launcher.png"
+aapt package -f -M "$TMP/AndroidManifest.xml" -S "$TMP/res" -A "$TMP/assets" -I "$JAR" -F "$TMP/raw.apk"
 cp "$HERE/classes.dex" "$TMP/classes.dex"
 (cd "$TMP" && aapt add raw.apk classes.dex >/dev/null)
 zipalign -f 4 "$TMP/raw.apk" "$TMP/aligned.apk"

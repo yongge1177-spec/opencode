@@ -562,7 +562,7 @@ function describeToolNode(
   if (name.includes('build_apk')) {
     return {
       phase: running ? 'Building' : 'APK',
-      label: running ? 'Membuat APK' : 'APK selesai dibuat',
+      label: running ? 'Menyiapkan form APK' : 'Form APK siap diisi',
       detail: target || undefined,
       outputPreview,
       expandable: Boolean(outputPreview),

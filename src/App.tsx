@@ -166,7 +166,7 @@ const THOUGHT_STYLE_GUIDANCE =
   '\n- PROGRESS NARRATION: In multi-step work, before each new group of tool calls write one short sentence in the user\'s language saying what you are about to do.' +
   '\n- IMAGE REQUESTS: When the user asks for a photo, picture or image of something (e.g. "foto kucing"), call `search_images` right away without asking first, and put the results in your reply as a fenced ```horus-images block. Never answer with only links or a description, and do not generate or download images unless asked.' +
   '\n- WEB CAPTURE: When the user asks to see, screenshot or record a website, call `web_screenshot` or `web_record` right away. Use `web_screenshot` to study a real UI reference, then `fetch_assets_batch` for assets they want.' +
-  '\n- APK: When the user asks for an APK, make sure the app has a working index.html, then call `build_apk`. Never claim an APK exists without calling it.';
+  '\n- APK: When the user asks for an APK, make sure the app has a working index.html, then call `build_apk`. It only shows a form (app name + icon); the APK is built when the user taps the button, so never say it is already built.';
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:

@@ -1,0 +1,21 @@
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
+const base = 'http://127.0.0.1:3000';
+const post = async (url, body) => {
+  const res = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, data: await res.json() };
+};
+const { data: session } = await post('/api/workspace/session-dir', {});
+const dir = session.directory;
+fs.writeFileSync(`${dir}/index.html`, '<h1>Halo</h1>');
+console.log('check', (await post('/api/workspace/make-apk', { dir, check: true })).status);
+console.log('folder salah', (await post('/api/workspace/make-apk', { dir, folder: 'tidak-ada', check: true })).status);
+console.log('ikon palsu', (await post('/api/workspace/make-apk', { dir, name: 'X', icon: 'aGFsbw==' })).status);
+const icon = fs.readFileSync('public/assets/chat-icons/' + fs.readdirSync('public/assets/chat-icons').find((f) => f.endsWith('.png'))).toString('base64');
+const built = await post('/api/workspace/make-apk', { dir, name: 'Toko Ku', icon });
+console.log('rakit', built.status, JSON.stringify(built.data));
+const badging = execSync(`aapt dump badging "${dir}/${built.data.path}"`).toString();
+if (!badging.includes("application-label:'Toko Ku'")) throw new Error('nama salah');
+execSync(`apksigner verify --min-sdk-version 23 "${dir}/${built.data.path}"`);
+const inApk = execSync(`unzip -p "${dir}/${built.data.path}" res/drawable-xxxhdpi-v4/ic_launcher.png | wc -c`).toString().trim();
+console.log('ukuran ikon di apk', inApk, 'LULUS');

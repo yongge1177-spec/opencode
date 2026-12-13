@@ -1,0 +1,23 @@
+name: Tes form APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/apk-form]
+
+jobs:
+  tes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y aapt zipalign apksigner android-framework-res
+      - run: bun install --frozen-lockfile && bun run build
+      - name: Jalankan server asli dan buat APK berikon
+        run: |
+          NODE_ENV=production PORT=3000 node server.ts > server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:3000/api/health >/dev/null && break; sleep 1; done
+          node .github/scripts/apk-form-test.mjs || { tail -30 server.log; exit 1; }
