@@ -1,3 +1,0 @@
-halaman https://opencode-production-57ac3353.up.railway.app/
-plugin {"uri":"content://media/external/downloads/1000000018"}
-tautan diklik
