@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   // Load the deployed Horus/OpenCode backend so relative API calls and WebSocket streaming use HTTPS.
   server: {
-    url: 'https://opencode-production-57ac3353.up.railway.app',
+    url: 'https://horus-1.ai.studio',
     cleartext: false,
   },
   android: {
