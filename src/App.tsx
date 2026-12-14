@@ -897,7 +897,9 @@ export default function App() {
   }, [isBusy, activeSessionId, loadSessionMessages, refreshWorkspaceMeta, syncPendingPrompts]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Gulir daftar chat saja: scrollIntoView ikut menggeser seluruh halaman di WebView
+    const list = messagesEndRef.current?.closest('main');
+    list?.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
   }, [messages, isBusy]);
 
   useEffect(() => {
@@ -1696,7 +1698,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
+    <div className="flex h-[100dvh] w-full overflow-clip bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
       <WorkspaceSidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}

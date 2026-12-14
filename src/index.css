@@ -150,3 +150,9 @@
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
 }
+
+/* Halaman tidak boleh ikut tergulir; hanya area di dalam aplikasi yang bergulir */
+#root {
+  height: 100dvh;
+  overflow: clip;
+}
