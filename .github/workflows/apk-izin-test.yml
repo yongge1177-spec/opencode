@@ -27,6 +27,7 @@ jobs:
   tes:
     needs: dex
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -43,6 +44,7 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back emulated -camera-front emulated
           script: bash .github/scripts/izin-test.sh
       - name: Simpan dex dan hasil tes ke branch
         if: always()

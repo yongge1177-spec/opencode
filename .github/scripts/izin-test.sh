@@ -10,11 +10,14 @@ adb shell dumpsys package $PKG | grep -E "android.permission" | sort -u > out/iz
 adb uninstall $PKG
 adb install -g out/Izin.apk
 adb logcat -c
-adb shell am start -W -n $PKG/com.horus.web.MainActivity
+timeout 30 adb shell am start -n $PKG/com.horus.web.MainActivity
 sleep 8
 adb emu geo fix 106.8 -6.2
 sleep 17
-adb logcat -d | grep -o 'IZIN [^"]*' > out/hasil.txt
+timeout 30 adb exec-out screencap -p > out/jalan.png
+adb logcat -d > out/semua.log
+grep -E 'IZIN|ANR in|com.horus.izin' out/semua.log | tail -40
+grep -E 'IZIN|ANR in' out/semua.log | grep -o -E '(IZIN|ANR in)[^"]*' > out/hasil.txt; rm out/semua.log
 adb logcat -d -s AndroidRuntime:E > out/crash.txt
 cat out/izin.txt out/hasil.txt out/crash.txt
 grep -q "media OK" out/hasil.txt
