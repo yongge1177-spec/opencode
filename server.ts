@@ -1467,7 +1467,7 @@ async function bootstrap(): Promise<void> {
       }
       let count = 0;
       for (const file of files) {
-        const target = typeof file?.path === 'string' ? resolveSafePath(baseDir, file.path) : null;
+        const target: string | null = typeof file?.path === 'string' ? resolveSafePath(baseDir, file.path) : null;
         if (!target || target === baseDir || typeof file.content !== 'string' || file.content.length > SYNC_MAX_FILE) continue;
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, file.content);
