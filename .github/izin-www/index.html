@@ -1,8 +1,11 @@
 <!doctype html><meta name="viewport" content="width=device-width"><h1 id="o">tes izin</h1>
 <script>
 const say = (t) => { console.log('IZIN ' + t); o.innerHTML += '<br>' + t; };
-navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-  .then((s) => say('media OK ' + s.getTracks().map((t) => t.kind).join(',')))
-  .catch((e) => say('media GAGAL ' + e.name));
+const coba = (nama, c) => navigator.mediaDevices.getUserMedia(c)
+  .then((s) => { say(nama + ' OK'); s.getTracks().forEach((t) => t.stop()); })
+  .catch((e) => say(nama + ' GAGAL ' + e.name));
+say('mulai');
+coba('kamera', { video: true }).then(() => coba('mikrofon', { audio: true }));
+coba('mikrofon-saja', { audio: true });
 navigator.geolocation.getCurrentPosition(() => say('lokasi OK'), (e) => say('lokasi GAGAL ' + e.code + ' ' + e.message), { timeout: 20000 });
 </script>
