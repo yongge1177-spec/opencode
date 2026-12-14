@@ -1,2 +1,3 @@
 IZIN mulai
+IZIN alat audioinput,audioinput,videoinput,videoinput,audiooutput
 IZIN lokasi OK
