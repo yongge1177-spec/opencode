@@ -5,6 +5,7 @@ const coba = (nama, c) => navigator.mediaDevices.getUserMedia(c)
   .then((s) => { say(nama + ' OK'); s.getTracks().forEach((t) => t.stop()); })
   .catch((e) => say(nama + ' GAGAL ' + e.name));
 say('mulai');
+navigator.mediaDevices.enumerateDevices().then((d) => say('alat ' + d.map((x) => x.kind).join(',')));
 coba('kamera', { video: true }).then(() => coba('mikrofon', { audio: true }));
 coba('mikrofon-saja', { audio: true });
 navigator.geolocation.getCurrentPosition(() => say('lokasi OK'), (e) => say('lokasi GAGAL ' + e.code + ' ' + e.message), { timeout: 20000 });

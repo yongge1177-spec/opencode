@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
         chrome = new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
+                android.util.Log.i("HorusIzin", "IZIN web " + request.getOrigin() + " " + Arrays.toString(request.getResources()));
                 if (isOwnPage(request.getOrigin())) request.grant(request.getResources());
                 else request.deny();
             }
