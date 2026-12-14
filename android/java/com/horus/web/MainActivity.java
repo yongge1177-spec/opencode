@@ -22,8 +22,10 @@ import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
+import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -42,6 +44,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER = 1001;
@@ -114,6 +119,17 @@ public class MainActivity extends Activity {
         });
         chrome = new WebChromeClient() {
             @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (isOwnPage(request.getOrigin())) request.grant(request.getResources());
+                else request.deny();
+            }
+
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                callback.invoke(origin, isOwnPage(Uri.parse(origin)), false);
+            }
+
+            @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
@@ -149,15 +165,33 @@ public class MainActivity extends Activity {
         if (state == null || web.restoreState(state) == null) web.loadUrl(startUrl);
     }
 
+    // Semua izin ditanyakan sekaligus saat app dibuka; yang ditolak tidak membuat app berhenti
     private void requestNeededPermissions() {
+        List<String> wanted = new ArrayList<>(Arrays.asList(
+                Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION));
         if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
-            }
-        } else if (Build.VERSION.SDK_INT < 29
-                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS);
+            wanted.add(Manifest.permission.READ_MEDIA_IMAGES);
+            wanted.add(Manifest.permission.READ_MEDIA_VIDEO);
+            wanted.add(Manifest.permission.READ_MEDIA_AUDIO);
+        } else {
+            wanted.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            if (Build.VERSION.SDK_INT < 29) wanted.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         }
+        List<String> missing = new ArrayList<>();
+        for (String permission : wanted) {
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) missing.add(permission);
+        }
+        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), 1);
+    }
+
+    // Kamera, mikrofon, dan lokasi hanya diberikan ke halaman milik app ini
+    private boolean isOwnPage(Uri origin) {
+        String home = Uri.parse(startUrl).getHost();
+        return home != null && home.equals(origin.getHost());
     }
 
     private static String mimeOf(String name) {

@@ -1,0 +1,54 @@
+name: Tes izin APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/apk-izin]
+
+permissions:
+  contents: write
+
+jobs:
+  dex:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kompilasi kode Java
+        run: |
+          mkdir -p /tmp/classes
+          javac -source 8 -target 8 -classpath "$ANDROID_HOME/platforms/android-34/android.jar" -d /tmp/classes android/java/com/horus/web/*.java
+          D8=$(ls "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)
+          "$D8" --min-api 23 --lib "$ANDROID_HOME/platforms/android-34/android.jar" --output android $(find /tmp/classes -name '*.class')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dex
+          path: android/classes.dex
+
+  tes:
+    needs: dex
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dex
+          path: android
+      - run: sudo apt-get update && sudo apt-get install -y aapt zipalign apksigner android-framework-res
+      - run: bash android/build-apk.sh out/Izin.apk com.horus.izin Izin .github/izin-www /tmp/key.jks
+      - name: Aktifkan KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: bash .github/scripts/izin-test.sh
+      - name: Simpan dex dan hasil tes ke branch
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p izin-tes && cp out/*.png out/*.txt izin-tes/ 2>/dev/null || true
+          git add -f android/classes.dex izin-tes
+          git commit -m "Hasil tes izin APK [skip ci]" && git push
