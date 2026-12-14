@@ -9,6 +9,7 @@ adb exec-out screencap -p > out/dialog.png
 adb shell dumpsys package $PKG | grep -E "android.permission" | sort -u > out/izin.txt
 adb uninstall $PKG
 adb install -g out/Izin.apk
+sleep 15
 adb logcat -c
 timeout 30 adb shell am start -n $PKG/com.horus.web.MainActivity
 sleep 8
