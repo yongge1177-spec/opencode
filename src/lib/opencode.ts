@@ -57,6 +57,29 @@ export interface ModelOption {
   capabilities: ModelCapabilities;
 }
 
+const LOCAL_QWEN_MODEL: ModelOption = {
+  providerID: 'local',
+  providerName: 'Model Lokal',
+  providerBrand: 'qwen',
+  modelID: 'qwen3-4b-q4_k_m',
+  modelName: 'Qwen3 4B Local',
+  brand: 'qwen',
+  connected: true,
+  isFree: true,
+  status: 'local-file',
+  contextLimit: 32_768,
+  capabilities: {
+    reasoning: true,
+    attachment: false,
+    toolcall: false,
+    text: true,
+    image: false,
+    pdf: false,
+    audio: false,
+    video: false,
+  },
+};
+
 const OPENCODE_BASE_URL =
   typeof window !== 'undefined'
     ? `${window.location.origin}/api/opencode`
@@ -78,9 +101,9 @@ function speedRank(modelID: string): number {
 }
 
 export function extractModelOptions(providerData: ProviderListResponse | null): ModelOption[] {
-  if (!providerData) return [];
+  if (!providerData) return [LOCAL_QWEN_MODEL];
   const connectedSet = new Set(providerData.connected || []);
-  const options: ModelOption[] = [];
+  const options: ModelOption[] = [LOCAL_QWEN_MODEL];
 
   for (const provider of providerData.all || []) {
     const isConnected = connectedSet.has(provider.id);
