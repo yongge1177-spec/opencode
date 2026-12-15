@@ -16,6 +16,23 @@ final class SafetyRules {
             "(?i)(\\bsend\\b|kirim|bayar|\\bpay\\b|\\bbeli\\b|\\bbuy\\b|checkout|check out|pesan sekarang|buat pesanan|place order|delete|hapus|"
                     + "transfer|\\bpost\\b|posting|publish|\\bcall\\b|panggil|telepon|uninstall|copot|\\breset\\b)");
 
+    // App email: isinya tidak dikirim ke server. Kode OTP diambil lewat get_otp, yang membaca di HP saja.
+    private static final Pattern EMAIL = Pattern.compile(
+            "(?i)(com\\.google\\.android\\.gm|outlook|yahoo\\.mobile\\.client\\.android\\.mail|android\\.email|protonmail)");
+
+    // OTP untuk uang tidak boleh diisi otomatis
+    private static final Pattern FINANCIAL = Pattern.compile(
+            "(?i)(\\bbank\\b|\\bbca\\b|\\bbri\\b|\\bbni\\b|mandiri|klikbca|livin|brimo|paypal|\\bdana\\b|\\bovo\\b|gopay|shopeepay|linkaja|"
+                    + "dompet|wallet|pembayaran|payment|transfer|kartu kredit|credit card|checkout|invoice)");
+
+    static boolean isEmailApp(String packageName) {
+        return packageName != null && EMAIL.matcher(packageName).find();
+    }
+
+    static boolean isFinancialContext(String text) {
+        return text != null && FINANCIAL.matcher(text).find();
+    }
+
     static boolean isBlockedApp(String packageName, String label) {
         return (packageName != null && BLOCKED.matcher(packageName).find())
                 || (label != null && label.matches("(?i).*(bank|wallet|dompet|authenticator).*"));
