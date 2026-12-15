@@ -58,12 +58,13 @@ function parseAction(text: string): Record<string, unknown> | null {
 
 const MODELS = [{ providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' }, undefined];
 
-const AGENT_NAME = 'horus-phone';
+const AGENT_NAME = process.env.HORUS_PHONE_AGENT || 'horus-phone';
+const DENIED_TOOLS = ['bash', 'edit', 'write', 'webfetch', 'websearch', 'task', 'skill', 'todowrite', 'question', 'apply_patch', 'external_directory', 'browse_search', 'build_apk', 'web_screenshot', 'web_record', 'browse_read', 'inspect_website', 'extract_web_assets', 'search_images', 'search_media', 'search_packages', 'fetch_asset', 'fetch_assets_batch', 'check_web_project', 'analyze_file', 'analyze_files_batch', 'blender_3d', 'generate_ai_3d', 'share_files', 'backend_plugins_list', 'github_api', 'supabase_api', 'firebase_api', 'capcut_video_edit'];
 const AGENT_FILE = `---
-description: Otak agent HP Horus. Hanya menjawab satu objek JSON, tanpa alat apa pun.
+description: Otak agent HP Horus. Hanya menjawab satu objek JSON.
 mode: primary
 permission:
-  "*": deny
+${DENIED_TOOLS.map((t) => `  ${t}: deny`).join('\n')}
 ---
 Kamu adalah otak agent HP Horus. Ikuti aturan di pesan sistem dan jawab hanya dengan satu objek JSON.
 `;
@@ -84,7 +85,7 @@ export async function askPhoneModel(
 ): Promise<Record<string, unknown>> {
   const directory = path.join(workspaceRoot, 'phone-agent');
   fs.mkdirSync(directory, { recursive: true });
-  ensurePhoneAgent(directory);
+  if (AGENT_NAME === 'horus-phone') ensurePhoneAgent(directory);
   const query = `?directory=${encodeURIComponent(directory)}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (auth) headers.Authorization = auth;
@@ -120,6 +121,35 @@ export async function askPhoneModel(
       lastError = err instanceof Error ? err.message : lastError;
     } finally {
       void fetch(`${base}/session/${id}${query}`, { method: 'DELETE', headers }).catch(() => {});
+    }
+  }
+  throw new Error(lastError);
+}
+
+// Jalur langsung ke model gratis OpenCode Zen: tanpa alat, tanpa akses ke server.
+export async function askPhoneModelDirect(prompt: string): Promise<Record<string, unknown>> {
+  let lastError = 'Model tidak memberi langkah yang bisa dipakai';
+  for (const model of ['deepseek-v4.1-flash-free', 'big-pickle', 'hy4-flash-free']) {
+    try {
+      const res = await fetch('https://opencode.ai/zen/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer public' },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: prompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(60000),
+      });
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+      const action = parseAction(data.choices?.[0]?.message?.content || '');
+      if (action) return action;
+      lastError = data.error?.message || lastError;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
     }
   }
   throw new Error(lastError);

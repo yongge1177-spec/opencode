@@ -1,8 +1,7 @@
 name: Uji agent HP
 
 on:
-  push:
-    branches: [claude/phone2]
+  workflow_dispatch:
 
 permissions:
   contents: write
