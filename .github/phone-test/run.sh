@@ -12,12 +12,12 @@ sleep 8
 adb shell input keyevent KEYCODE_HOME
 sleep 3
 send "--es server http://10.0.2.2:3000"
-shot 1-ikon
-adb shell input tap 981 868; sleep 2; shot 2-menu
-adb shell input tap 607 934; sleep 5; shot 3-screenshot
+shot 1-ikon; sleep 4; shot 1b-ikon
+adb shell input tap 1040 868; sleep 2; shot 2-menu
+adb shell input tap 778 1022; sleep 5; shot 3-screenshot
 adb shell "ls /sdcard/Pictures/Horus/" > out/galeri.txt 2>&1
-adb shell input tap 981 868; sleep 1
-adb shell input tap 607 802; sleep 3; shot 4-chat
+adb shell input tap 1040 868; sleep 2
+adb shell input tap 778 714; sleep 3; shot 4-chat
 adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell am force-stop com.android.messaging
 send "--es task 'Buka aplikasi Messaging, mulai pesan baru ke nomor 5556, kirim pesan: besok sekolah'"

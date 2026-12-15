@@ -59,4 +59,5 @@ jobs:
           cp out/*.txt out/*.png phone-tes/ 2>/dev/null || true
           git add phone-tes
           git commit -qm "Hasil uji agent HP [skip ci]" || true
+          git pull -q --rebase origin claude/phone || true
           git push
