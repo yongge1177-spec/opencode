@@ -1,10 +1,8 @@
-GET /config/providers ok 56459 ms
-GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 272 ms
-GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 4 ms
-models opencode/big-pickle opencode/hy4-flash-free opencode/nemotron-3.5-super-vl-free opencode/deepseek-v4.1-flash-free opencode/iceman-free opencode/nemotron-3.5-lightning-free opencode/mimo-v2.6-flash-free opencode/muse-ember-1.1-free opencode/tidepool-alpha-free opencode/subq-savant-1.4-free opencode/flint-v1.1-free pollinations/openai-fast default {"opencode":"big-pickle","pollinations":"openai-fast"}
-opencode/deepseek-v4.1-flash-free {} -> ["{\"action\":\"home\"}"] (1s)
-opencode/deepseek-v4.1-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
-opencode/deepseek-v4.1-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
-opencode/deepseek-v4.1-flash-free {} -> ["{\"action\":\"home\"}"] (1s)
-opencode/big-pickle {} -> ["{\"action\":\"home\"}"] (3s)
-opencode/big-pickle {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
+GET /config/providers ok 54190 ms
+GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 254 ms
+GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 3 ms
+models opencode/mimo-v2.6-flash-free opencode/hy4-flash-free opencode/subq-savant-1.4-free opencode/nemotron-3.5-super-vl-free opencode/big-pickle opencode/muse-ember-1.1-free opencode/nemotron-3.5-lightning-free opencode/tidepool-alpha-free opencode/deepseek-v4.1-flash-free opencode/flint-v1.1-free opencode/iceman-free pollinations/openai-fast default {"opencode":"big-pickle","pollinations":"openai-fast"}
+tool ids 37 ["invalid","question","bash","read","glob","grep","edit","write","task","webfetch","todowrite","websearch","skill","apply_patch","browse_search","build_apk","web_screenshot","web_record","browse_read","inspect_website","extract_web_assets","search_images","search_media","search_packages","fetch_asset","fetch_assets_batch","check_web_project","analyze_file","analyze_files_batch","blender_3d","generate_ai_3d","share_files","backend_plugins_list","github_api","supabase_api","firebase_api","capcut_video_edit"]
+daftar-false biasa -> The operation was aborted due to timeout (40s)
+daftar-false pancing bash -> The operation was aborted due to timeout (40s)
+tanpa tools pancing bash (pembanding) -> step-start,reasoning,text,step-finish ["{\"action\":\"home\"}"] (4s)

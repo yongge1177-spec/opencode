@@ -1,75 +1,47 @@
-timestamp=2026-12-15T05:53:58.753Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/config.json
-timestamp=2026-12-15T05:53:58.755Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/opencode.json
-timestamp=2026-12-15T05:53:58.756Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/opencode.jsonc
-timestamp=2026-12-15T05:54:37.846Z level=INFO run=aaca1b73 message="creating instance" directory=/home/runner/work/opencode/opencode/workspace
-timestamp=2026-12-15T05:54:37.847Z level=INFO run=aaca1b73 message=fromDirectory directory=/home/runner/work/opencode/opencode/workspace
-timestamp=2026-12-15T05:54:37.871Z level=INFO run=aaca1b73 message=bootstrapping directory=/home/runner/work/opencode/opencode/workspace
-timestamp=2026-12-15T05:54:37.876Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/config.json
-timestamp=2026-12-15T05:54:37.876Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/opencode.json
-timestamp=2026-12-15T05:54:37.876Z level=INFO run=aaca1b73 message=loading path=/home/runner/.config/opencode/opencode.jsonc
-timestamp=2026-12-15T05:55:33.893Z level=INFO run=aaca1b73 message="all LSPs are disabled"
-timestamp=2026-12-15T05:55:33.893Z level=INFO run=aaca1b73 message="all formatters are disabled"
-timestamp=2026-12-15T05:55:33.893Z level=INFO run=aaca1b73 message=init
-timestamp=2026-12-15T05:55:34.281Z level=INFO run=aaca1b73 message="creating instance" directory=/home/runner/work/opencode/opencode/workspace/phone-agent
-timestamp=2026-12-15T05:55:34.281Z level=INFO run=aaca1b73 message=fromDirectory directory=/home/runner/work/opencode/opencode/workspace/phone-agent
-timestamp=2026-12-15T05:55:34.293Z level=INFO run=aaca1b73 message=bootstrapping directory=/home/runner/work/opencode/opencode/workspace/phone-agent
-timestamp=2026-12-15T05:55:34.306Z level=INFO run=aaca1b73 message="all LSPs are disabled"
-timestamp=2026-12-15T05:55:34.307Z level=INFO run=aaca1b73 message="all formatters are disabled"
-timestamp=2026-12-15T05:55:34.307Z level=INFO run=aaca1b73 message=init
-timestamp=2026-12-15T05:55:34.564Z level=INFO run=aaca1b73 message=created id=ses_d87babddbffeYQCHEOZjQG5I1l slug=proud-planet version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314134564 time.updated=1797314134564
-timestamp=2026-12-15T05:55:34.604Z level=INFO run=aaca1b73 message=loop session.id=ses_d87babddbffeYQCHEOZjQG5I1l step=0
-timestamp=2026-12-15T05:55:34.638Z level=INFO run=aaca1b73 message=initialized
-timestamp=2026-12-15T05:55:34.646Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:55:34.656Z level=INFO run=aaca1b73 message="shell tool using shell" shell=/bin/bash
-timestamp=2026-12-15T05:55:34.664Z level=INFO run=aaca1b73 message=init count=1
-timestamp=2026-12-15T05:55:34.707Z level=INFO run=aaca1b73 message="watcher backend" directory=/home/runner/work/opencode/opencode/workspace/phone-agent platform=linux backend=inotify
-timestamp=2026-12-15T05:55:34.710Z level=INFO run=aaca1b73 message="project copy refresh started" projectID=4a818cb6d7a25c49c99b0276375cf059a4862124
-timestamp=2026-12-15T05:55:34.893Z level=INFO run=aaca1b73 message="project copy refresh done" projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 updated=[] removed=[]
-timestamp=2026-12-15T05:55:34.900Z level=INFO run=aaca1b73 message="booting location services" directory=/home/runner/work/opencode/opencode/workspace/phone-agent workspaceID=undefined
-timestamp=2026-12-15T05:55:35.024Z level=INFO run=aaca1b73 message=process session.id=ses_d87babddbffeYQCHEOZjQG5I1l messageID=msg_27845424e001wusbDb792UrbXD
-timestamp=2026-12-15T05:55:35.026Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87babddbffeYQCHEOZjQG5I1l small=false agent=build mode=primary
-timestamp=2026-12-15T05:55:35.033Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
-timestamp=2026-12-15T05:55:35.909Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:55:35.923Z level=INFO run=aaca1b73 message=loop session.id=ses_d87babddbffeYQCHEOZjQG5I1l step=1
-timestamp=2026-12-15T05:55:35.923Z level=INFO run=aaca1b73 message="exiting loop" session.id=ses_d87babddbffeYQCHEOZjQG5I1l
-timestamp=2026-12-15T05:55:35.931Z level=INFO run=aaca1b73 message=created id=ses_d87bab884ffeU06UhS7BkOiODU slug=happy-wolf version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314135931 time.updated=1797314135931
-timestamp=2026-12-15T05:55:35.943Z level=INFO run=aaca1b73 message=loop session.id=ses_d87bab884ffeU06UhS7BkOiODU step=0
-timestamp=2026-12-15T05:55:35.954Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:55:35.960Z level=INFO run=aaca1b73 message=process session.id=ses_d87bab884ffeU06UhS7BkOiODU messageID=msg_278454788001wdQ016jy9KUG0t
-timestamp=2026-12-15T05:55:35.961Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87bab884ffeU06UhS7BkOiODU small=false agent=build mode=primary
-timestamp=2026-12-15T05:55:35.962Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
-timestamp=2026-12-15T05:55:36.073Z level=ERROR run=aaca1b73 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87bab884ffeU06UhS7BkOiODU small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"
-timestamp=2026-12-15T05:56:15.937Z level=INFO run=aaca1b73 message=created id=ses_d87ba1c3effeUIce3SW7keBfyS slug=calm-circuit version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314175937 time.updated=1797314175937
-timestamp=2026-12-15T05:56:15.948Z level=INFO run=aaca1b73 message=loop session.id=ses_d87ba1c3effeUIce3SW7keBfyS step=0
-timestamp=2026-12-15T05:56:15.959Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:56:15.965Z level=INFO run=aaca1b73 message=process session.id=ses_d87ba1c3effeUIce3SW7keBfyS messageID=msg_27845e3cd001RW8PqhCJnZW7mW
-timestamp=2026-12-15T05:56:15.966Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87ba1c3effeUIce3SW7keBfyS small=false agent=build mode=primary
-timestamp=2026-12-15T05:56:15.966Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
-timestamp=2026-12-15T05:56:16.076Z level=ERROR run=aaca1b73 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87ba1c3effeUIce3SW7keBfyS small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"
-timestamp=2026-12-15T05:56:33.917Z level=INFO run=aaca1b73 message=cleanup prune=7.days
-timestamp=2026-12-15T05:56:34.549Z level=INFO run=aaca1b73 message=cleanup prune=7.days
-timestamp=2026-12-15T05:56:55.943Z level=INFO run=aaca1b73 message=created id=ses_d87b97ff8fferqUJXNiKXfH0j1 slug=proud-forest version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314215943 time.updated=1797314215943
-timestamp=2026-12-15T05:56:55.958Z level=INFO run=aaca1b73 message=loop session.id=ses_d87b97ff8fferqUJXNiKXfH0j1 step=0
-timestamp=2026-12-15T05:56:55.966Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:56:55.972Z level=INFO run=aaca1b73 message=process session.id=ses_d87b97ff8fferqUJXNiKXfH0j1 messageID=msg_278468017001IKaYqOIlNr8L4E
-timestamp=2026-12-15T05:56:55.972Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b97ff8fferqUJXNiKXfH0j1 small=false agent=build mode=primary
-timestamp=2026-12-15T05:56:55.973Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
-timestamp=2026-12-15T05:56:57.372Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:56:57.380Z level=INFO run=aaca1b73 message=loop session.id=ses_d87b97ff8fferqUJXNiKXfH0j1 step=1
-timestamp=2026-12-15T05:56:57.380Z level=INFO run=aaca1b73 message="exiting loop" session.id=ses_d87b97ff8fferqUJXNiKXfH0j1
-timestamp=2026-12-15T05:56:57.385Z level=INFO run=aaca1b73 message=created id=ses_d87b97a56ffea1KJVxnyW8uPs2 slug=eager-orchid version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314217385 time.updated=1797314217385
-timestamp=2026-12-15T05:56:57.392Z level=INFO run=aaca1b73 message=loop session.id=ses_d87b97a56ffea1KJVxnyW8uPs2 step=0
-timestamp=2026-12-15T05:56:57.401Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:56:57.406Z level=INFO run=aaca1b73 message=process session.id=ses_d87b97a56ffea1KJVxnyW8uPs2 messageID=msg_2784685b10019UHyO2wIFYG1EL
-timestamp=2026-12-15T05:56:57.407Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=big-pickle session.id=ses_d87b97a56ffea1KJVxnyW8uPs2 small=false agent=build mode=primary
-timestamp=2026-12-15T05:56:57.407Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=big-pickle
-timestamp=2026-12-15T05:57:00.642Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:57:00.651Z level=INFO run=aaca1b73 message=loop session.id=ses_d87b97a56ffea1KJVxnyW8uPs2 step=1
-timestamp=2026-12-15T05:57:00.652Z level=INFO run=aaca1b73 message="exiting loop" session.id=ses_d87b97a56ffea1KJVxnyW8uPs2
-timestamp=2026-12-15T05:57:00.657Z level=INFO run=aaca1b73 message=created id=ses_d87b96d8effej2zeKqdsM4KRKb slug=swift-squid version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314220657 time.updated=1797314220657
-timestamp=2026-12-15T05:57:00.665Z level=INFO run=aaca1b73 message=loop session.id=ses_d87b96d8effej2zeKqdsM4KRKb step=0
-timestamp=2026-12-15T05:57:00.672Z level=INFO run=aaca1b73 message=tracking hash=19ea4bc12829862ec884f0349f9b9a8bba94dd2e cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
-timestamp=2026-12-15T05:57:00.677Z level=INFO run=aaca1b73 message=process session.id=ses_d87b96d8effej2zeKqdsM4KRKb messageID=msg_278469279001IHxxlSaJsWm1ji
-timestamp=2026-12-15T05:57:00.677Z level=INFO run=aaca1b73 message=stream providerID=opencode modelID=big-pickle session.id=ses_d87b96d8effej2zeKqdsM4KRKb small=false agent=build mode=primary
-timestamp=2026-12-15T05:57:00.677Z level=INFO run=aaca1b73 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=big-pickle
-timestamp=2026-12-15T05:57:00.791Z level=ERROR run=aaca1b73 message="stream error" providerID=opencode modelID=big-pickle session.id=ses_d87b96d8effej2zeKqdsM4KRKb small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"
+timestamp=2026-12-15T06:00:15.014Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/config.json
+timestamp=2026-12-15T06:00:15.015Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/opencode.json
+timestamp=2026-12-15T06:00:15.016Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/opencode.jsonc
+timestamp=2026-12-15T06:00:54.073Z level=INFO run=99288085 message="creating instance" directory=/home/runner/work/opencode/opencode/workspace
+timestamp=2026-12-15T06:00:54.073Z level=INFO run=99288085 message=fromDirectory directory=/home/runner/work/opencode/opencode/workspace
+timestamp=2026-12-15T06:00:54.096Z level=INFO run=99288085 message=bootstrapping directory=/home/runner/work/opencode/opencode/workspace
+timestamp=2026-12-15T06:00:54.100Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/config.json
+timestamp=2026-12-15T06:00:54.100Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/opencode.json
+timestamp=2026-12-15T06:00:54.100Z level=INFO run=99288085 message=loading path=/home/runner/.config/opencode/opencode.jsonc
+timestamp=2026-12-15T06:01:47.920Z level=INFO run=99288085 message="all LSPs are disabled"
+timestamp=2026-12-15T06:01:47.921Z level=INFO run=99288085 message="all formatters are disabled"
+timestamp=2026-12-15T06:01:47.921Z level=INFO run=99288085 message=init
+timestamp=2026-12-15T06:01:48.244Z level=INFO run=99288085 message="creating instance" directory=/home/runner/work/opencode/opencode/workspace/phone-agent
+timestamp=2026-12-15T06:01:48.244Z level=INFO run=99288085 message=fromDirectory directory=/home/runner/work/opencode/opencode/workspace/phone-agent
+timestamp=2026-12-15T06:01:48.253Z level=INFO run=99288085 message=bootstrapping directory=/home/runner/work/opencode/opencode/workspace/phone-agent
+timestamp=2026-12-15T06:01:48.265Z level=INFO run=99288085 message="all LSPs are disabled"
+timestamp=2026-12-15T06:01:48.266Z level=INFO run=99288085 message="all formatters are disabled"
+timestamp=2026-12-15T06:01:48.266Z level=INFO run=99288085 message=init
+timestamp=2026-12-15T06:01:48.512Z level=INFO run=99288085 message="shell tool using shell" shell=/bin/bash
+timestamp=2026-12-15T06:01:48.526Z level=INFO run=99288085 message=created id=ses_d87b50911ffeiPSWdxWXfktTJT slug=cosmic-eagle version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314508526 time.updated=1797314508526
+timestamp=2026-12-15T06:01:48.554Z level=INFO run=99288085 message=loop session.id=ses_d87b50911ffeiPSWdxWXfktTJT step=0
+timestamp=2026-12-15T06:01:48.579Z level=INFO run=99288085 message=initialized
+timestamp=2026-12-15T06:01:48.586Z level=INFO run=99288085 message=tracking hash=6e471617aa1037f66fe69fdc2705fd56bd497fc3 cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
+timestamp=2026-12-15T06:01:48.593Z level=INFO run=99288085 message=init count=1
+timestamp=2026-12-15T06:01:48.640Z level=INFO run=99288085 message="watcher backend" directory=/home/runner/work/opencode/opencode/workspace/phone-agent platform=linux backend=inotify
+timestamp=2026-12-15T06:01:48.643Z level=INFO run=99288085 message="project copy refresh started" projectID=4a818cb6d7a25c49c99b0276375cf059a4862124
+timestamp=2026-12-15T06:01:48.795Z level=INFO run=99288085 message="project copy refresh done" projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 updated=[] removed=[]
+timestamp=2026-12-15T06:01:48.925Z level=INFO run=99288085 message="booting location services" directory=/home/runner/work/opencode/opencode/workspace/phone-agent workspaceID=undefined
+timestamp=2026-12-15T06:01:48.928Z level=INFO run=99288085 message=process session.id=ses_d87b50911ffeiPSWdxWXfktTJT messageID=msg_2784af70d001iBRuMknqc4QeIV
+timestamp=2026-12-15T06:01:48.930Z level=INFO run=99288085 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b50911ffeiPSWdxWXfktTJT small=false agent=build mode=primary
+timestamp=2026-12-15T06:01:48.936Z level=INFO run=99288085 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
+timestamp=2026-12-15T06:01:49.057Z level=ERROR run=99288085 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b50911ffeiPSWdxWXfktTJT small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"
+timestamp=2026-12-15T06:02:28.536Z level=INFO run=99288085 message=created id=ses_d87b46cc7ffeCB5bxxdQX7A5LT slug=clever-tiger version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314548536 time.updated=1797314548536
+timestamp=2026-12-15T06:02:28.547Z level=INFO run=99288085 message=loop session.id=ses_d87b46cc7ffeCB5bxxdQX7A5LT step=0
+timestamp=2026-12-15T06:02:28.555Z level=INFO run=99288085 message=tracking hash=6e471617aa1037f66fe69fdc2705fd56bd497fc3 cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
+timestamp=2026-12-15T06:02:28.561Z level=INFO run=99288085 message=process session.id=ses_d87b46cc7ffeCB5bxxdQX7A5LT messageID=msg_2784b9344001RbkI3sA7I36xLe
+timestamp=2026-12-15T06:02:28.562Z level=INFO run=99288085 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b46cc7ffeCB5bxxdQX7A5LT small=false agent=build mode=primary
+timestamp=2026-12-15T06:02:28.563Z level=INFO run=99288085 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
+timestamp=2026-12-15T06:02:28.623Z level=ERROR run=99288085 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b46cc7ffeCB5bxxdQX7A5LT small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"
+timestamp=2026-12-15T06:02:47.946Z level=INFO run=99288085 message=cleanup prune=7.days
+timestamp=2026-12-15T06:02:48.495Z level=INFO run=99288085 message=cleanup prune=7.days
+timestamp=2026-12-15T06:03:08.542Z level=INFO run=99288085 message=created id=ses_d87b3d081ffeFCB7ujsQeP1vsb slug=cosmic-lagoon version=1.19.6 projectID=4a818cb6d7a25c49c99b0276375cf059a4862124 directory=/home/runner/work/opencode/opencode/workspace/phone-agent path=workspace/phone-agent workspaceID=undefined parentID=undefined title=t agent=undefined model=undefined metadata=undefined permission=undefined cost=0 tokens.input=0 tokens.output=0 tokens.reasoning=0 tokens.cache.read=0 tokens.cache.write=0 time.created=1797314588542 time.updated=1797314588542
+timestamp=2026-12-15T06:03:08.551Z level=INFO run=99288085 message=loop session.id=ses_d87b3d081ffeFCB7ujsQeP1vsb step=0
+timestamp=2026-12-15T06:03:08.559Z level=INFO run=99288085 message=tracking hash=6e471617aa1037f66fe69fdc2705fd56bd497fc3 cwd=/home/runner/work/opencode/opencode/workspace/phone-agent git=/home/runner/.local/share/opencode/snapshot/4a818cb6d7a25c49c99b0276375cf059a4862124/0f0252117844b75166382817e0de1ce7eef8eeeb
+timestamp=2026-12-15T06:03:08.564Z level=INFO run=99288085 message=process session.id=ses_d87b3d081ffeFCB7ujsQeP1vsb messageID=msg_2784c2f87001k1C7FDlq5j2JEB
+timestamp=2026-12-15T06:03:08.564Z level=INFO run=99288085 message=stream providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_d87b3d081ffeFCB7ujsQeP1vsb small=false agent=build mode=primary
+timestamp=2026-12-15T06:03:08.565Z level=INFO run=99288085 message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode llm.model=deepseek-v4.1-flash-free
