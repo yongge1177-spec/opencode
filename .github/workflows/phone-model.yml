@@ -1,0 +1,25 @@
+name: Uji model agent HP
+on:
+  push:
+    branches: [claude/phone-model]
+permissions:
+  contents: write
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          bun install --frozen-lockfile
+          NODE_ENV=production PORT=3000 nohup node server.ts > server.txt 2>&1 &
+          sleep 40
+          mkdir -p model-tes
+          node .github/phone-test/model.mjs 2>&1 | tee model-tes/hasil.txt
+          cp server.txt model-tes/
+          git config user.name "github-actions"; git config user.email "actions@users.noreply.github.com"
+          git add model-tes && git commit -qm "Hasil uji model [skip ci]" && git push
