@@ -25,12 +25,17 @@ async function attempt(model, extra) {
     const data = await json(`/session/${id}/message${q}`, {
       method: 'POST',
       body: JSON.stringify({ model, system: 'Reply with exactly one JSON object {"action":"home"}', parts: [{ type: 'text', text: 'go' }], ...extra }),
-    }, 75000);
+    }, 40000);
     line += ' -> ' + (data.info?.error ? JSON.stringify(data.info.error).slice(0, 250) : JSON.stringify((data.parts || []).filter((x) => x.type === 'text').map((x) => x.text)).slice(0, 150));
   } catch (e) {
     line += ' -> ' + e.message;
   }
   console.log(line, `(${Math.round((Date.now() - t) / 1000)}s)`);
 }
-await Promise.all(models.slice(0, 14).map((m) => attempt(m, { tools: { '*': false } })));
-await attempt({ providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' }, {});
+const ds = { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' };
+await attempt(ds, {});
+await attempt(ds, { tools: { '*': false } });
+await attempt(ds, { tools: { '*': false } });
+await attempt(ds, {});
+await attempt({ providerID: 'opencode', modelID: 'big-pickle' }, {});
+await attempt({ providerID: 'opencode', modelID: 'big-pickle' }, { tools: { '*': false } });
