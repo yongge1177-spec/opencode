@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -922,6 +923,40 @@ export default (async () => {
         },
       }),
 
+      search_media: tool({
+        description:
+          "Find animated GIFs and videos (mp4/webm) on the internet by keyword, or grab every GIF/video from any public web page (pass pageUrl). Use this whenever the user asks for a video or GIF. Returns direct URLs plus a gallery block that plays them in chat; save one into ./assets/ with fetch_asset (max 15 MB).",
+        args: {
+          query: tool.schema.string().optional().describe("Keywords, preferably short English words (e.g. 'ocean waves', 'cat dancing')"),
+          pageUrl: tool.schema.string().optional().describe("Public web page to take GIFs/videos from"),
+          kind: tool.schema.enum(["all", "gif", "video"]).optional().describe("What to look for (default all)"),
+          limit: tool.schema.number().optional().describe("How many (1-16, default 8)"),
+        },
+        async execute(args) {
+          const data = await callHorusApi<{
+            results: Array<{ title: string; url: string; type: string; sourceUrl: string; sourceDomain: string }>;
+          }>("/api/agent/search-media", {
+            query: args.query,
+            pageUrl: args.pageUrl,
+            kind: args.kind || "all",
+            limit: args.limit || 8,
+          }, 40000);
+
+          const items = data.results || [];
+          if (items.length === 0) {
+            return "No GIF or video found. Try other keywords, or open a page with browse_search and pass it as pageUrl.";
+          }
+          return [
+            ...items.map((it, idx) => (idx + 1) + ". [" + it.type + "] " + it.title + " (" + it.sourceDomain + ")\\n   URL: " + it.url),
+            "",
+            "To show them in chat, copy this block into your reply:",
+            "\`\`\`horus-images",
+            JSON.stringify(items.slice(0, 6).map((it) => ({ title: it.title, url: it.url, source: it.sourceDomain, sourceUrl: it.sourceUrl })), null, 2),
+            "\`\`\`",
+          ].join("\\n");
+        },
+      }),
+
       search_packages: tool({
         description:
           "Search live npm packages or GitHub repositories, and inspect latest package versions, CDN URLs (esm.sh / jsDelivr), and README summaries.",
@@ -1735,6 +1770,21 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  app.post('/api/agent/search-media', agentJson, async (req, res) => {
+    try {
+      const { query, pageUrl, kind, limit } = req.body || {};
+      const results = await searchMedia({
+        query: typeof query === 'string' ? query : undefined,
+        pageUrl: typeof pageUrl === 'string' ? pageUrl : undefined,
+        kind: kind === 'gif' || kind === 'video' ? kind : 'all',
+        limit: Number(limit) || 8,
+      });
+      res.json({ results });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mencari GIF/video' });
+    }
+  });
+
   app.post('/api/agent/search-images', agentJson, async (req, res) => {
     try {
       const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
@@ -2133,6 +2183,8 @@ async function bootstrap(): Promise<void> {
         '.svg': 'image/svg+xml',
         '.pdf': 'application/pdf',
         '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.gif': 'image/gif',
         '.apk': 'application/vnd.android.package-archive',
         '.zip': 'application/zip',
         '.json': 'application/json; charset=utf-8',
