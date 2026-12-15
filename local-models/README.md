@@ -9,4 +9,4 @@ File bobot tidak dimasukkan ke APK karena ukurannya sekitar 2,33 GiB. Gunakan fi
 - Sumber: https://huggingface.co/Qwen/Qwen3-4B-GGUF
 - SHA-256: `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`
 
-Catatan: entri daftar model sudah ditambahkan ke `src/lib/opencode.ts`. Agar chat lokal benar-benar berjalan di Android, APK masih memerlukan runtime inferensi GGUF Android yang kompatibel (misalnya llama.cpp/Wllama) dan mekanisme memilih file model dari penyimpanan perangkat.
+Runtime Wllama/llama.cpp WebAssembly sudah dibundel ke APK. Saat pertama memilih Qwen3 Local dan mengirim pesan, aplikasi akan meminta kamu memilih file `.gguf` dari penyimpanan HP. Setelah model selesai dimuat, chat berjalan lokal tanpa API cloud. Context awal dibatasi 4.096 token agar lebih aman untuk RAM HP.

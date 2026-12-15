@@ -57,6 +57,8 @@ export interface ModelOption {
   capabilities: ModelCapabilities;
 }
 
+export const LOCAL_QWEN_MODEL_KEY = 'local/qwen3-4b-q4_k_m';
+
 const LOCAL_QWEN_MODEL: ModelOption = {
   providerID: 'local',
   providerName: 'Model Lokal',
@@ -67,7 +69,7 @@ const LOCAL_QWEN_MODEL: ModelOption = {
   connected: true,
   isFree: true,
   status: 'local-file',
-  contextLimit: 32_768,
+  contextLimit: 4_096,
   capabilities: {
     reasoning: true,
     attachment: false,

@@ -66,6 +66,7 @@ import {
 import { isLabSessionId } from './lib/labSessions';
 import {
   extractModelOptions,
+  LOCAL_QWEN_MODEL_KEY,
   listPendingPermissions,
   listPendingQuestions,
   opencode,
@@ -81,6 +82,7 @@ import {
   type ProviderListResponse,
   type Session,
 } from './lib/opencode';
+import { chatWithLocalQwen } from './lib/localQwen';
 
 type HorusMode = 'build' | 'fast' | 'plan' | 'automation';
 
@@ -1142,10 +1144,80 @@ export default function App() {
     }
     setIsBusy(true);
 
-    const optimisticId = `optimistic-${Date.now()}`;
+      const optimisticId = `optimistic-${Date.now()}`;
 
-    try {
-      let targetSessionId = activeSessionId;
+      try {
+        if (selectedModel === LOCAL_QWEN_MODEL_KEY) {
+          if (attachmentsToSend.length > 0) {
+            throw new Error('Chat Qwen lokal saat ini hanya mendukung teks.');
+          }
+
+          const localSessionId = activeSessionId || 'local-qwen-session';
+          const previousLocalMessages = messages
+            .filter((entry) => entry.info.role === 'user' || entry.info.role === 'assistant')
+            .slice(-12)
+            .map((entry) => ({
+              role: entry.info.role as 'user' | 'assistant',
+              content: entry.parts
+                .filter((part) => part.type === 'text')
+                .map((part) => part.text || '')
+                .join('\n')
+                .trim(),
+            }))
+            .filter((entry) => entry.content);
+
+          setMessages((prev) => [
+            ...prev,
+            {
+              info: {
+                id: optimisticId,
+                sessionID: localSessionId,
+                role: 'user',
+                time: { created: Date.now() },
+              } as ChatMessageEntry['info'],
+              parts: [
+                {
+                  id: `${optimisticId}-part`,
+                  sessionID: localSessionId,
+                  messageID: optimisticId,
+                  type: 'text',
+                  text: promptText,
+                } as Part,
+              ],
+            },
+          ]);
+
+          const answer = await chatWithLocalQwen([
+            { role: 'system', content: MODE_SYSTEM_PROMPTS[activeMode] },
+            ...previousLocalMessages,
+            { role: 'user', content: promptText },
+          ]);
+          const assistantId = `local-qwen-${Date.now()}`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              info: {
+                id: assistantId,
+                sessionID: localSessionId,
+                role: 'assistant',
+                time: { created: Date.now() },
+              } as ChatMessageEntry['info'],
+              parts: [
+                {
+                  id: `${assistantId}-part`,
+                  sessionID: localSessionId,
+                  messageID: assistantId,
+                  type: 'text',
+                  text: answer,
+                } as Part,
+              ],
+            },
+          ]);
+          setIsBusy(false);
+          return;
+        }
+
+        let targetSessionId = activeSessionId;
       let targetDirectory = activeSessionDirectory;
 
       if (!targetSessionId) {
@@ -3134,4 +3206,3 @@ export default function App() {
     </MotionConfig>
   );
 }
-
