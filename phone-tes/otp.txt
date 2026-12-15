@@ -1,0 +1,11 @@
+OK    indonesia -> 482913
+OK    google -> 123456
+OK    english -> 908172
+OK    spasi -> 552310
+OK    bukan kode -> null
+OK    email lama -> null
+OK    kemarin -> null
+OK    situs dipilih -> 222222
+OK    terbaru dulu -> 111111
+OK    tahun bukan kode -> null
+SEMUA LOLOS

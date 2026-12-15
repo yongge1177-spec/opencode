@@ -1,0 +1,3 @@
+--------- beginning of main
+12-15 15:34:13.936  2146  2146 I HorusTest: service=true
+12-15 15:34:33.710  2146  2146 I HorusTest: service=true

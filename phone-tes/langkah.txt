@@ -1,0 +1,1 @@
+{"action":"tap","id":1,"say":"Membuka WhatsApp"}
