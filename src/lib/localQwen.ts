@@ -1,93 +1,38 @@
-import { Wllama } from '@wllama/wllama';
-
-export const LOCAL_QWEN_WASM_PATH = '/vendor/wllama/wllama.wasm';
+const QWEN_REMOTE_URL =
+  'https://8090-izpi1w8ijgxiq3rpx3gnc-376a0608.sg1.manus.computer';
 
 export interface LocalQwenMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
-let runtime: Wllama | null = null;
-let loadedFileName = '';
-let loading: Promise<void> | null = null;
-
-function chooseModelFile(): Promise<File> {
-  return new Promise((resolve, reject) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.gguf,application/octet-stream';
-    input.style.display = 'none';
-    input.onchange = () => {
-      const file = input.files?.[0];
-      input.remove();
-      if (!file) {
-        reject(new Error('File model Qwen3 belum dipilih.'));
-        return;
-      }
-      if (!file.name.toLowerCase().endsWith('.gguf')) {
-        reject(new Error('Pilih file model berformat .gguf.'));
-        return;
-      }
-      resolve(file);
-    };
-    document.body.appendChild(input);
-    input.click();
-  });
-}
-
-async function loadModel(file: File): Promise<void> {
-  if (runtime?.isModelLoaded() && loadedFileName === file.name) return;
-  if (loading) return loading;
-
-  loading = (async () => {
-    runtime?.exit();
-    const next = new Wllama({ default: LOCAL_QWEN_WASM_PATH }, {
-      logger: {
-        debug: () => undefined,
-        log: () => undefined,
-        warn: () => undefined,
-        error: () => undefined,
-      },
-    });
-    await next.loadModel([file], {
-      n_ctx: 4_096,
-      n_threads: Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)),
-      n_gpu_layers: 0,
-      jinja: true,
-      flash_attn: true,
-    });
-    runtime = next;
-    loadedFileName = file.name;
-  })();
-
-  try {
-    await loading;
-  } finally {
-    loading = null;
-  }
-}
-
 export async function chatWithLocalQwen(messages: LocalQwenMessage[]): Promise<string> {
-  if (!runtime?.isModelLoaded()) {
-    const file = await chooseModelFile();
-    await loadModel(file);
-  }
-  if (!runtime) throw new Error('Runtime Qwen3 gagal dimuat.');
-
-  const response = await runtime.createChatCompletion({
-    messages,
-    max_tokens: 768,
-    temperature: 0.7,
-    top_p: 0.9,
-    top_k: 40,
+  const response = await fetch(`${QWEN_REMOTE_URL}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'qwen3-local',
+      messages,
+      max_tokens: 768,
+      temperature: 0.7,
+      top_p: 0.9,
+      top_k: 40,
+      chat_template_kwargs: { enable_thinking: false },
+    }),
   });
-  const content = response.choices?.[0]?.message?.content;
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(detail || `Server Qwen tidak tersedia (${response.status}).`);
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+  };
+  const message = data.choices?.[0]?.message;
+  const content = message?.content || message?.reasoning_content;
   if (!content || typeof content !== 'string') {
-    throw new Error('Qwen3 tidak mengembalikan jawaban.');
+    throw new Error('Server Qwen tidak mengembalikan jawaban.');
   }
   return content.trim();
-}
-
-export function isLocalQwenLoaded(): boolean {
-  return Boolean(runtime?.isModelLoaded());
 }

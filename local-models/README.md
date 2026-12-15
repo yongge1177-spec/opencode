@@ -1,12 +1,11 @@
-# Model Lokal Qwen3 4B
+# Qwen3 4B Server Model
 
-Aplikasi menampilkan model **Qwen3 4B Local** pada daftar model.
+Model Qwen3 4B GGUF Q4_K_M disimpan dan dijalankan di server inference, bukan di APK atau HP.
 
-File bobot tidak dimasukkan ke APK karena ukurannya sekitar 2,33 GiB. Gunakan file berikut sebagai model terpisah:
-
-- `Qwen3-4B-Q4_K_M.gguf`
+- File model di server: `Qwen3-4B-Q4_K_M.gguf`
+- Ukuran: sekitar 2,33 GiB
 - Format: GGUF Q4_K_M
 - Sumber: https://huggingface.co/Qwen/Qwen3-4B-GGUF
 - SHA-256: `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`
 
-Runtime Wllama/llama.cpp WebAssembly sudah dibundel ke APK. Saat pertama memilih Qwen3 Local dan mengirim pesan, aplikasi akan meminta kamu memilih file `.gguf` dari penyimpanan HP. Setelah model selesai dimuat, chat berjalan lokal tanpa API cloud. Context awal dibatasi 4.096 token agar lebih aman untuk RAM HP.
+APK mengirim pesan ke endpoint Qwen3 server. HP memerlukan internet, tetapi tidak perlu menyimpan model. Kecepatan bergantung pada koneksi dan beban server.
