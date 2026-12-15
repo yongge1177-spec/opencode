@@ -86,10 +86,30 @@ function ensurePhoneAgent(directory: string): void {
 }
 
 // Otak utama: Gemini lewat kunci API milik pemilik (GEMINI_API_KEY di Railway). Tanpa alat, tanpa akses ke server.
-async function askGemini(prompt: string): Promise<Record<string, unknown>> {
+const GEMINI_NAMES: Record<string, string> = {
+  'gemini-flash': process.env.GEMINI_MODEL || 'gemini-flash-latest',
+  'gemini-pro': process.env.GEMINI_PRO_MODEL || 'gemini-pro-latest',
+};
+
+// Pilihan model yang muncul di menu ikon melayang
+export function phoneModelOptions(): Array<{ id: string; label: string; note: string; enabled: boolean }> {
+  const hasKey = Boolean(process.env.GEMINI_API_KEY);
+  return [
+    { id: 'auto', label: 'Otomatis', note: hasKey ? 'Gemini Flash, cadangan model gratis' : 'Model gratis (Gemini belum aktif)', enabled: true },
+    { id: 'gemini-flash', label: 'Gemini Flash', note: hasKey ? 'Cepat dan hemat' : 'Belum aktif: isi GEMINI_API_KEY di Railway', enabled: hasKey },
+    { id: 'gemini-pro', label: 'Gemini Pro', note: hasKey ? 'Lebih pintar, lebih lambat' : 'Belum aktif: isi GEMINI_API_KEY di Railway', enabled: hasKey },
+    { id: 'opencode-free', label: 'Model gratis', note: 'Gratis, sering kena batas', enabled: true },
+  ];
+}
+
+export function normalizePhoneModel(value: unknown): string {
+  return typeof value === 'string' && phoneModelOptions().some((o) => o.id === value) ? value : 'auto';
+}
+
+async function askGemini(prompt: string, modelName: string): Promise<Record<string, unknown>> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY belum diisi');
-  const model = (process.env.GEMINI_MODEL || 'gemini-flash-latest').replace(/[^a-zA-Z0-9._-]/g, '');
+  const model = modelName.replace(/[^a-zA-Z0-9._-]/g, '');
   const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
   const call = async (withThinking: boolean) => {
     const generationConfig: Record<string, unknown> = { temperature: 0.2, maxOutputTokens: 1024, responseMimeType: 'application/json' };
@@ -128,6 +148,7 @@ export async function askPhoneModel(
   auth: string | undefined,
   workspaceRoot: string,
   prompt: string,
+  choice = 'auto',
 ): Promise<Record<string, unknown>> {
   const directory = path.join(workspaceRoot, 'phone-agent');
   fs.mkdirSync(directory, { recursive: true });
@@ -137,9 +158,9 @@ export async function askPhoneModel(
   if (auth) headers.Authorization = auth;
 
   let lastError = 'Model tidak memberi langkah yang bisa dipakai';
-  if (process.env.GEMINI_API_KEY) {
+  if (process.env.GEMINI_API_KEY && choice !== 'opencode-free') {
     try {
-      return await askGemini(prompt);
+      return await askGemini(prompt, GEMINI_NAMES[choice] || GEMINI_NAMES['gemini-flash']);
     } catch (err) {
       lastError = err instanceof Error ? err.message : lastError;
       console.log(`[phone] ${lastError}; pakai cadangan`);

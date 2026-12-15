@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { askPhoneModel, buildPhonePrompt, phoneModelInfo, warmPhoneAgent } from './horus-phone.ts';
+import { askPhoneModel, buildPhonePrompt, normalizePhoneModel, phoneModelInfo, phoneModelOptions, warmPhoneAgent } from './horus-phone.ts';
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
@@ -1773,9 +1773,14 @@ async function bootstrap(): Promise<void> {
   });
 
   // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
+  app.get('/api/phone/models', (_req, res) => {
+    res.json(phoneModelOptions());
+  });
+
   app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step, otpReady } = req.body || {};
+      const { task, screen, history, apps, control, step, otpReady, model } = req.body || {};
+      const choice = normalizePhoneModel(model);
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
@@ -1799,7 +1804,7 @@ async function bootstrap(): Promise<void> {
           otpReady: otpReady === true,
         });
       const base = `http://${OPENCODE_HOST}:${opencodePort}`;
-      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build());
+      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), choice);
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
       for (let i = 0; i < 5 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
         const title = typeof action.say === 'string' && action.say ? action.say : action.action === 'web_search' ? 'Mencari di web' : 'Membaca halaman web';
@@ -1818,7 +1823,7 @@ async function bootstrap(): Promise<void> {
           result = `gagal: ${err instanceof Error ? err.message : 'tidak bisa dibuka'}`;
         }
         serverSteps.push({ title, detail, result: result.slice(0, 1500) });
-        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build());
+        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), choice);
       }
       if (action.action === 'web_search' || action.action === 'web_read') {
         action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
