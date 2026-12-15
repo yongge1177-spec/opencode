@@ -1,17 +1,10 @@
-GET /config/providers ok 83647 ms
-GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 410 ms
+GET /config/providers ok 56459 ms
+GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 272 ms
 GET /config/providers?directory=%2Fhome%2Frunner%2Fwork%2Fopencode%2Fopencode%2Fworkspace%2Fphone-agent ok 4 ms
-models opencode/hy4-flash-free opencode/nemotron-3.5-super-vl-free opencode/mimo-v2.6-flash-free opencode/subq-savant-1.4-free opencode/big-pickle opencode/deepseek-v4.1-flash-free opencode/iceman-free opencode/nemotron-3.5-lightning-free opencode/flint-v1.1-free opencode/tidepool-alpha-free opencode/muse-ember-1.1-free pollinations/openai-fast default {"opencode":"big-pickle","pollinations":"openai-fast"}
-pollinations/openai-fast {"tools":{"*":false}} -> {"name":"APIError","data":{"message":"Invalid model or alias: \"openai/gpt-6-luna:classic\". Must be a valid model name or alias.","statusCode":400,"isRetryable":false,"responseHeaders":{"connection":"keep-alive","content-length":"204","content-type" (2s)
-opencode/tidepool-alpha-free {"tools":{"*":false}} -> {"name":"APIError","data":{"message":"Upstream request failed: Model is unavailable.","statusCode":400,"isRetryable":false,"responseHeaders":{"cf-placement":"remote-IAD","cf-ray":"a6a3239368ecc67f-SJC","connection":"keep-alive","content-length":"92", (70s)
-opencode/hy4-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/nemotron-3.5-super-vl-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/mimo-v2.6-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/subq-savant-1.4-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/big-pickle {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/deepseek-v4.1-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/iceman-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/nemotron-3.5-lightning-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/flint-v1.1-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/muse-ember-1.1-free {"tools":{"*":false}} -> The operation was aborted due to timeout (75s)
-opencode/deepseek-v4.1-flash-free {} -> ["{\"action\":\"home\"}"] (2s)
+models opencode/big-pickle opencode/hy4-flash-free opencode/nemotron-3.5-super-vl-free opencode/deepseek-v4.1-flash-free opencode/iceman-free opencode/nemotron-3.5-lightning-free opencode/mimo-v2.6-flash-free opencode/muse-ember-1.1-free opencode/tidepool-alpha-free opencode/subq-savant-1.4-free opencode/flint-v1.1-free pollinations/openai-fast default {"opencode":"big-pickle","pollinations":"openai-fast"}
+opencode/deepseek-v4.1-flash-free {} -> ["{\"action\":\"home\"}"] (1s)
+opencode/deepseek-v4.1-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
+opencode/deepseek-v4.1-flash-free {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
+opencode/deepseek-v4.1-flash-free {} -> ["{\"action\":\"home\"}"] (1s)
+opencode/big-pickle {} -> ["{\"action\":\"home\"}"] (3s)
+opencode/big-pickle {"tools":{"*":false}} -> The operation was aborted due to timeout (40s)
