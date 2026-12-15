@@ -1,0 +1,11 @@
+[opencode-web] Server listening on http://0.0.0.0:3000
+[opencode-proxy] Starting: /home/runner/work/opencode/opencode/node_modules/.bin/opencode serve --port 4096 --hostname 127.0.0.1
+Warning: OPENCODE_SERVER_PASSWORD is not set; server is unsecured.
+opencode server listening on http://127.0.0.1:4096
+[phone] langkah 1: open_app
+[phone] langkah 1: tap
+[phone] langkah 2: tap
+[phone] langkah 3: tap
+[phone] langkah 4: type
+[phone] langkah 5: wait
+[phone] langkah 6: ask

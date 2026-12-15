@@ -1,0 +1,1 @@
+{"action":"open_app","app":"WhatsApp","say":"Membuka WhatsApp..."}
