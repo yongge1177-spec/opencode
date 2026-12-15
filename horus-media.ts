@@ -71,7 +71,7 @@ export async function extractPageMedia(pageUrl: string): Promise<MediaResult[]> 
 }
 
 async function bingGifs(query: string): Promise<MediaResult[]> {
-  const url = `https://www.bing.com/images/async?q=${encodeURIComponent(query)}&count=20&qft=+filterui:photo-animatedgif&adlt=strict`;
+  const url = `https://www.bing.com/images/search?q=${encodeURIComponent(`${query} gif`)}&qft=+filterui:photo-animatedgif&form=IRFLTR&first=1&adlt=strict`;
   const { text } = await getText(url);
   const $ = cheerio.load(text);
   const out: MediaResult[] = [];
@@ -90,7 +90,7 @@ async function bingGifs(query: string): Promise<MediaResult[]> {
 async function wikimedia(query: string, filter: string): Promise<MediaResult[]> {
   const api =
     'https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=10' +
-    `&gsrsearch=${encodeURIComponent(`${filter} ${query}`)}&prop=imageinfo&iiprop=url|size`;
+    `&gsrsearch=${encodeURIComponent(`${filter} ${query}`)}&prop=imageinfo&iiprop=url%7Csize`;
   const { text } = await getText(api, 'application/json');
   const data = JSON.parse(text) as {
     query?: { pages?: Record<string, { title: string; imageinfo?: Array<{ url: string; descriptionurl: string; size: number }> }> };
@@ -124,7 +124,11 @@ export async function searchMedia(options: { query?: string; pageUrl?: string; k
     if (kind !== 'video') tasks.push(bingGifs(query), wikimedia(query, 'filemime:image/gif'));
     if (kind !== 'gif') tasks.push(mixkit(query), wikimedia(query, 'filetype:video'));
     // satu sumber gagal tidak menggagalkan yang lain
-    batches = (await Promise.allSettled(tasks)).map((r) => (r.status === 'fulfilled' ? r.value : []));
+    batches = (await Promise.allSettled(tasks)).map((r) => {
+      if (r.status === 'fulfilled') return r.value;
+      console.warn('[horus-media]', r.reason instanceof Error ? r.reason.message : r.reason);
+      return [];
+    });
   }
 
   const out: MediaResult[] = [];

@@ -22,4 +22,5 @@ jobs:
           NODE_ENV=production PORT=3000 node server.ts > server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:3000/api/health >/dev/null && break; sleep 1; done
           sleep 5
-          node .github/scripts/gif-debug.mjs; node .github/scripts/media-test.mjs || { tail -30 server.log; exit 1; }
+          node .github/scripts/media-test.mjs || { tail -30 server.log; exit 1; }
+          grep horus-media server.log | sort | uniq -c || true
