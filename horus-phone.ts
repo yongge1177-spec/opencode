@@ -58,6 +58,25 @@ function parseAction(text: string): Record<string, unknown> | null {
 
 const MODELS = [{ providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' }, undefined];
 
+const AGENT_NAME = 'horus-phone';
+const DENIED_TOOLS = ['bash', 'edit', 'write', 'webfetch', 'websearch', 'task', 'skill', 'todowrite', 'question', 'apply_patch', 'external_directory', 'browse_search', 'build_apk', 'web_screenshot', 'web_record', 'browse_read', 'inspect_website', 'extract_web_assets', 'search_images', 'search_media', 'search_packages', 'fetch_asset', 'fetch_assets_batch', 'check_web_project', 'analyze_file', 'analyze_files_batch', 'blender_3d', 'generate_ai_3d', 'share_files', 'backend_plugins_list', 'github_api', 'supabase_api', 'firebase_api', 'capcut_video_edit'];
+const AGENT_FILE = `---
+description: Otak agent HP Horus. Hanya menjawab satu objek JSON.
+mode: primary
+permission:
+${DENIED_TOOLS.map((t) => `  ${t}: deny`).join('\n')}
+---
+Kamu adalah otak agent HP Horus. Ikuti aturan di pesan sistem dan jawab hanya dengan satu objek JSON.
+`;
+
+// Agent proyek harus sudah ada sebelum OpenCode pertama kali membuka folder ini.
+function ensurePhoneAgent(directory: string): void {
+  const dir = path.join(directory, '.opencode', 'agent');
+  const file = path.join(dir, `${AGENT_NAME}.md`);
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== AGENT_FILE) fs.writeFileSync(file, AGENT_FILE, 'utf8');
+}
+
 export async function askPhoneModel(
   base: string,
   auth: string | undefined,
@@ -66,6 +85,7 @@ export async function askPhoneModel(
 ): Promise<Record<string, unknown>> {
   const directory = path.join(workspaceRoot, 'phone-agent');
   fs.mkdirSync(directory, { recursive: true });
+  ensurePhoneAgent(directory);
   const query = `?directory=${encodeURIComponent(directory)}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (auth) headers.Authorization = auth;
@@ -84,13 +104,14 @@ export async function askPhoneModel(
       const res = await fetch(`${base}/session/${id}/message${query}`, {
         method: 'POST',
         headers,
-        // agent 'plan' = hanya-baca, bash dan edit ditolak. (Parameter tools membuat model macet.)
-        body: JSON.stringify({ model, agent: 'plan', system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
+        // agent khusus: semua izin alat ditolak, jadi model hanya bisa menjawab.
+        // (Parameter "tools" membuat model macet, dan agent "plan" membuatnya menolak tugas.)
+        body: JSON.stringify({ model, agent: AGENT_NAME, system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
         signal: AbortSignal.timeout(90000),
       });
       const data = (await res.json()) as {
         info?: { error?: { name?: string; data?: { message?: string } } };
-        parts?: Array<{ type: string; text?: string }>;
+        parts?: Array<{ type: string; text?: string; tool?: string }>;
       };
       const text = (data.parts || []).filter((p) => p.type === 'text').map((p) => p.text || '').join('\n');
       const action = parseAction(text);
@@ -103,4 +124,19 @@ export async function askPhoneModel(
     }
   }
   throw new Error(lastError);
+}
+
+// Siapkan folder agent HP sejak server menyala, supaya perintah pertama tidak menunggu lama.
+export async function warmPhoneAgent(base: string, auth: string | undefined, workspaceRoot: string): Promise<void> {
+  try {
+    const directory = path.join(workspaceRoot, 'phone-agent');
+    fs.mkdirSync(directory, { recursive: true });
+    ensurePhoneAgent(directory);
+    await fetch(`${base}/config/providers?directory=${encodeURIComponent(directory)}`, {
+      headers: auth ? { Authorization: auth } : {},
+      signal: AbortSignal.timeout(240000),
+    });
+  } catch {
+    // tidak apa-apa: panggilan pertama akan menyiapkannya sendiri
+  }
 }

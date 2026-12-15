@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { askPhoneModel, buildPhonePrompt } from './horus-phone.ts';
+import { askPhoneModel, buildPhonePrompt, warmPhoneAgent } from './horus-phone.ts';
 import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -3932,6 +3932,9 @@ This archive contains your complete web application formatted for Android instal
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT}`);
+    void ensureUpstreamReady(60000).then((ready) => {
+      if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
+    });
   });
 }
 

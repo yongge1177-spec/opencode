@@ -51,6 +51,7 @@ final class AgentOverlay {
     private ObjectAnimator breathe;
     private WindowManager.LayoutParams bubbleAt;
     private final List<View> menuItems = new ArrayList<>();
+    private View scrim;
     private Runnable autoCollapse;
     private View panel;
     private LinearLayout chatList;
@@ -140,8 +141,8 @@ final class AgentOverlay {
         bubble.addView(ring, new FrameLayout.LayoutParams(px(64), px(64)));
 
         ImageView icon = new ImageView(service);
-        icon.setImageResource(R.drawable.horus_bubble);
-        icon.setPadding(px(7), px(7), px(7), px(7));
+        icon.setImageResource(R.drawable.horus_mascot_vector);
+        icon.setPadding(px(9), px(9), px(9), px(9));
         GradientDrawable white = shape(Color.WHITE, 999);
         white.setStroke(px(1), 0x22000000);
         icon.setBackground(white);
@@ -151,7 +152,7 @@ final class AgentOverlay {
         bubble.setContentDescription("Horus");
 
         bubbleAt = params(px(64), px(64), PASSIVE);
-        bubbleAt.x = service.getResources().getDisplayMetrics().widthPixels - px(32);
+        bubbleAt.x = service.getResources().getDisplayMetrics().widthPixels - px(70);
         bubbleAt.y = service.getResources().getDisplayMetrics().heightPixels / 3;
 
         bubble.setOnTouchListener(new View.OnTouchListener() {
@@ -208,10 +209,10 @@ final class AgentOverlay {
         return bubbleAt.x + px(32) < service.getResources().getDisplayMetrics().widthPixels / 2;
     }
 
-    /** Menempel di tepi layar sebagai setengah lingkaran. */
+    /** Menempel di tepi layar, bulat penuh dan tetap kelihatan. */
     private void snapToEdge() {
         int width = service.getResources().getDisplayMetrics().widthPixels;
-        slideTo(onLeft() ? -px(32) : width - px(32), 320);
+        slideTo(onLeft() ? px(6) : width - px(70), 320);
     }
 
     private void slideTo(int target, long ms) {
@@ -228,75 +229,84 @@ final class AgentOverlay {
 
     private void onTap() {
         if (panel != null) closePanel();
-        else if (!menuItems.isEmpty()) {
-            closeMenu();
-            snapToEdge();
-        }
+        else if (!menuItems.isEmpty()) closeMenu();
         else if (working) openChat();
         else openMenu();
     }
 
-    private View roundItem(String emoji, String label, int color, Runnable onClick) {
-        LinearLayout column = new LinearLayout(service);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView circle = text(emoji, 22, Color.WHITE);
-        circle.setGravity(Gravity.CENTER);
-        circle.setBackground(shape(color, 999));
-        circle.setElevation(px(8));
-        circle.setContentDescription(label);
-        circle.setOnClickListener(v -> onClick.run());
-        column.addView(circle, new LinearLayout.LayoutParams(px(54), px(54)));
-        TextView caption = text(label, 11, Color.WHITE);
-        caption.setPadding(px(8), px(2), px(8), px(2));
-        caption.setBackground(shape(0xCC111827, 999));
+    private View menuPill(int iconRes, String label, int accent, Runnable onClick) {
+        LinearLayout row = new LinearLayout(service);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(8), px(8), px(22), px(8));
+        row.setBackground(shape(Color.WHITE, 999));
+        row.setElevation(px(14));
+        row.setContentDescription(label);
+        ImageView icon = new ImageView(service);
+        icon.setImageResource(iconRes);
+        icon.setPadding(px(11), px(11), px(11), px(11));
+        icon.setBackground(shape(accent, 999));
+        row.addView(icon, new LinearLayout.LayoutParams(px(46), px(46)));
+        TextView name = text(label, 15, INK);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-2, -2);
-        at.topMargin = px(4);
-        column.addView(caption, at);
-        return column;
+        at.leftMargin = px(12);
+        row.addView(name, at);
+        row.setOnClickListener(v -> onClick.run());
+        return row;
     }
 
     private void openMenu() {
-        int width = service.getResources().getDisplayMetrics().widthPixels;
         boolean left = onLeft();
-        int outX = left ? px(12) : width - px(76);
-        slideTo(outX, 260);
-        int cx = outX + px(32), cy = bubbleAt.y + px(32);
-        View chat = roundItem("💬", "Chat", BLUE, () -> {
+        boolean above = bubbleAt.y > px(190);
+
+        // latar gelap halus; tap di mana saja untuk menutup
+        scrim = new View(service);
+        scrim.setBackgroundColor(0x66000000);
+        scrim.setAlpha(0f);
+        scrim.setOnClickListener(v -> closeMenu());
+        WindowManager.LayoutParams sp = params(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                PASSIVE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+        sp.x = 0;
+        sp.y = 0;
+        windows.addView(scrim, sp);
+        scrim.animate().alpha(1f).setDuration(220).start();
+
+        View chat = menuPill(R.drawable.ic_chat, "Chat ke Horus", BLUE, () -> {
             closeMenu();
-            snapToEdge();
             openChat();
         });
-        View shot = roundItem("📸", "Screenshot", INK, () -> {
+        View shot = menuPill(R.drawable.ic_camera, "Screenshot", INK, () -> {
             closeMenu();
-            snapToEdge();
             service.captureScreen();
         });
-        View[] items = {chat, shot};
-        // dua tombol bulat melengkung keluar dari ikon
-        int[][] offsets = {{left ? 66 : -66, -56}, {left ? 66 : -66, 56}};
+        View[] items = {shot, chat}; // dari yang terdekat ke ikon
+        int step = px(58) + px(10);
         for (int i = 0; i < items.length; i++) {
-            int tx = cx + px(offsets[i][0]), ty = cy + px(offsets[i][1]);
-            WindowManager.LayoutParams p = params(px(76), WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
-            p.x = tx - px(38);
-            p.y = ty - px(27);
-            windows.addView(items[i], p);
-            menuItems.add(items[i]);
-            items[i].setTranslationX(cx - tx);
-            items[i].setTranslationY(cy - ty);
-            items[i].setScaleX(0.2f);
-            items[i].setScaleY(0.2f);
-            items[i].setAlpha(0f);
-            items[i].animate().translationX(0).translationY(0).scaleX(1f).scaleY(1f).alpha(1f)
-                    .setStartDelay(60L * i).setDuration(320).setInterpolator(new OvershootInterpolator(1.5f)).start();
+            View item = items[i];
+            item.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+            int w = item.getMeasuredWidth();
+            WindowManager.LayoutParams p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
+            p.x = left ? bubbleAt.x : bubbleAt.x + px(64) - w;
+            p.y = above ? bubbleAt.y - px(12) - px(58) - i * step : bubbleAt.y + px(64) + px(12) + i * step;
+            windows.addView(item, p);
+            menuItems.add(item);
+            item.setPivotX(left ? 0 : w);
+            item.setPivotY(above ? px(58) : 0);
+            item.setTranslationY(above ? px(36) : -px(36));
+            item.setScaleX(0.6f);
+            item.setScaleY(0.6f);
+            item.setAlpha(0f);
+            item.animate().translationY(0).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setStartDelay(70L * i).setDuration(340).setInterpolator(new OvershootInterpolator(1.6f)).start();
         }
-        autoCollapse = () -> {
-            if (!menuItems.isEmpty()) {
-                closeMenu();
-                snapToEdge();
-            }
-        };
-        main.postDelayed(autoCollapse, 7000);
+        // ikon tetap di paling atas, sedikit memutar sebagai tanda aktif
+        windows.removeView(bubble);
+        windows.addView(bubble, bubbleAt);
+        bubble.animate().rotation(12f).setDuration(220).start();
+        autoCollapse = this::closeMenu;
+        main.postDelayed(autoCollapse, 8000);
     }
 
     private void closeMenu() {
@@ -308,6 +318,14 @@ final class AgentOverlay {
             }
         }
         menuItems.clear();
+        if (scrim != null) {
+            try {
+                windows.removeView(scrim);
+            } catch (Exception ignored) {
+            }
+            scrim = null;
+        }
+        if (bubble != null) bubble.animate().rotation(0f).setDuration(180).start();
     }
 
     // ---------- panel chat ----------
@@ -355,7 +373,7 @@ final class AgentOverlay {
         chatList.setOrientation(LinearLayout.VERTICAL);
         chatList.setPadding(0, px(8), 0, px(8));
         chatScroll.addView(chatList);
-        box.addView(chatScroll, new LinearLayout.LayoutParams(-1, px(260)));
+        box.addView(chatScroll, new LinearLayout.LayoutParams(-1, px(230)));
 
         if (working) box.addView(pill("■  Berhenti", 0xFFFEE2E2, 0xFFB91C1C, () -> {
             service.stopTask();
@@ -440,10 +458,6 @@ final class AgentOverlay {
     private void refreshMessages() {
         if (chatList == null) return;
         chatList.removeAllViews();
-        if (messages.isEmpty()) {
-            TextView hint = text("Contoh:\n• Buka WhatsApp, chat Zando bilang besok sekolah\n• Carikan sepatu murah di bawah 100 ribu\n• Ada apa di layar ini?", 13, 0xFF6B7280);
-            chatList.addView(hint);
-        }
         for (Object[] m : messages) {
             boolean own = (Boolean) m[0];
             TextView v = text((String) m[1], 14, own ? Color.WHITE : INK);
