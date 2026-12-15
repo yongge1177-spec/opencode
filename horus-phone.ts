@@ -76,7 +76,7 @@ export async function askPhoneModel(
       method: 'POST',
       headers,
       body: JSON.stringify({ title: 'Agent HP' }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(100000),
     });
     const { id } = (await created.json()) as { id?: string };
     if (!id) throw new Error('Sesi OpenCode gagal dibuat');
@@ -84,8 +84,8 @@ export async function askPhoneModel(
       const res = await fetch(`${base}/session/${id}/message${query}`, {
         method: 'POST',
         headers,
-        // tools '*': false → model hanya boleh menjawab, tidak bisa menyentuh server
-        body: JSON.stringify({ model, system: SYSTEM, tools: { '*': false }, parts: [{ type: 'text', text: prompt }] }),
+        // agent 'plan' = hanya-baca, bash dan edit ditolak. (Parameter tools membuat model macet.)
+        body: JSON.stringify({ model, agent: 'plan', system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
         signal: AbortSignal.timeout(90000),
       });
       const data = (await res.json()) as {
