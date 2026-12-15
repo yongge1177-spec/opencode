@@ -58,6 +58,9 @@ public class PhoneAgentService extends AccessibilityService {
     private volatile int run; // naik tiap mulai/berhenti; loop lama berhenti sendiri
     private volatile boolean working;
     private volatile boolean waitingReply;
+    private volatile String otp; // kode OTP hanya disimpan di HP, tidak pernah dikirim ke server
+    private boolean otpApproved;
+    private String lastScreen = "";
 
     @Override
     public void onServiceConnected() {
@@ -117,13 +120,21 @@ public class PhoneAgentService extends AccessibilityService {
         run++;
         working = false;
         waitingReply = false;
+        otp = null;
         replies.offer("\u0000");
-        if (overlay != null) overlay.setWorking(false, "");
+        if (overlay != null) {
+            overlay.setWorking(false, "");
+            overlay.endSteps();
+        }
     }
 
     void startTask(String task) {
         final int mine = ++run;
         working = true;
+        // perintah dari pemilik = izin untuk bergerak; tombol Gerak hanya rem darurat
+        setControlEnabled(true);
+        otp = null;
+        otpApproved = false;
         replies.clear();
         overlay.setWorking(true, "Membaca layar…");
         new Thread(() -> loop(task, mine), "horus-agent").start();
@@ -138,11 +149,13 @@ public class PhoneAgentService extends AccessibilityService {
             int failures = 0;
             for (int step = 1; step <= MAX_STEPS && mine == run; step++) {
                 String screen = readScreen();
+                lastScreen = screen;
                 JSONObject body = new JSONObject();
                 body.put("task", task);
                 body.put("screen", screen);
                 body.put("control", isControlEnabled());
                 body.put("step", step);
+                body.put("otpReady", otp != null);
                 if (step == 1) body.put("apps", new JSONArray(installedApps()));
                 body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - 25), history.size())));
 
@@ -152,7 +165,8 @@ public class PhoneAgentService extends AccessibilityService {
                     failures = 0;
                 } catch (Exception e) {
                     if (++failures >= 4) throw e;
-                    say(mine, "Koneksi tersendat, coba lagi…");
+                    step(mine, "Koneksi tersendat, mencoba lagi…", "");
+                    finishStep(mine, false);
                     sleep(2500);
                     continue;
                 }
@@ -160,7 +174,15 @@ public class PhoneAgentService extends AccessibilityService {
 
                 String name = action.optString("action");
                 String note = action.optString("say");
-                if (!note.isEmpty()) say(mine, note);
+                JSONArray serverSteps = action.optJSONArray("server_steps");
+                if (serverSteps != null) {
+                    for (int i = 0; i < serverSteps.length(); i++) {
+                        JSONObject st = serverSteps.getJSONObject(i);
+                        step(mine, st.optString("title"), st.optString("detail"));
+                        finishStep(mine, true);
+                        history.add("Server: " + st.optString("detail") + " → " + st.optString("result"));
+                    }
+                }
 
                 if (name.equals("done")) {
                     finalText = action.optString("summary", note.isEmpty() ? "Selesai." : note);
@@ -176,8 +198,10 @@ public class PhoneAgentService extends AccessibilityService {
                     finalText = note.isEmpty() ? "Kendali layar sedang OFF, jadi aku tidak menyentuh apa pun." : note;
                     break;
                 }
+                step(mine, note.isEmpty() ? autoLabel(name, action) : note, detailOf(action));
                 String result = perform(action, mine);
                 if (mine != run) return;
+                finishStep(mine, result.startsWith("ok"));
                 history.add("Langkah " + step + ": " + name + " " + action.optString("target", action.optString("app", action.optString("url", action.optString("text")))) + " → " + result);
                 sleep(name.equals("open_app") || name.equals("open_url") ? 2500 : 1100);
                 if (step == MAX_STEPS) finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
@@ -187,23 +211,73 @@ public class PhoneAgentService extends AccessibilityService {
         }
         if (mine != run || finalText == null) return;
         working = false;
+        otp = null;
         memory.add("Tugas sebelumnya: " + task + " | Hasil: " + finalText);
         while (memory.size() > 6) memory.remove(0);
         String text = finalText;
         main.post(() -> {
             overlay.setWorking(false, "");
+            overlay.endSteps();
             overlay.addMessage(false, text);
             overlay.openChat();
         });
     }
 
-    private void say(int mine, String text) {
+    private void step(int mine, String title, String detail) {
         main.post(() -> {
             if (mine != run) return;
-            overlay.setWorking(true, text);
-            overlay.addMessage(false, text);
+            overlay.setWorking(true, title);
+            overlay.addStep(title, detail);
         });
     }
+
+    private void finishStep(int mine, boolean ok) {
+        main.post(() -> {
+            if (mine == run) overlay.finishStep(ok);
+        });
+    }
+
+    private String labelOf(int id) {
+        synchronized (nodes) {
+            if (id >= 1 && id <= nodes.size()) {
+                AccessibilityNodeInfo n = nodes.get(id - 1);
+                CharSequence t = n.getText() != null && n.getText().length() > 0 ? n.getText() : n.getContentDescription();
+                if (t != null && t.length() > 0 && !n.isPassword()) return clip(t.toString());
+            }
+        }
+        return "elemen " + id;
+    }
+
+    private String autoLabel(String name, JSONObject action) {
+        switch (name) {
+            case "open_app": return "Membuka " + action.optString("app");
+            case "open_url": return "Membuka halaman web";
+            case "tap": return "Menekan \"" + labelOf(action.optInt("id")) + "\"";
+            case "long_press": return "Menahan \"" + labelOf(action.optInt("id")) + "\"";
+            case "type": return "Mengetik di \"" + labelOf(action.optInt("id")) + "\"";
+            case "scroll": return "Menggulir layar";
+            case "back": return "Kembali";
+            case "home": return "Ke layar utama";
+            case "recents": return "Membuka app terakhir";
+            case "notifications": return "Membuka notifikasi";
+            case "wait": return "Menunggu layar";
+            case "get_otp": return "Mengambil kode OTP dari email";
+            case "type_otp": return "Mengisi kode OTP";
+            default: return "Bekerja…";
+        }
+    }
+
+    /** Rincian teknis untuk dibuka di baris langkah. Teks yang diketik dan kode OTP tidak ditampilkan penuh. */
+    private String detailOf(JSONObject action) {
+        StringBuilder d = new StringBuilder(action.optString("action"));
+        if (action.has("id")) d.append(" #").append(action.optInt("id"));
+        if (action.has("app")) d.append(" ").append(action.optString("app"));
+        if (action.has("url")) d.append(" ").append(clip(action.optString("url")));
+        if (action.has("direction")) d.append(" ").append(action.optString("direction"));
+        if (action.has("text")) d.append(" \"").append(clip(action.optString("text"))).append('"');
+        if (action.has("site")) d.append(" untuk ").append(action.optString("site"));
+        return d.toString();
+        }
 
     private String waitReply(int mine, String question) throws InterruptedException {
         replies.clear();
@@ -259,7 +333,7 @@ public class PhoneAgentService extends AccessibilityService {
     private boolean blockedNow(AccessibilityNodeInfo root) {
         if (root == null || root.getPackageName() == null) return false;
         String pkg = root.getPackageName().toString();
-        return SafetyRules.isBlockedApp(pkg, appLabel(pkg));
+        return SafetyRules.isBlockedApp(pkg, appLabel(pkg)) || SafetyRules.isEmailApp(pkg);
     }
 
     private String readScreen() {
@@ -269,7 +343,7 @@ public class PhoneAgentService extends AccessibilityService {
             if (root == null) return "(layar tidak terbaca)";
             String pkg = String.valueOf(root.getPackageName());
             if (blockedNow(root)) {
-                return "APP: " + appLabel(pkg) + "\n(App ini berisi data sensitif. Isinya tidak dibaca dan tidak boleh disentuh. Gunakan home/back/open_app.)";
+                return "APP: " + appLabel(pkg) + "\n(App ini berisi data sensitif. Isinya tidak dibaca dan tidak boleh disentuh. Gunakan home/back/open_app. Kode OTP dari email diambil lewat get_otp.)";
             }
             StringBuilder out = new StringBuilder("APP: " + appLabel(pkg) + " (" + pkg + ")\n");
             collect(root, out, 0);
@@ -335,6 +409,8 @@ public class PhoneAgentService extends AccessibilityService {
                 return openApp(action.optString("app"));
             case "open_url":
                 return openUrl(action.optString("url"));
+            case "get_otp":
+                return getOtp(action, mine);
             default:
                 break;
         }
@@ -364,6 +440,18 @@ public class PhoneAgentService extends AccessibilityService {
             if (target != null && target.performAction(wanted)) return "ok";
             return swipe(box.centerX(), box.centerY(), box.centerX(), box.centerY(), name.equals("tap") ? 60 : 700) ? "ok" : "gagal";
         }
+        if (name.equals("type_otp")) {
+            String code = otp;
+            if (code == null) return "belum ada kode, panggil get_otp dulu";
+            if (node.isPassword()) return "ditolak: kolom kata sandi";
+            overlay.showTouch(box.centerX(), box.centerY());
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            Bundle otpArgs = new Bundle();
+            otpArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
+            boolean typed = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, otpArgs);
+            if (typed) otp = null;
+            return typed ? "ok" : "gagal mengisi kode, tap kolomnya dulu";
+        }
         if (name.equals("type")) {
             if (node.isPassword()) return "ditolak: kolom kata sandi harus diisi pemilik HP sendiri";
             overlay.showTouch(box.centerX(), box.centerY());
@@ -384,6 +472,90 @@ public class PhoneAgentService extends AccessibilityService {
             return "ok";
         }
         return "aksi tidak dikenal";
+    }
+
+    // ---------- OTP dari email, dibaca di HP saja ----------
+    private void collectTexts(AccessibilityNodeInfo node, List<String> out, int depth) {
+        if (node == null || depth > 40 || out.size() > 300) return;
+        if (node.isVisibleToUser()) {
+            String t = node.getText() != null ? node.getText().toString() : "";
+            String c = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+            if (!t.isEmpty()) out.add(t);
+            if (!c.isEmpty() && !c.equals(t)) out.add(c);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) collectTexts(node.getChild(i), out, depth + 1);
+    }
+
+    private AccessibilityNodeInfo firstCodeMailRow(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 40) return null;
+        String t = node.getText() != null ? node.getText().toString() : "";
+        String c = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+        if (node.isVisibleToUser() && node.isClickable() && OtpScanner.looksLikeCodeMail(t + " " + c)) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = firstCodeMailRow(node.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private String getOtp(JSONObject action, int mine) throws InterruptedException {
+        String site = action.optString("site", "").trim();
+        if (SafetyRules.isFinancialContext(site + " " + lastScreen)) {
+            return "ditolak: untuk bank atau pembayaran, kode harus kamu isi sendiri";
+        }
+        if (!otpApproved) {
+            String who = site.isEmpty() ? "situs ini" : "\"" + site + "\"";
+            if (!confirm(mine, "Horus mau login ke " + who + " dan mengambil kode OTP dari Gmail di HP ini.\n\n"
+                    + "Kode dibaca di HP saja. Isi email tidak dikirim ke server atau AI.\n\nLanjutkan?")) {
+                return "DITOLAK pemilik HP, jangan ulangi";
+            }
+            otpApproved = true;
+        }
+        AccessibilityNodeInfo before = appRoot();
+        String backPackage = before != null && before.getPackageName() != null ? before.getPackageName().toString() : null;
+        Intent mail = getPackageManager().getLaunchIntentForPackage("com.google.android.gm");
+        if (mail == null) return "app Gmail tidak ada di HP ini";
+        startActivity(mail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        sleep(3000);
+
+        String code = null;
+        for (int attempt = 0; attempt < 5 && code == null && mine == run; attempt++) {
+            List<String> texts = new ArrayList<>();
+            collectTexts(appRoot(), texts, 0);
+            code = OtpScanner.find(texts, site);
+            if (code == null) {
+                // kode kadang tidak muncul di daftar: buka email pertama yang mirip kode lalu baca isinya
+                AccessibilityNodeInfo row = firstCodeMailRow(appRoot(), 0);
+                if (row != null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    sleep(2200);
+                    List<String> body = new ArrayList<>();
+                    collectTexts(appRoot(), body, 0);
+                    String joined = String.join(" ", body);
+                    code = OtpScanner.extract(joined);
+                    performGlobalAction(GLOBAL_ACTION_BACK);
+                    sleep(900);
+                }
+            }
+            if (code == null) {
+                // tunggu email baru: tarik daftar ke bawah untuk menyegarkan
+                int w = getResources().getDisplayMetrics().widthPixels;
+                int h = getResources().getDisplayMetrics().heightPixels;
+                swipe(w / 2f, h * 0.3f, w / 2f, h * 0.7f, 400);
+                sleep(3500);
+            }
+        }
+
+        // kembali ke app semula (browser)
+        if (backPackage != null && !SafetyRules.isEmailApp(backPackage)) {
+            Intent back = getPackageManager().getLaunchIntentForPackage(backPackage);
+            if (back != null) startActivity(back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } else {
+            performGlobalAction(GLOBAL_ACTION_BACK);
+        }
+        sleep(1800);
+        if (code == null) return "tidak ada email kode OTP baru. Minta kirim ulang kode lalu coba lagi";
+        otp = code;
+        return "ok: kode " + code.length() + " digit tersimpan di HP, pakai type_otp";
     }
 
     /** Isi kolom teks yang sedang tampil, supaya pemilik tahu apa yang akan dikirim. */

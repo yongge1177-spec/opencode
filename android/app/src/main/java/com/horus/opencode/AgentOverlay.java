@@ -44,7 +44,8 @@ final class AgentOverlay {
     private final WindowManager windows;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final float dp;
-    private final List<Object[]> messages = new ArrayList<>(); // {Boolean dariPemilik, String teks}
+    // {Integer jenis (0 pemilik, 1 Horus, 2 langkah), String teks, String rincian, Integer status (0 jalan, 1 selesai, 2 gagal), Boolean terbuka}
+    private final List<Object[]> messages = new ArrayList<>();
 
     private FrameLayout bubble;
     private Ring ring;
@@ -450,23 +451,108 @@ final class AgentOverlay {
     }
 
     void addMessage(boolean fromOwner, String value) {
-        messages.add(new Object[] {fromOwner, value});
-        while (messages.size() > 60) messages.remove(0);
+        messages.add(new Object[] {fromOwner ? 0 : 1, value, "", 0, Boolean.FALSE});
+        while (messages.size() > 80) messages.remove(0);
         refreshMessages();
+    }
+
+    /** Baris langkah seperti di app utama: judul singkat, bisa dibuka untuk rincian. */
+    void addStep(String title, String detail) {
+        markRunning(1);
+        messages.add(new Object[] {2, title, detail == null ? "" : detail, 0, Boolean.FALSE});
+        while (messages.size() > 80) messages.remove(0);
+        refreshMessages();
+    }
+
+    void finishStep(boolean ok) {
+        markRunning(ok ? 1 : 2);
+        refreshMessages();
+    }
+
+    void endSteps() {
+        markRunning(1);
+        refreshMessages();
+    }
+
+    private void markRunning(int state) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Object[] m = messages.get(i);
+            if ((Integer) m[0] == 2 && (Integer) m[3] == 0) {
+                m[3] = state;
+                return;
+            }
+        }
+    }
+
+    private View stepRow(Object[] m) {
+        int state = (Integer) m[3];
+        String detail = (String) m[2];
+        boolean open = (Boolean) m[4];
+        LinearLayout box = new LinearLayout(service);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(12), px(8), px(12), px(8));
+        box.setBackground(shape(0xFFF1F3F6, 16));
+        LinearLayout head = new LinearLayout(service);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView mark = text(state == 0 ? "●" : state == 1 ? "✓" : "✕", 13,
+                state == 0 ? BLUE : state == 1 ? 0xFF16A34A : 0xFFDC2626);
+        mark.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(mark);
+        TextView title = text((String) m[1], 13, INK);
+        title.setMaxWidth(service.getResources().getDisplayMetrics().widthPixels - px(120));
+        LinearLayout.LayoutParams titleAt = new LinearLayout.LayoutParams(-2, -2);
+        titleAt.leftMargin = px(8);
+        head.addView(title, titleAt);
+        if (state == 0) {
+            ObjectAnimator shimmer = ObjectAnimator.ofFloat(title, "alpha", 1f, 0.45f);
+            shimmer.setDuration(650);
+            shimmer.setRepeatCount(ValueAnimator.INFINITE);
+            shimmer.setRepeatMode(ValueAnimator.REVERSE);
+            shimmer.start();
+            ObjectAnimator blink = ObjectAnimator.ofFloat(mark, "alpha", 1f, 0.3f);
+            blink.setDuration(650);
+            blink.setRepeatCount(ValueAnimator.INFINITE);
+            blink.setRepeatMode(ValueAnimator.REVERSE);
+            blink.start();
+        }
+        if (!detail.isEmpty()) {
+            TextView chevron = text(open ? "⌃" : "⌄", 14, 0xFF9CA3AF);
+            LinearLayout.LayoutParams chevronAt = new LinearLayout.LayoutParams(-2, -2);
+            chevronAt.leftMargin = px(8);
+            head.addView(chevron, chevronAt);
+        }
+        box.addView(head);
+        if (open && !detail.isEmpty()) {
+            TextView more = text(detail, 12, 0xFF6B7280);
+            more.setPadding(px(20), px(4), 0, 0);
+            box.addView(more);
+        }
+        if (!detail.isEmpty()) {
+            box.setOnClickListener(v -> {
+                m[4] = !(Boolean) m[4];
+                refreshMessages();
+            });
+        }
+        return box;
     }
 
     private void refreshMessages() {
         if (chatList == null) return;
         chatList.removeAllViews();
         for (Object[] m : messages) {
-            boolean own = (Boolean) m[0];
+            int kind = (Integer) m[0];
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-2, -2);
+            at.topMargin = px(6);
+            if (kind == 2) {
+                chatList.addView(stepRow(m), at);
+                continue;
+            }
+            boolean own = kind == 0;
             TextView v = text((String) m[1], 14, own ? Color.WHITE : INK);
             v.setBackground(shape(own ? BLUE : 0xFFF1F3F6, 18));
             v.setPadding(px(13), px(8), px(13), px(8));
             v.setMaxWidth(service.getResources().getDisplayMetrics().widthPixels - px(90));
-            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-2, -2);
             at.gravity = own ? Gravity.END : Gravity.START;
-            at.topMargin = px(6);
             chatList.addView(v, at);
         }
         chatScroll.post(() -> {

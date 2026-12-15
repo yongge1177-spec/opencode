@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { askPhoneModel, buildPhonePrompt, warmPhoneAgent } from './horus-phone.ts';
+import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1774,7 +1775,7 @@ async function bootstrap(): Promise<void> {
   // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
   app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step } = req.body || {};
+      const { task, screen, history, apps, control, step, otpReady } = req.body || {};
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
@@ -1785,17 +1786,45 @@ async function bootstrap(): Promise<void> {
       }
       const list = (value: unknown, max: number) =>
         Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, 400)) : [];
-      const prompt = buildPhonePrompt({
-        task: task.slice(0, 2000),
-        screen: screen.slice(0, 10000),
-        history: list(history, 25),
-        apps: list(apps, 150),
-        control: control !== false,
-        step: Number(step) || 1,
-      });
-      const action = await askPhoneModel(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT, prompt);
-      console.log(`[phone] langkah ${Number(step) || 1}: ${String(action.action)}`);
-      res.json(action);
+      const baseHistory = list(history, 25);
+      const serverSteps: Array<{ title: string; detail: string; result: string }> = [];
+      const build = () =>
+        buildPhonePrompt({
+          task: task.slice(0, 2000),
+          screen: screen.slice(0, 10000),
+          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-30),
+          apps: list(apps, 150),
+          control: control !== false,
+          step: Number(step) || 1,
+          otpReady: otpReady === true,
+        });
+      const base = `http://${OPENCODE_HOST}:${opencodePort}`;
+      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build());
+      // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
+      for (let i = 0; i < 5 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
+        const title = typeof action.say === 'string' && action.say ? action.say : action.action === 'web_search' ? 'Mencari di web' : 'Membaca halaman web';
+        let result: string;
+        let detail: string;
+        try {
+          if (action.action === 'web_search') {
+            detail = `web_search "${String(action.query || '').slice(0, 120)}"`;
+            result = await phoneWebSearch(String(action.query || ''));
+          } else {
+            detail = `web_read ${String(action.url || '').slice(0, 160)}`;
+            result = await phoneWebRead(String(action.url || ''));
+          }
+        } catch (err) {
+          detail = `${String(action.action)}`;
+          result = `gagal: ${err instanceof Error ? err.message : 'tidak bisa dibuka'}`;
+        }
+        serverSteps.push({ title, detail, result: result.slice(0, 1500) });
+        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build());
+      }
+      if (action.action === 'web_search' || action.action === 'web_read') {
+        action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
+      }
+      console.log(`[phone] langkah ${Number(step) || 1}: ${String(action.action)} (server ${serverSteps.length})`);
+      res.json(serverSteps.length ? { ...action, server_steps: serverSteps } : action);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Model tidak menjawab' });
     }
