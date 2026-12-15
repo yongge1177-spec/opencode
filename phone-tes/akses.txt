@@ -1,0 +1,4 @@
+     Bound services:{Service[label=Horus Agent, feedbackType[FEEDBACK_GENERIC], capabilities=161, eventTypes=TYPE_WINDOW_STATE_CHANGED, notificationTimeout=100, requestA11yBtn=false]}
+     Enabled services:{{com.horus.opencode/com.horus.opencode.PhoneAgentService}}
+     Crashed services:{}
+[com.android.launcher3][com.android.systemui][com.android.launcher3][com.horus.opencode][com.android.inputmethod.latin][com.android.launcher3][com.horus.opencode]}]
