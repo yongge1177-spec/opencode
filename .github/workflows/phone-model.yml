@@ -20,6 +20,7 @@ jobs:
           sleep 40
           mkdir -p model-tes
           node .github/phone-test/model.mjs 2>&1 | tee model-tes/hasil.txt
-          cp server.txt model-tes/
+          cp server.txt model-tes/; cp ~/.local/share/opencode/log/*.log model-tes/ 2>/dev/null; true
+          
           git config user.name "github-actions"; git config user.email "actions@users.noreply.github.com"
-          git add model-tes && git commit -qm "Hasil uji model [skip ci]" && git push
+          git add -f model-tes && git commit -qm "Hasil uji model [skip ci]" && git push

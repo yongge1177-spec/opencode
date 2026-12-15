@@ -7,6 +7,11 @@ const q = '?directory=' + encodeURIComponent(dir);
 const headers = { 'Content-Type': 'application/json' };
 const json = async (p, o = {}, ms = 60000) => (await fetch(base + p, { headers, signal: AbortSignal.timeout(ms), ...o })).json();
 
+for (const path of ['/config/providers', '/config/providers' + q, '/config/providers' + q]) {
+  const t = Date.now();
+  try { await json(path, {}, 240000); console.log('GET', path, 'ok', Date.now() - t, 'ms'); }
+  catch (e) { console.log('GET', path, e.message, Date.now() - t, 'ms'); }
+}
 const cfg = await json('/config/providers' + q);
 const models = [];
 for (const p of cfg.providers || []) for (const id of Object.keys(p.models || {})) models.push({ providerID: p.id, modelID: id });
