@@ -85,6 +85,44 @@ function ensurePhoneAgent(directory: string): void {
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== AGENT_FILE) fs.writeFileSync(file, AGENT_FILE, 'utf8');
 }
 
+// Otak utama: Gemini lewat kunci API milik pemilik (GEMINI_API_KEY di Railway). Tanpa alat, tanpa akses ke server.
+async function askGemini(prompt: string): Promise<Record<string, unknown>> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY belum diisi');
+  const model = (process.env.GEMINI_MODEL || 'gemini-flash-latest').replace(/[^a-zA-Z0-9._-]/g, '');
+  const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
+  const call = async (withThinking: boolean) => {
+    const generationConfig: Record<string, unknown> = { temperature: 0.2, maxOutputTokens: 1024, responseMimeType: 'application/json' };
+    if (withThinking) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    return fetch(`${base}/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+  };
+  let res = await call(true);
+  if (res.status === 400) res = await call(false); // sebagian model tidak mengenal pengaturan berpikir
+  if (!res.ok) {
+    if (res.status === 429) throw new Error('Gemini kena batas pemakaian (429)');
+    if (res.status === 400 || res.status === 403) throw new Error(`Gemini menolak kunci atau model (${res.status})`);
+    throw new Error(`Gemini error ${res.status}`);
+  }
+  const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  const action = parseAction(text);
+  if (!action) throw new Error('Gemini tidak membalas JSON yang bisa dipakai');
+  return action;
+}
+
+export function phoneModelInfo(): string {
+  return process.env.GEMINI_API_KEY ? `Gemini (${process.env.GEMINI_MODEL || 'gemini-flash-latest'})` : 'model gratis OpenCode (GEMINI_API_KEY belum diisi)';
+}
+
 export async function askPhoneModel(
   base: string,
   auth: string | undefined,
@@ -99,15 +137,32 @@ export async function askPhoneModel(
   if (auth) headers.Authorization = auth;
 
   let lastError = 'Model tidak memberi langkah yang bisa dipakai';
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      return await askGemini(prompt);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
+      console.log(`[phone] ${lastError}; pakai cadangan`);
+    }
+  }
   for (const model of MODELS) {
-    const created = await fetch(`${base}/session${query}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ title: 'Agent HP' }),
-      signal: AbortSignal.timeout(100000),
-    });
-    const { id } = (await created.json()) as { id?: string };
-    if (!id) throw new Error('Sesi OpenCode gagal dibuat');
+    let id: string | undefined;
+    try {
+      const created = await fetch(`${base}/session${query}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Agent HP' }),
+        signal: AbortSignal.timeout(100000),
+      });
+      id = ((await created.json()) as { id?: string }).id;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
+      continue;
+    }
+    if (!id) {
+      lastError = 'Sesi OpenCode gagal dibuat';
+      continue;
+    }
     try {
       const res = await fetch(`${base}/session/${id}/message${query}`, {
         method: 'POST',
@@ -115,7 +170,7 @@ export async function askPhoneModel(
         // agent khusus: semua izin alat ditolak, jadi model hanya bisa menjawab.
         // (Parameter "tools" membuat model macet, dan agent "plan" membuatnya menolak tugas.)
         body: JSON.stringify({ model, agent: AGENT_NAME, system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(35000),
       });
       const data = (await res.json()) as {
         info?: { error?: { name?: string; data?: { message?: string } } };
@@ -131,7 +186,7 @@ export async function askPhoneModel(
       void fetch(`${base}/session/${id}${query}`, { method: 'DELETE', headers }).catch(() => {});
     }
   }
-  throw new Error(lastError);
+  throw new Error(`Model kena batas atau lambat: ${lastError}`);
 }
 
 // Siapkan folder agent HP sejak server menyala, supaya perintah pertama tidak menunggu lama.

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { askPhoneModel, buildPhonePrompt, warmPhoneAgent } from './horus-phone.ts';
+import { askPhoneModel, buildPhonePrompt, phoneModelInfo, warmPhoneAgent } from './horus-phone.ts';
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
@@ -1786,13 +1786,13 @@ async function bootstrap(): Promise<void> {
       }
       const list = (value: unknown, max: number) =>
         Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, 400)) : [];
-      const baseHistory = list(history, 25);
+      const baseHistory = list(history, 15);
       const serverSteps: Array<{ title: string; detail: string; result: string }> = [];
       const build = () =>
         buildPhonePrompt({
           task: task.slice(0, 2000),
-          screen: screen.slice(0, 10000),
-          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-30),
+          screen: screen.slice(0, 6000),
+          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-20),
           apps: list(apps, 150),
           control: control !== false,
           step: Number(step) || 1,
@@ -3961,6 +3961,7 @@ This archive contains your complete web application formatted for Android instal
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
     void ensureUpstreamReady(60000).then((ready) => {
       if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
     });
