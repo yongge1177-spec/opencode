@@ -58,6 +58,24 @@ function parseAction(text: string): Record<string, unknown> | null {
 
 const MODELS = [{ providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' }, undefined];
 
+const AGENT_NAME = 'horus-phone';
+const AGENT_FILE = `---
+description: Otak agent HP Horus. Hanya menjawab satu objek JSON, tanpa alat apa pun.
+mode: primary
+permission:
+  "*": deny
+---
+Kamu adalah otak agent HP Horus. Ikuti aturan di pesan sistem dan jawab hanya dengan satu objek JSON.
+`;
+
+// Agent proyek harus sudah ada sebelum OpenCode pertama kali membuka folder ini.
+function ensurePhoneAgent(directory: string): void {
+  const dir = path.join(directory, '.opencode', 'agent');
+  const file = path.join(dir, `${AGENT_NAME}.md`);
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== AGENT_FILE) fs.writeFileSync(file, AGENT_FILE, 'utf8');
+}
+
 export async function askPhoneModel(
   base: string,
   auth: string | undefined,
@@ -66,6 +84,7 @@ export async function askPhoneModel(
 ): Promise<Record<string, unknown>> {
   const directory = path.join(workspaceRoot, 'phone-agent');
   fs.mkdirSync(directory, { recursive: true });
+  ensurePhoneAgent(directory);
   const query = `?directory=${encodeURIComponent(directory)}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (auth) headers.Authorization = auth;
@@ -84,13 +103,14 @@ export async function askPhoneModel(
       const res = await fetch(`${base}/session/${id}/message${query}`, {
         method: 'POST',
         headers,
-        // agent 'plan' = hanya-baca, bash dan edit ditolak. (Parameter tools membuat model macet.)
-        body: JSON.stringify({ model, agent: 'plan', system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
+        // agent khusus: semua izin alat ditolak, jadi model hanya bisa menjawab.
+        // (Parameter "tools" membuat model macet, dan agent "plan" membuatnya menolak tugas.)
+        body: JSON.stringify({ model, agent: AGENT_NAME, system: SYSTEM, parts: [{ type: 'text', text: prompt }] }),
         signal: AbortSignal.timeout(90000),
       });
       const data = (await res.json()) as {
         info?: { error?: { name?: string; data?: { message?: string } } };
-        parts?: Array<{ type: string; text?: string }>;
+        parts?: Array<{ type: string; text?: string; tool?: string }>;
       };
       const text = (data.parts || []).filter((p) => p.type === 'text').map((p) => p.text || '').join('\n');
       const action = parseAction(text);
