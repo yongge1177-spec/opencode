@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { askPhoneModel, buildPhonePrompt } from './horus-phone.ts';
 import { searchMedia } from './horus-media.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1767,6 +1768,36 @@ async function bootstrap(): Promise<void> {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to extract web assets',
       });
+    }
+  });
+
+  // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
+  app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
+    try {
+      const { task, screen, history, apps, control, step } = req.body || {};
+      if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
+        res.status(400).json({ error: 'task dan screen wajib diisi' });
+        return;
+      }
+      if (!(await ensureUpstreamReady(20000))) {
+        res.status(503).json({ error: 'OpenCode belum siap, coba lagi' });
+        return;
+      }
+      const list = (value: unknown, max: number) =>
+        Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, 400)) : [];
+      const prompt = buildPhonePrompt({
+        task: task.slice(0, 2000),
+        screen: screen.slice(0, 10000),
+        history: list(history, 25),
+        apps: list(apps, 150),
+        control: control !== false,
+        step: Number(step) || 1,
+      });
+      const action = await askPhoneModel(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT, prompt);
+      console.log(`[phone] langkah ${Number(step) || 1}: ${String(action.action)}`);
+      res.json(action);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Model tidak menjawab' });
     }
   });
 
