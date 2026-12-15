@@ -113,6 +113,8 @@ function buildInitialSrc(url: string): string {
   return trimmed;
 }
 
+const isVideoUrl = (url: string) => /\.(mp4|webm)(\?|$)/i.test(url);
+
 export function ChatImageGallery({
   items,
   hintTitle,
@@ -198,6 +200,17 @@ export function ChatImageGallery({
                     {item.title || 'Buka gambar di sumber'}
                   </span>
                 </a>
+              ) : isVideoUrl(item.url) ? (
+                <video
+                  src={item.url}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onError={() => setFailedMap((prev) => ({ ...prev, [key]: true }))}
+                  className={`w-full rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-black ${
+                    isMulti ? 'aspect-[4/3]' : 'aspect-[16/10]'
+                  }`}
+                />
               ) : (
                 <button
                   type="button"

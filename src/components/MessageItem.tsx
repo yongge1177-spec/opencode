@@ -454,7 +454,7 @@ export function MessageItem({
   if (!isUser && !isStreaming && !/```horus-images|!\[[^\]]*\]\(https?:/i.test(assistantText)) {
     const seen = new Set<string>();
     for (const part of safeParts) {
-      if (part.type !== 'tool' || !(part.tool || '').toLowerCase().includes('search_images')) continue;
+      if (part.type !== 'tool' || !(part.tool || '').toLowerCase().match(/search_(images|media)/)) continue;
       const output = (part.state as { output?: unknown } | undefined)?.output;
       if (typeof output !== 'string') continue;
       const block = output.match(/```horus-images\n([\s\S]*?)```/);
