@@ -10,9 +10,9 @@ adb shell input keyevent KEYCODE_HOME
 sleep 3
 adb shell "am broadcast -n $PKG/.TestReceiver --es server http://10.0.2.2:3000"
 shot 1-ikon
-adb shell input tap 975 868; sleep 2; shot 2-menu
-adb shell input tap 810 480; sleep 4; shot 3-model
-adb shell input tap 540 2000; sleep 2; shot 4-setelah-pilih
-adb shell input tap 975 868; sleep 2; shot 5-menu-lagi
+adb shell input tap 972 948; sleep 2; shot 2-menu
+adb shell input tap 810 560; sleep 4; shot 3-model
+sleep 1; shot 4-lagi
+adb shell input tap 972 948; sleep 2; shot 5-menu-lagi
 adb logcat -d -s AndroidRuntime:E > out/crash.txt
 true
