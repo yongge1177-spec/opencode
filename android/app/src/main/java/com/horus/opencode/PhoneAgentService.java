@@ -95,6 +95,63 @@ public class PhoneAgentService extends AccessibilityService {
         prefs().edit().putBoolean("control", on).apply();
     }
 
+    String geminiKey() {
+        return prefs().getString("gemini_key", "");
+    }
+
+    void setGeminiKey(String key) {
+        prefs().edit().putString("gemini_key", key == null ? "" : key.trim()).apply();
+    }
+
+    /** Hanya 4 huruf terakhir yang ditampilkan. */
+    String maskedKey() {
+        String k = geminiKey();
+        return k.length() < 8 ? "" : "••••" + k.substring(k.length() - 4);
+    }
+
+    interface KeyCheckCallback {
+        void done(boolean ok, String message);
+    }
+
+    void checkKey(KeyCheckCallback callback) {
+        String key = geminiKey();
+        new Thread(() -> {
+            boolean ok = false;
+            String message = "Tidak bisa menghubungi server";
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(server() + "/api/phone/check-key").openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(25000);
+                c.setRequestMethod("POST");
+                c.setRequestProperty("x-gemini-key", key);
+                c.setFixedLengthStreamingMode(0);
+                c.setDoOutput(true);
+                c.getOutputStream().close();
+                int status = c.getResponseCode();
+                InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                if (in != null) {
+                    byte[] chunk = new byte[2048];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buffer.write(chunk, 0, n);
+                    in.close();
+                }
+                c.disconnect();
+                if (status == 404) {
+                    message = "Server belum punya kode terbaru (404)";
+                } else {
+                    JSONObject json = new JSONObject(buffer.toString("UTF-8"));
+                    ok = json.optBoolean("ok");
+                    message = json.optString("message", message);
+                }
+            } catch (Exception ignored) {
+            }
+            boolean finalOk = ok;
+            String finalMessage = message;
+            main.post(() -> callback.done(finalOk, finalMessage));
+        }).start();
+    }
+
     String model() {
         return prefs().getString("model", "auto");
     }
@@ -124,6 +181,7 @@ public class PhoneAgentService extends AccessibilityService {
                 HttpURLConnection c = (HttpURLConnection) new URL(server() + "/api/phone/models").openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
+                if (!geminiKey().isEmpty()) c.setRequestProperty("x-gemini-key", geminiKey());
                 if (c.getResponseCode() == 200) {
                     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                     InputStream in = c.getInputStream();
@@ -208,7 +266,7 @@ public class PhoneAgentService extends AccessibilityService {
 
                 JSONObject action;
                 try {
-                    action = post(server() + "/api/phone/step", body);
+                    action = post(server() + "/api/phone/step", body, geminiKey());
                     failures = 0;
                 } catch (Exception e) {
                     if (++failures >= 4) throw e;
@@ -731,8 +789,9 @@ public class PhoneAgentService extends AccessibilityService {
     }
 
     // ---------- jaringan ----------
-    private static JSONObject post(String address, JSONObject body) throws Exception {
+    private static JSONObject post(String address, JSONObject body, String key) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        if (key != null && !key.isEmpty()) connection.setRequestProperty("x-gemini-key", key);
         connection.setConnectTimeout(20000);
         connection.setReadTimeout(120000);
         connection.setRequestMethod("POST");
