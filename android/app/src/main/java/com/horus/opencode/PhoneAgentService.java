@@ -95,6 +95,52 @@ public class PhoneAgentService extends AccessibilityService {
         prefs().edit().putBoolean("control", on).apply();
     }
 
+    String model() {
+        return prefs().getString("model", "auto");
+    }
+
+    void setModel(String id) {
+        prefs().edit().putString("model", id).apply();
+    }
+
+    String modelLabel() {
+        switch (model()) {
+            case "gemini-flash": return "Gemini Flash";
+            case "gemini-pro": return "Gemini Pro";
+            case "opencode-free": return "Model gratis";
+            default: return "Otomatis";
+        }
+    }
+
+    interface ModelsCallback {
+        void done(JSONArray options);
+    }
+
+    /** Ambil daftar model dari server (yang belum aktif ditandai). */
+    void fetchModels(ModelsCallback callback) {
+        new Thread(() -> {
+            JSONArray list = null;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(server() + "/api/phone/models").openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                if (c.getResponseCode() == 200) {
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    InputStream in = c.getInputStream();
+                    byte[] chunk = new byte[4096];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buffer.write(chunk, 0, n);
+                    in.close();
+                    list = new JSONArray(buffer.toString("UTF-8"));
+                }
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+            JSONArray result = list;
+            if (result != null) main.post(() -> callback.done(result));
+        }).start();
+    }
+
     String server() {
         return prefs().getString("server", DEFAULT_SERVER);
     }
@@ -156,6 +202,7 @@ public class PhoneAgentService extends AccessibilityService {
                 body.put("control", isControlEnabled());
                 body.put("step", step);
                 body.put("otpReady", otp != null);
+                body.put("model", model());
                 if (step == 1) body.put("apps", new JSONArray(installedApps()));
                 body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - 25), history.size())));
 

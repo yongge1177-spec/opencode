@@ -31,6 +31,9 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -53,6 +56,7 @@ final class AgentOverlay {
     private WindowManager.LayoutParams bubbleAt;
     private final List<View> menuItems = new ArrayList<>();
     private View scrim;
+    private View modelPanel;
     private Runnable autoCollapse;
     private View panel;
     private LinearLayout chatList;
@@ -259,7 +263,7 @@ final class AgentOverlay {
 
     private void openMenu() {
         boolean left = onLeft();
-        boolean above = bubbleAt.y > px(190);
+        boolean above = bubbleAt.y > px(260);
 
         // latar gelap halus; tap di mana saja untuk menutup
         scrim = new View(service);
@@ -282,7 +286,11 @@ final class AgentOverlay {
             closeMenu();
             service.captureScreen();
         });
-        View[] items = {shot, chat}; // dari yang terdekat ke ikon
+        View model = menuPill(R.drawable.ic_model, "Model · " + service.modelLabel(), 0xFF7C3AED, () -> {
+            closeMenu();
+            openModelPicker();
+        });
+        View[] items = {shot, model, chat}; // dari yang terdekat ke ikon
         int step = px(58) + px(10);
         for (int i = 0; i < items.length; i++) {
             View item = items[i];
@@ -308,6 +316,106 @@ final class AgentOverlay {
         bubble.animate().rotation(12f).setDuration(220).start();
         autoCollapse = this::closeMenu;
         main.postDelayed(autoCollapse, 8000);
+    }
+
+    private void modelRows(LinearLayout list, JSONArray options) {
+        list.removeAllViews();
+        String current = service.model();
+        for (int i = 0; i < options.length(); i++) {
+            JSONObject o = options.optJSONObject(i);
+            if (o == null) continue;
+            String id = o.optString("id");
+            boolean enabled = o.optBoolean("enabled", true);
+            boolean selected = id.equals(current);
+            LinearLayout row = new LinearLayout(service);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(px(10), px(10), px(10), px(10));
+            row.setBackground(shape(selected ? 0xFFEAF2FF : 0xFFF7F8FA, 16));
+            row.setAlpha(enabled ? 1f : 0.5f);
+            TextView mark = text(selected ? "◉" : "○", 18, selected ? BLUE : 0xFF9CA3AF);
+            row.addView(mark);
+            LinearLayout words = new LinearLayout(service);
+            words.setOrientation(LinearLayout.VERTICAL);
+            TextView name = text(o.optString("label"), 15, INK);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            words.addView(name);
+            words.addView(text(o.optString("note"), 12, 0xFF6B7280));
+            LinearLayout.LayoutParams wordsAt = new LinearLayout.LayoutParams(0, -2, 1f);
+            wordsAt.leftMargin = px(12);
+            row.addView(words, wordsAt);
+            row.setOnClickListener(v -> {
+                if (!enabled) {
+                    Toast.makeText(service, o.optString("note"), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                service.setModel(id);
+                Toast.makeText(service, "Model: " + service.modelLabel(), Toast.LENGTH_SHORT).show();
+                closeModelPicker();
+            });
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-1, -2);
+            at.topMargin = px(8);
+            list.addView(row, at);
+        }
+    }
+
+    void openModelPicker() {
+        closeModelPicker();
+        LinearLayout card = new LinearLayout(service);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(px(16), px(14), px(16), px(16));
+        GradientDrawable white = shape(Color.WHITE, 26);
+        white.setStroke(px(1), 0x1A000000);
+        card.setBackground(white);
+        card.setElevation(px(16));
+
+        LinearLayout head = new LinearLayout(service);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("Pilih model AI", 17, INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView close = text("✕", 18, 0xFF6B7280);
+        close.setPadding(px(10), px(4), px(4), px(4));
+        close.setContentDescription("Tutup");
+        close.setOnClickListener(v -> closeModelPicker());
+        head.addView(close);
+        card.addView(head);
+
+        LinearLayout list = new LinearLayout(service);
+        list.setOrientation(LinearLayout.VERTICAL);
+        card.addView(list, new LinearLayout.LayoutParams(-1, -2));
+
+        JSONArray fallback = new JSONArray();
+        try {
+            fallback.put(new JSONObject().put("id", "auto").put("label", "Otomatis").put("note", "Gemini kalau aktif, cadangan model gratis"));
+            fallback.put(new JSONObject().put("id", "gemini-flash").put("label", "Gemini Flash").put("note", "Cepat dan hemat"));
+            fallback.put(new JSONObject().put("id", "gemini-pro").put("label", "Gemini Pro").put("note", "Lebih pintar, lebih lambat"));
+            fallback.put(new JSONObject().put("id", "opencode-free").put("label", "Model gratis").put("note", "Gratis, sering kena batas"));
+        } catch (Exception ignored) {
+        }
+        modelRows(list, fallback);
+        service.fetchModels(options -> {
+            if (modelPanel != null) modelRows(list, options);
+        });
+
+        int width = service.getResources().getDisplayMetrics().widthPixels;
+        WindowManager.LayoutParams p = params(width - px(32), WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
+        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        p.y = px(28);
+        modelPanel = card;
+        windows.addView(card, p);
+        card.setTranslationY(px(60));
+        card.setAlpha(0f);
+        card.animate().translationY(0).alpha(1f).setDuration(260).setInterpolator(new OvershootInterpolator(1.1f)).start();
+    }
+
+    void closeModelPicker() {
+        if (modelPanel != null) {
+            try {
+                windows.removeView(modelPanel);
+            } catch (Exception ignored) {
+            }
+            modelPanel = null;
+        }
     }
 
     private void closeMenu() {
@@ -700,6 +808,7 @@ final class AgentOverlay {
     void destroy() {
         setWorking(false, "");
         closeMenu();
+        closeModelPicker();
         closePanel();
         dismissConfirm();
         if (breathe != null) breathe.cancel();
