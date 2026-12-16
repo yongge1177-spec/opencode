@@ -397,6 +397,29 @@ final class AgentOverlay {
             if (modelPanel != null) modelRows(list, options);
         });
 
+        // kunci Gemini diisi di sini, disimpan di HP ini saja
+        LinearLayout keyRow = new LinearLayout(service);
+        keyRow.setGravity(Gravity.CENTER_VERTICAL);
+        keyRow.setPadding(px(12), px(10), px(12), px(10));
+        keyRow.setBackground(shape(0xFFF3EEFF, 16));
+        LinearLayout keyWords = new LinearLayout(service);
+        keyWords.setOrientation(LinearLayout.VERTICAL);
+        TextView keyTitle = text("Kunci API Gemini", 14, INK);
+        keyTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        keyWords.addView(keyTitle);
+        String saved = service.maskedKey();
+        keyWords.addView(text(saved.isEmpty() ? "Belum diisi · tap untuk mengisi" : "Tersimpan " + saved + " · tap untuk mengganti", 12, 0xFF6B7280));
+        keyRow.addView(keyWords, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView keyIcon = text("🔑", 18, INK);
+        keyRow.addView(keyIcon);
+        keyRow.setOnClickListener(v -> {
+            closeModelPicker();
+            askGeminiKey();
+        });
+        LinearLayout.LayoutParams keyAt = new LinearLayout.LayoutParams(-1, -2);
+        keyAt.topMargin = px(12);
+        card.addView(keyRow, keyAt);
+
         int width = service.getResources().getDisplayMetrics().widthPixels;
         WindowManager.LayoutParams p = params(width - px(32), WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
         p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
@@ -406,6 +429,47 @@ final class AgentOverlay {
         card.setTranslationY(px(60));
         card.setAlpha(0f);
         card.animate().translationY(0).alpha(1f).setDuration(260).setInterpolator(new OvershootInterpolator(1.1f)).start();
+    }
+
+    private void askGeminiKey() {
+        EditText input = new EditText(service);
+        input.setHint("Tempel kunci di sini");
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout box = new LinearLayout(service);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(20), px(8), px(20), 0);
+        TextView help = text("Buat kunci gratis di aistudio.google.com/apikey lalu tempel di sini. Kunci disimpan di HP ini dan dikirim ke server Horus lewat HTTPS hanya saat Horus bekerja. Isi layar yang dikirim ke Gemini bisa dipakai Google untuk meningkatkan produknya di jalur gratis.", 12, 0xFF6B7280);
+        box.addView(help);
+        box.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog.Builder builder = new AlertDialog.Builder(service, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Kunci API Gemini")
+                .setView(box)
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Simpan & tes", (d, w) -> {
+                    String key = input.getText().toString().trim();
+                    if (key.isEmpty()) {
+                        flash("Kunci kosong");
+                        return;
+                    }
+                    service.setGeminiKey(key);
+                    flash("Menguji kunci…");
+                    service.checkKey((ok, message) -> {
+                        if (!ok) service.setGeminiKey("");
+                        flash(ok ? "✓ " + message : "✕ " + message);
+                        openModelPicker();
+                    });
+                });
+        if (!service.geminiKey().isEmpty()) {
+            builder.setNeutralButton("Hapus kunci", (d, w) -> {
+                service.setGeminiKey("");
+                flash("Kunci dihapus");
+                openModelPicker();
+            });
+        }
+        AlertDialog dialog = builder.create();
+        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+        dialog.show();
     }
 
     void closeModelPicker() {

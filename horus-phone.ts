@@ -92,23 +92,41 @@ const GEMINI_NAMES: Record<string, string> = {
 };
 
 // Pilihan model yang muncul di menu ikon melayang
-export function phoneModelOptions(): Array<{ id: string; label: string; note: string; enabled: boolean }> {
-  const hasKey = Boolean(process.env.GEMINI_API_KEY);
+// Kunci dari header (diisi pemilik di menu Model di HP) dipakai per permintaan dan tidak disimpan di server.
+export function cleanGeminiKey(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{20,120}$/.test(value.trim()) ? value.trim() : undefined;
+}
+
+export async function checkGeminiKey(key: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
+    const res = await fetch(`${base}/models?pageSize=1`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(15000) });
+    if (res.ok) return { ok: true, message: 'Kunci valid' };
+    if (res.status === 429) return { ok: true, message: 'Kunci valid, tapi sedang kena batas pemakaian' };
+    if (res.status === 400 || res.status === 403) return { ok: false, message: 'Kunci ditolak Google. Cek lagi kuncinya' };
+    return { ok: false, message: `Google menjawab ${res.status}` };
+  } catch {
+    return { ok: false, message: 'Tidak bisa menghubungi Google, coba lagi' };
+  }
+}
+
+export function phoneModelOptions(userKey?: string): Array<{ id: string; label: string; note: string; enabled: boolean }> {
+  const hasKey = Boolean(userKey || process.env.GEMINI_API_KEY);
   return [
     { id: 'auto', label: 'Otomatis', note: hasKey ? 'Gemini Flash, cadangan model gratis' : 'Model gratis (Gemini belum aktif)', enabled: true },
-    { id: 'gemini-flash', label: 'Gemini Flash', note: hasKey ? 'Cepat dan hemat' : 'Belum aktif: isi GEMINI_API_KEY di Railway', enabled: hasKey },
-    { id: 'gemini-pro', label: 'Gemini Pro', note: hasKey ? 'Lebih pintar, lebih lambat' : 'Belum aktif: isi GEMINI_API_KEY di Railway', enabled: hasKey },
+    { id: 'gemini-flash', label: 'Gemini Flash', note: hasKey ? 'Cepat dan hemat' : 'Belum aktif: isi kunci Gemini di bawah', enabled: hasKey },
+    { id: 'gemini-pro', label: 'Gemini Pro', note: hasKey ? 'Lebih pintar, lebih lambat' : 'Belum aktif: isi kunci Gemini di bawah', enabled: hasKey },
     { id: 'opencode-free', label: 'Model gratis', note: 'Gratis, sering kena batas', enabled: true },
   ];
 }
 
 export function normalizePhoneModel(value: unknown): string {
-  return typeof value === 'string' && phoneModelOptions().some((o) => o.id === value) ? value : 'auto';
+  return typeof value === 'string' && ['auto', 'gemini-flash', 'gemini-pro', 'opencode-free'].includes(value) ? value : 'auto';
 }
 
-async function askGemini(prompt: string, modelName: string): Promise<Record<string, unknown>> {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('GEMINI_API_KEY belum diisi');
+async function askGemini(prompt: string, modelName: string, userKey?: string): Promise<Record<string, unknown>> {
+  const key = userKey || process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('Kunci Gemini belum diisi');
   const model = modelName.replace(/[^a-zA-Z0-9._-]/g, '');
   const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
   const call = async (withThinking: boolean) => {
@@ -149,6 +167,7 @@ export async function askPhoneModel(
   workspaceRoot: string,
   prompt: string,
   choice = 'auto',
+  userKey?: string,
 ): Promise<Record<string, unknown>> {
   const directory = path.join(workspaceRoot, 'phone-agent');
   fs.mkdirSync(directory, { recursive: true });
@@ -158,9 +177,9 @@ export async function askPhoneModel(
   if (auth) headers.Authorization = auth;
 
   let lastError = 'Model tidak memberi langkah yang bisa dipakai';
-  if (process.env.GEMINI_API_KEY && choice !== 'opencode-free') {
+  if ((userKey || process.env.GEMINI_API_KEY) && choice !== 'opencode-free') {
     try {
-      return await askGemini(prompt, GEMINI_NAMES[choice] || GEMINI_NAMES['gemini-flash']);
+      return await askGemini(prompt, GEMINI_NAMES[choice] || GEMINI_NAMES['gemini-flash'], userKey);
     } catch (err) {
       lastError = err instanceof Error ? err.message : lastError;
       console.log(`[phone] ${lastError}; pakai cadangan`);
