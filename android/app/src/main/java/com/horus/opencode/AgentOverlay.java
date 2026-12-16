@@ -318,71 +318,7 @@ final class AgentOverlay {
         main.postDelayed(autoCollapse, 8000);
     }
 
-    private JSONArray lastModelOptions;
-    private boolean localArmed;
-
-    /** Baris "Model di HP": unduh sekali (±547 MB), lalu jalan tanpa kunci dan tanpa internet. */
-    private void localRow(LinearLayout list) {
-        boolean ready = LocalModel.ready(service);
-        boolean selected = "local".equals(service.model());
-        String note;
-        if (LocalModel.downloading) note = "Mengunduh " + LocalModel.percent + "%…";
-        else if (ready) note = "Jalan di HP, tanpa kunci. Kecil, sering salah";
-        else if (!LocalModel.error.isEmpty()) note = "Gagal: " + LocalModel.error;
-        else note = "Qwen 0.5B · belum diunduh (±547 MB, pakai WiFi). Ketuk 2x";
-        LinearLayout row = new LinearLayout(service);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(px(10), px(10), px(10), px(10));
-        row.setBackground(shape(selected ? 0xFFEAF2FF : 0xFFF7F8FA, 16));
-        row.setAlpha(ready || LocalModel.downloading ? 1f : 0.8f);
-        row.addView(text(selected ? "◉" : "○", 18, selected ? BLUE : 0xFF9CA3AF));
-        LinearLayout words = new LinearLayout(service);
-        words.setOrientation(LinearLayout.VERTICAL);
-        TextView name = text("Model di HP", 15, INK);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        words.addView(name);
-        words.addView(text(note, 12, 0xFF6B7280));
-        LinearLayout.LayoutParams wordsAt = new LinearLayout.LayoutParams(0, -2, 1f);
-        wordsAt.leftMargin = px(12);
-        row.addView(words, wordsAt);
-        row.setOnClickListener(v -> {
-            if (LocalModel.downloading) {
-                Toast.makeText(service, "Masih mengunduh " + LocalModel.percent + "%", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (ready) {
-                service.setModel("local");
-                Toast.makeText(service, "Model: Model di HP", Toast.LENGTH_SHORT).show();
-                closeModelPicker();
-                return;
-            }
-            if (!localArmed) {
-                localArmed = true;
-                Toast.makeText(service, "Ketuk lagi untuk mulai mengunduh ±547 MB (disarankan WiFi)", Toast.LENGTH_LONG).show();
-                return;
-            }
-            localArmed = false;
-            LocalModel.download(service, () -> list.post(() -> {
-                if (modelPanel != null && lastModelOptions != null) modelRows(list, lastModelOptions);
-            }));
-            Toast.makeText(service, "Mulai mengunduh…", Toast.LENGTH_SHORT).show();
-            modelRows(list, lastModelOptions);
-        });
-        row.setOnLongClickListener(v -> {
-            if (!ready) return false;
-            LocalModel.delete(service);
-            if ("local".equals(service.model())) service.setModel("auto");
-            Toast.makeText(service, "Model di HP dihapus", Toast.LENGTH_SHORT).show();
-            if (lastModelOptions != null) modelRows(list, lastModelOptions);
-            return true;
-        });
-        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-1, -2);
-        at.topMargin = px(8);
-        list.addView(row, at);
-    }
-
     private void modelRows(LinearLayout list, JSONArray options) {
-        lastModelOptions = options;
         list.removeAllViews();
         String current = service.model();
         for (int i = 0; i < options.length(); i++) {
@@ -420,7 +356,6 @@ final class AgentOverlay {
             at.topMargin = px(8);
             list.addView(row, at);
         }
-        localRow(list);
     }
 
     void openModelPicker() {

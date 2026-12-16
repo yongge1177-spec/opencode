@@ -165,7 +165,6 @@ public class PhoneAgentService extends AccessibilityService {
             case "gemini-flash": return "Gemini Flash";
             case "gemini-pro": return "Gemini Pro";
             case "opencode-free": return "Model gratis";
-            case "local": return "Model di HP";
             default: return "Otomatis";
         }
     }
@@ -265,11 +264,6 @@ public class PhoneAgentService extends AccessibilityService {
                     finalText = "Layar tidak berubah setelah beberapa langkah, jadi aku berhenti dulu. Coba perintah yang lebih jelas atau kirim \"lanjut\".";
                     break;
                 }
-                boolean onPhone = "local".equals(model());
-                if (onPhone && !LocalModel.ready(this)) {
-                    finalText = "Model di HP belum diunduh. Buka ikon melayang → Model → Model di HP, lalu ketuk untuk mengunduh.";
-                    break;
-                }
                 JSONObject body = new JSONObject();
                 body.put("task", task);
                 body.put("screen", screen);
@@ -282,11 +276,7 @@ public class PhoneAgentService extends AccessibilityService {
 
                 JSONObject action;
                 try {
-                    if (onPhone) {
-                        action = LocalModel.ask(this, LocalModel.prompt(task, screen, history, isControlEnabled()));
-                    } else {
-                        action = post(server() + "/api/phone/step", body, geminiKey());
-                    }
+                    action = post(server() + "/api/phone/step", body, geminiKey());
                     failures = 0;
                 } catch (Exception e) {
                     if (++failures >= 4) throw e;
@@ -333,9 +323,7 @@ public class PhoneAgentService extends AccessibilityService {
                 if (step == MAX_STEPS) finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
             }
         } catch (Exception e) {
-            finalText = "Gagal: " + e.getMessage() + ("local".equals(model()) ? "" : "\nServer: " + server());
-        } finally {
-            if ("local".equals(model())) LocalModel.release();
+            finalText = "Gagal: " + e.getMessage() + "\nServer: " + server();
         }
         if (mine != run || finalText == null) return;
         working = false;
