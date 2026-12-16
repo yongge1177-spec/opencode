@@ -38,6 +38,7 @@ interface MessageItemProps {
   isStreaming: boolean;
   onSelectDesignChoice?: (text: string) => void;
   onStartBuildFromPlan?: () => void;
+  onRejectPlan?: (reason: string) => void;
   showBuildFromPlanButton?: boolean;
   disableInteractiveActions?: boolean;
 }
@@ -427,6 +428,7 @@ export function MessageItem({
   isStreaming,
   onSelectDesignChoice,
   onStartBuildFromPlan,
+  onRejectPlan,
   showBuildFromPlanButton = false,
   disableInteractiveActions = false,
 }: MessageItemProps) {
@@ -755,7 +757,16 @@ export function MessageItem({
 
               if (seg.language === 'horus-plan') {
                 return (
-                  <PlanCard key={idx} content={seg.content} renderBody={(body) => <MarkdownBlock text={body} />} />
+                  <PlanCard
+                    key={idx}
+                    content={seg.content}
+                    renderBody={(body) => <MarkdownBlock text={body} />}
+                    actions={
+                      showBuildFromPlanButton && onStartBuildFromPlan && onRejectPlan && !isStreaming
+                        ? { onApprove: onStartBuildFromPlan, onReject: onRejectPlan, disabled: disableInteractiveActions }
+                        : undefined
+                    }
+                  />
                 );
               }
 
@@ -960,7 +971,7 @@ export function MessageItem({
       )}
 
       {/* 1-Tap Execute Build from Plan Mode */}
-      {!isStreaming && showBuildFromPlanButton && onStartBuildFromPlan && (
+      {!isStreaming && showBuildFromPlanButton && onStartBuildFromPlan && !/```horus-plan\b/i.test(assistantText) && (
         <motion.div
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
