@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class PhoneAgentService extends AccessibilityService {
     static final String DEFAULT_SERVER = "https://opencode-production-57ac3353.up.railway.app";
-    private static final int MAX_STEPS = 150;
+    private static final int MAX_STEPS = 80;
 
     static volatile PhoneAgentService instance;
 
@@ -251,9 +251,19 @@ public class PhoneAgentService extends AccessibilityService {
         try {
             sleep(700); // tunggu panel chat tertutup
             int failures = 0;
+            String prevScreen = null;
+            int sameScreen = 0;
+            String prevName = "";
             for (int step = 1; step <= MAX_STEPS && mine == run; step++) {
                 String screen = readScreen();
                 lastScreen = screen;
+                // Hemat: layar tidak berubah berkali-kali (selain menunggu) = macet, berhenti saja.
+                if (screen.equals(prevScreen) && !prevName.equals("wait")) sameScreen++; else sameScreen = 0;
+                prevScreen = screen;
+                if (sameScreen >= 4) {
+                    finalText = "Layar tidak berubah setelah beberapa langkah, jadi aku berhenti dulu. Coba perintah yang lebih jelas atau kirim \"lanjut\".";
+                    break;
+                }
                 JSONObject body = new JSONObject();
                 body.put("task", task);
                 body.put("screen", screen);
@@ -307,6 +317,7 @@ public class PhoneAgentService extends AccessibilityService {
                 String result = perform(action, mine);
                 if (mine != run) return;
                 finishStep(mine, result.startsWith("ok"));
+                prevName = name;
                 history.add("Langkah " + step + ": " + name + " " + action.optString("target", action.optString("app", action.optString("url", action.optString("text")))) + " → " + result);
                 sleep(name.equals("open_app") || name.equals("open_url") ? 2500 : 1100);
                 if (step == MAX_STEPS) finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
