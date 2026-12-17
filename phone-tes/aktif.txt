@@ -1,0 +1,1 @@
+    topResumedActivity=ActivityRecord{c2ba8de u0 com.horus.opencode/.MainActivity t8}
