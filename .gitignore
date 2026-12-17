@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Rahasia: jangan pernah di-commit
+.apk-keystore
+*.keystore
+*.jks
+workspace/.whatsapp-auth/
+.whatsapp-auth/
