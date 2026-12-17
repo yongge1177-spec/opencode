@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -71,6 +72,24 @@ public class HorusNativePlugin extends Plugin {
             }
         } catch (Exception error) {
             call.reject("Gagal menyimpan ke folder Download", error);
+        }
+    }
+
+    /** Buka tautan https di browser HP (dipakai untuk login Google, karena WebView ditolak Google). */
+    @PluginMethod
+    public void openExternal(PluginCall call) {
+        String url = call.getString("url");
+        if (url == null || !url.startsWith("https://")) {
+            call.reject("Alamat harus https");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? "Browser tidak bisa dibuka" : e.getMessage());
         }
     }
 

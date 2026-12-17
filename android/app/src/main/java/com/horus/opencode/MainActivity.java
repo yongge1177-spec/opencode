@@ -9,6 +9,8 @@ import android.provider.Settings;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONObject;
+
 public class MainActivity extends BridgeActivity {
     private static boolean askedAgent;
 
@@ -32,6 +34,24 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(HorusNativePlugin.class);
         super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleGoogleToken(intent);
+    }
+
+    /** Token login Google dari browser (horus-auth://callback) diteruskan ke halaman app. */
+    private void handleGoogleToken(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (data == null || !"horus-auth".equals(data.getScheme())) return;
+        String idToken = data.getQueryParameter("id_token");
+        if (idToken == null || idToken.isEmpty() || getBridge() == null) return;
+        String accessToken = data.getQueryParameter("access_token");
+        String js = "window.dispatchEvent(new CustomEvent('horus-google-token',{detail:{idToken:"
+                + JSONObject.quote(idToken) + ",accessToken:" + JSONObject.quote(accessToken == null ? "" : accessToken) + "}}));";
+        getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));
     }
 
     @Override
