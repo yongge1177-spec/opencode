@@ -1,0 +1,25 @@
+/home/runner/.gemini:
+total 16
+drwxr-xr-x  4 runner runner 4096 Dec 17 04:45 .
+drwxr-x--- 14 runner runner 4096 Dec 17 04:45 ..
+drwxr-xr-x 10 runner runner 4096 Dec 17 04:46 antigravity-cli
+drwxr-xr-x  3 runner runner 4096 Dec 17 04:45 config
+
+/home/runner/.gemini/antigravity-cli:
+total 100
+drwxr-xr-x 10 runner runner  4096 Dec 17 04:46 .
+drwxr-xr-x  4 runner runner  4096 Dec 17 04:45 ..
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 brain
+drwxr-xr-x  5 runner runner  4096 Dec 17 04:45 builtin
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 cache
+lrwxrwxrwx  1 runner runner    27 Dec 17 04:45 cli.log -> log/cli-20261217_044543.log
+-rw-r--r--  1 runner runner 53248 Dec 17 04:45 conversation_summaries.db
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 conversations
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:46 crashes
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 implicit
+-rw-r--r--  1 runner runner    36 Dec 17 04:45 installation_id
+-rw-------  1 runner runner   583 Dec 17 04:45 jetski_state.pbtxt
+-rw-r--r--  1 runner runner     0 Dec 17 04:45 last_check.timestamp
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 log
+drwxr-xr-x  2 runner runner  4096 Dec 17 04:45 updater
+cat: /home/runner/.gemini/antigravity-cli/settings.json: No such file or directory
