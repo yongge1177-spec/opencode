@@ -1,0 +1,3 @@
+shim up
+[shim] POST /api/agy/v1/chat/completions stream= true tools= 0
+[shim] POST /api/agy/v1/chat/completions stream= true tools= 11

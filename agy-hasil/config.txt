@@ -1,0 +1,1 @@
+{"provider":{"antigravity":{"npm":"@ai-sdk/openai-compatible","name":"Antigravity","options":{"baseURL":"http://127.0.0.1:3000/api/agy/v1","apiKey":"***"},"models":{"agy":{"name":"Antigravity (agy)","tool_call":false,"reasoning":false,"attachment":false,"temperature":false,"limit":{"context":200000,"output":32000}}}}}}
