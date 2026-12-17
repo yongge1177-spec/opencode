@@ -1,0 +1,30 @@
+name: agy-probe
+on:
+  push:
+    branches: [claude/agy-probe]
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pasang dan intip agy
+        run: |
+          mkdir -p agy-hasil
+          { curl -fsSL https://antigravity.google/cli/install.sh | bash; } > agy-hasil/install.txt 2>&1 || true
+          export PATH="$HOME/.local/bin:$PATH"
+          { which agy; agy --version; echo ---; agy --help; } > agy-hasil/help.txt 2>&1 || true
+          { agy -p "halo" --output-format json; echo "exit=$?"; } > agy-hasil/headless.txt 2>&1 || true
+          ( timeout 25 script -qfc "agy" /dev/null < /dev/null > agy-hasil/tui.txt 2>&1 || true )
+          ( (sleep 12; printf '\r'; sleep 8) | timeout 30 script -qfc "agy" /dev/null > agy-hasil/tui-enter.txt 2>&1 || true )
+          { ls -la ~/.gemini ~/.gemini/antigravity-cli 2>&1; cat ~/.gemini/antigravity-cli/settings.json 2>&1; } > agy-hasil/files.txt 2>&1 || true
+          { agy auth --help; agy login --help; agy --help | grep -i -E "login|auth|sign"; } > agy-hasil/auth.txt 2>&1 || true
+      - name: Simpan hasil
+        run: |
+          git config user.name ci; git config user.email ci@example.com
+          git add -f agy-hasil
+          git commit -m "hasil intip agy" || true
+          git pull --rebase -q origin claude/agy-probe || true
+          git push origin HEAD:claude/agy-probe
