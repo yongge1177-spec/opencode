@@ -42,6 +42,7 @@ jobs:
           for p in d.get('all',[]):
               if p['id']=='antigravity': print('provider:', json.dumps(p)[:600])
           PY
+          curl -s -o /dev/null -w 'dari-luar=%{http_code}\n' -X POST http://127.0.0.1:3000/api/agy/v1/chat/completions -H 'x-forwarded-for: 1.2.3.4' -H 'content-type: application/json' -d '{"messages":[]}' >> ../agy-hasil/ringkas.txt
           SID=$(curl -s -X POST http://127.0.0.1:4096/session -H 'content-type: application/json' -d '{}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
           echo "session=$SID" >> ../agy-hasil/ringkas.txt
           curl -s -m 120 -X POST "http://127.0.0.1:4096/session/$SID/message" -H 'content-type: application/json' \

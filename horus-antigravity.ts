@@ -276,8 +276,8 @@ export function runAgy(prompt: string, cwd: string, signal?: AbortSignal): Promi
   });
 }
 
-/** Kunci rahasia antara OpenCode dan jalur /api/agy supaya orang luar tidak bisa memakai kuota. */
-export const AGY_SHIM_KEY = process.env.AGY_SHIM_KEY || crypto.randomBytes(24).toString('hex');
+/** Nilai tetap saja: OpenCode butuh kunci, tapi penjaganya adalah pemeriksaan "hanya dari dalam server" di bawah. */
+export const AGY_SHIM_KEY = 'agy-local';
 
 export function agyProviderConfig(port: number): string {
   return JSON.stringify({
@@ -311,8 +311,16 @@ function textOf(content: unknown): string {
   return '';
 }
 
+/**
+ * Jalur ini hanya boleh dipanggil OpenCode dari dalam server (127.0.0.1). Permintaan dari internet lewat
+ * proxy Railway datang dari alamat lain dan membawa header x-forwarded-*, jadi ditolak.
+ * (Kunci di config tidak bisa jadi penjaga karena daftar provider OpenCode menampilkannya.)
+ */
 function authorized(req: any): boolean {
-  return String(req.headers?.authorization || '') === `Bearer ${AGY_SHIM_KEY}`;
+  const addr = String(req.socket?.remoteAddress || '');
+  const local = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  const forwarded = req.headers?.['x-forwarded-for'] || req.headers?.['x-forwarded-host'] || req.headers?.['x-real-ip'];
+  return local && !forwarded;
 }
 
 export function agyModelsHandler(req: any, res: any): void {
