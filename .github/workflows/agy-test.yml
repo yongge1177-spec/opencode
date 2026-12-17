@@ -1,0 +1,66 @@
+name: agy-test
+on:
+  push:
+    branches: [claude/agy-provider]
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pasang opencode dan agy palsu
+        run: |
+          mkdir -p agy-hasil ~/.local/bin ws
+          npm i -g opencode-ai > agy-hasil/npm.txt 2>&1 || true
+          cat > ~/.local/bin/agy <<'FAKE'
+          #!/bin/bash
+          if [ "$1" = "--version" ]; then echo "1.5.32-fake"; exit 0; fi
+          if [ "$1" = "-p" ]; then
+            echo "{\"conversation_id\":\"c1\",\"status\":\"OK\",\"response\":\"JAWABAN-AGY cwd=$(pwd) panjang=${#2}\"}"; exit 0
+          fi
+          FAKE
+          chmod +x ~/.local/bin/agy
+      - name: Jalankan shim dan opencode
+        run: |
+          export WS="$PWD/ws"
+          node --experimental-strip-types .github/agy-test/shim.mjs > agy-hasil/shim.log 2>&1 &
+          sleep 2
+          export OPENCODE_CONFIG_CONTENT="$(node --experimental-strip-types .github/agy-test/config.mjs 2>/dev/null)"
+          echo "$OPENCODE_CONFIG_CONTENT" | sed 's/"apiKey":"[^"]*"/"apiKey":"***"/' > agy-hasil/config.txt
+          cd ws && (opencode serve --port 4096 --hostname 127.0.0.1 > ../agy-hasil/opencode.log 2>&1 &)
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:4096/provider >/dev/null && break; sleep 2; done
+          curl -s http://127.0.0.1:4096/provider > ../agy-hasil/provider.json
+          python3 - <<'PY' > ../agy-hasil/ringkas.txt
+          import json
+          d=json.load(open('../agy-hasil/provider.json'))
+          print('connected:', d.get('connected'))
+          for p in d.get('all',[]):
+              if p['id']=='antigravity': print('provider:', json.dumps(p)[:600])
+          PY
+          SID=$(curl -s -X POST http://127.0.0.1:4096/session -H 'content-type: application/json' -d '{}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+          echo "session=$SID" >> ../agy-hasil/ringkas.txt
+          curl -s -m 120 -X POST "http://127.0.0.1:4096/session/$SID/message" -H 'content-type: application/json' \
+            -d '{"model":{"providerID":"antigravity","modelID":"agy"},"parts":[{"type":"text","text":"buat file a.txt"}]}' > ../agy-hasil/pesan.json
+          python3 - <<'PY' >> ../agy-hasil/ringkas.txt
+          import json
+          try:
+            d=json.load(open('../agy-hasil/pesan.json'))
+            print('error:', json.dumps(d.get('info',{}).get('error'))[:400])
+            for p in d.get('parts',[]):
+              if p.get('type')=='text': print('TEKS:', p['text'][:300])
+          except Exception as e: print('gagal baca', e)
+          PY
+          tail -30 ../agy-hasil/opencode.log > ../agy-hasil/opencode-tail.txt
+      - name: Simpan hasil
+        if: always()
+        run: |
+          git config user.name ci; git config user.email ci@example.com
+          git add -f agy-hasil
+          git commit -m "hasil uji agy provider" || true
+          git pull --rebase -q origin claude/agy-provider || true
+          git push origin HEAD:claude/agy-provider
