@@ -1,9 +1,10 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 export type BrandId =
   | 'openai'
   | 'anthropic'
   | 'google'
+  | 'antigravity'
   | 'github-copilot'
   | 'deepseek'
   | 'qwen'
@@ -29,6 +30,7 @@ const BRAND_META: Record<BrandId, BrandMeta> = {
   openai: { id: 'openai', label: 'OpenAI' },
   anthropic: { id: 'anthropic', label: 'Claude' },
   google: { id: 'google', label: 'Gemini' },
+  antigravity: { id: 'antigravity', label: 'Antigravity' },
   'github-copilot': { id: 'github-copilot', label: 'GitHub Copilot' },
   deepseek: { id: 'deepseek', label: 'DeepSeek' },
   qwen: { id: 'qwen', label: 'Qwen' },
@@ -55,7 +57,8 @@ export function detectProviderBrand(providerID: string): BrandId {
   if (p.includes('github-copilot') || p.includes('copilot')) return 'github-copilot';
   if (p.includes('openai') || p.includes('pollinations')) return 'openai';
   if (p.includes('anthropic') || p.includes('claude')) return 'anthropic';
-  if (p.includes('google') || p.includes('gemini') || p.includes('antigravity') || p.includes('agy')) return 'google';
+  if (p.includes('antigravity') || p === 'agy') return 'antigravity';
+  if (p.includes('google') || p.includes('gemini')) return 'google';
   if (p.includes('deepseek')) return 'deepseek';
   if (p.includes('qwen') || p.includes('alibaba')) return 'qwen';
   if (p.includes('mistral')) return 'mistral';
@@ -75,7 +78,8 @@ export function detectProviderBrand(providerID: string): BrandId {
 export function detectModelBrand(providerID: string, modelID: string, modelName?: string): BrandId {
   const text = `${modelID || ''} ${modelName || ''}`.toLowerCase();
   if (text.includes('claude')) return 'anthropic';
-  if (text.includes('gemini') || text.includes('gemma') || text.includes('antigravity') || text.includes('agy')) return 'google';
+  if (text.includes('antigravity') || /\bagy\b/.test(text)) return 'antigravity';
+  if (text.includes('gemini') || text.includes('gemma')) return 'google';
   if (/\bgpt\b|gpt-|o1-|o3-|o4-|codex|chatgpt|luna|openai-fast/.test(text)) return 'openai';
   if (text.includes('grok')) return 'grok';
   if (text.includes('deepseek')) return 'deepseek';
@@ -96,11 +100,31 @@ interface BrandLogoProps {
   className?: string;
 }
 
+/**
+ * Ikon Antigravity. Kalau file public/assets/brands/antigravity.svg ada, itu yang dipakai (taruh logo resmi di sana).
+ * Kalau tidak ada, tampil lambang sederhana bawaan app.
+ */
+function AntigravityMark({ className }: { className?: string }) {
+  const [missing, setMissing] = useState(false);
+  if (!missing) {
+    return <img src="/assets/brands/antigravity.svg" alt="" className={className} onError={() => setMissing(true)} />;
+  }
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="none">
+      <path d="M3.5 19C7 10.5 12 6 20.5 5.5" stroke="#7C5CFF" strokeWidth="2.4" strokeLinecap="round" />
+      <circle cx="18.2" cy="6.8" r="2.6" fill="#F59E0B" />
+    </svg>
+  );
+}
+
 export function BrandLogo({ brand, className = 'h-5 w-5' }: BrandLogoProps) {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
 
   switch (brand) {
+    case 'antigravity':
+      return <AntigravityMark className={className} />;
+
     case 'openai':
       return (
         <svg viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={className} aria-hidden="true">

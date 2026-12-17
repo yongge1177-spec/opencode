@@ -4600,7 +4600,7 @@ This archive contains your complete web application formatted for Android instal
     }
   }
 
-  function resolveOAuthRedirectUri(provider: OAuthProviderId, reqOriginQuery?: unknown): string {
+  function resolveOAuthRedirectUri(provider: OAuthProviderId, reqOriginQuery?: unknown, req?: express.Request): string {
     const envBase = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
     if (envBase) {
       return `${envBase}/api/oauth/${provider}/callback`;
@@ -4609,7 +4609,10 @@ This archive contains your complete web application formatted for Android instal
       try {
         const parsed = new URL(reqOriginQuery.trim());
         if (
-          (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
+          (parsed.protocol === 'https:' &&
+            (parsed.hostname.endsWith('.run.app') ||
+              parsed.hostname.endsWith('.ai.studio') ||
+              parsed.hostname.endsWith('.up.railway.app'))) ||
           parsed.hostname === 'localhost' ||
           parsed.hostname === '127.0.0.1'
         ) {
@@ -4618,6 +4621,12 @@ This archive contains your complete web application formatted for Android instal
       } catch {
         // fallback below
       }
+    }
+    // Tanpa APP_URL: pakai alamat yang dipakai pemilik untuk membuka app (bukan localhost, yang tidak bisa dibuka dari HP).
+    const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+    const proto = String(req?.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim();
+    if (host && !/^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(host)) {
+      return `${proto === 'http' ? 'https' : proto}://${host}/api/oauth/${provider}/callback`;
     }
     return `http://localhost:${PORT}/api/oauth/${provider}/callback`;
   }
@@ -4681,7 +4690,7 @@ This archive contains your complete web application formatted for Android instal
       return;
     }
 
-    const redirectUri = resolveOAuthRedirectUri(meta.id, req.query.origin);
+    const redirectUri = resolveOAuthRedirectUri(meta.id, req.query.origin, req);
     const clientId = (process.env[meta.clientIdEnv] || '').trim();
     const clientSecret = (process.env[meta.clientSecretEnv] || '').trim();
 
