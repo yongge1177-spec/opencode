@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { askPhoneModel, buildPhonePrompt, checkGeminiKey, cleanGeminiKey, normalizePhoneModel, phoneModelInfo, phoneModelOptions, warmPhoneAgent } from './horus-phone.ts';
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
+import { agyStatus, ensureAgy } from './horus-antigravity.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1773,6 +1774,15 @@ async function bootstrap(): Promise<void> {
   });
 
   // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
+  app.get('/api/antigravity/status', async (_req, res) => {
+    res.json(await agyStatus());
+  });
+
+  app.post('/api/antigravity/install', (_req, res) => {
+    void ensureAgy();
+    res.json({ started: true });
+  });
+
   app.get('/api/phone/models', (req, res) => {
     res.json(phoneModelOptions(cleanGeminiKey(req.header('x-gemini-key'))));
   });
@@ -3987,6 +3997,7 @@ This archive contains your complete web application formatted for Android instal
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT}`);
     console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
+    void ensureAgy();
     void ensureUpstreamReady(60000).then((ready) => {
       if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
     });
