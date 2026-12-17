@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
 import { BrandLogo, detectProviderBrand } from './BrandLogo';
+import { AntigravityCard } from './AntigravityCard';
 
 interface ProvidersTabProps {
   providerData: ProviderListResponse | null;
@@ -568,6 +569,7 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <AntigravityCard onConnected={onProvidersUpdated} />
       {/* Feedback Banners */}
       <AnimatePresence>
         {oauthMessage && (

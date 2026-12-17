@@ -2,7 +2,16 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { askPhoneModel, buildPhonePrompt, checkGeminiKey, cleanGeminiKey, normalizePhoneModel, phoneModelInfo, phoneModelOptions, warmPhoneAgent } from './horus-phone.ts';
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
-import { agyStatus, ensureAgy } from './horus-antigravity.ts';
+import {
+  agyChatHandler,
+  agyModelsHandler,
+  agyProviderConfig,
+  agyStatus,
+  cancelAgyLogin,
+  ensureAgy,
+  startAgyLogin,
+  submitAgyCode,
+} from './horus-antigravity.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -130,6 +139,7 @@ async function startOpencodeServer(): Promise<void> {
       env: {
         ...process.env,
         OPENCODE_ENABLE_EXA: '1',
+        OPENCODE_CONFIG_CONTENT: agyProviderConfig(PORT),
         HORUS_API_BASE: `http://127.0.0.1:${PORT}`,
       },
       stdio: 'inherit',
@@ -1774,8 +1784,29 @@ async function bootstrap(): Promise<void> {
   });
 
   // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
-  app.get('/api/antigravity/status', async (_req, res) => {
-    res.json(await agyStatus());
+  app.get('/api/antigravity/status', async (req, res) => {
+    res.json(await agyStatus(req.query.check === '1'));
+  });
+
+  app.post('/api/antigravity/login/start', async (_req, res) => {
+    const result = await startAgyLogin();
+    res.status(result.error ? 502 : 200).json(result);
+  });
+
+  app.post('/api/antigravity/login/code', express.json({ limit: '20kb' }), async (req, res) => {
+    const result = await submitAgyCode(String(req.body?.code ?? ''));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/antigravity/login/cancel', (_req, res) => {
+    cancelAgyLogin();
+    res.json({ ok: true });
+  });
+
+  // Jalur gaya OpenAI untuk OpenCode, dijaga kunci rahasia internal.
+  app.get('/api/agy/v1/models', agyModelsHandler);
+  app.post('/api/agy/v1/chat/completions', express.json({ limit: '8mb' }), (req, res) => {
+    void agyChatHandler(req, res, WORKSPACE_ROOT);
   });
 
   app.post('/api/antigravity/install', (_req, res) => {
