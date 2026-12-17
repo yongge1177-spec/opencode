@@ -1,0 +1,61 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "Workspace project record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title"]
+    },
+    "WaProject": {
+      "title": "WaProject",
+      "description": "WhatsApp AI-managed client project order",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "buyerPhone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "projectName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "features": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "proses", "selesai"] },
+        "cloudflareUrl": { "type": "string", "maxLength": 500 },
+        "hostingStatus": { "type": "string", "enum": ["belum", "sudah"] },
+        "hostingUrl": { "type": "string", "maxLength": 500 },
+        "zipSent": { "type": "boolean" },
+        "clientApprovedFinal": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "buyerName",
+        "buyerPhone",
+        "projectName",
+        "features",
+        "status",
+        "hostingStatus",
+        "zipSent",
+        "clientApprovedFinal",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Workspace projects owned by signed-in user"
+    },
+    "/wa_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/WaProject" },
+      "description": "WhatsApp client project orders synced to dashboard"
+    }
+  }
+}

@@ -58,6 +58,7 @@ export interface ModelOption {
 }
 
 export const LOCAL_QWEN_MODEL_KEY = 'local/qwen3-4b-q4_k_m';
+export const ANTIGRAVITY_MODEL_KEY = 'google/antigravity-preview-09-2026';
 
 const LOCAL_QWEN_MODEL: ModelOption = {
   providerID: 'local',
@@ -82,15 +83,78 @@ const LOCAL_QWEN_MODEL: ModelOption = {
   },
 };
 
+const ANTIGRAVITY_MODEL: ModelOption = {
+  providerID: 'google',
+  providerName: 'Google Antigravity',
+  providerBrand: 'google',
+  modelID: 'antigravity-preview-09-2026',
+  modelName: 'Antigravity Agent (agy CLI)',
+  brand: 'google',
+  connected: true,
+  isFree: false,
+  status: 'agent-remote',
+  contextLimit: 1_000_000,
+  capabilities: {
+    reasoning: true,
+    attachment: true,
+    toolcall: true,
+    text: true,
+    image: true,
+    pdf: true,
+    audio: false,
+    video: false,
+  },
+};
+
 const OPENCODE_BASE_URL =
   typeof window !== 'undefined'
     ? `${window.location.origin}/api/opencode`
     : 'http://127.0.0.1:3000/api/opencode';
 
+const OPENCODE_SLOT_STORAGE_KEY = 'horus-opencode-slot';
+export const OPENCODE_TOTAL_SLOTS = 10;
+
+export function getActiveOpencodeSlot(): number {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const raw = Number(window.localStorage.getItem(OPENCODE_SLOT_STORAGE_KEY) || '1');
+    if (Number.isFinite(raw)) {
+      const slot = Math.trunc(raw);
+      if (slot >= 1 && slot <= OPENCODE_TOTAL_SLOTS) return slot;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 1;
+}
+
+export function setActiveOpencodeSlot(slot: number): number {
+  const normalized = Math.min(OPENCODE_TOTAL_SLOTS, Math.max(1, Math.trunc(Number(slot) || 1)));
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(OPENCODE_SLOT_STORAGE_KEY, String(normalized));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return normalized;
+}
+
+function opencodeSlotFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const slot = String(getActiveOpencodeSlot());
+  const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+  if (!headers.has('x-opencode-slot')) {
+    headers.set('x-opencode-slot', slot);
+  }
+  return globalThis.fetch(input, {
+    ...init,
+    headers,
+  });
+}
+
 export const opencode = createOpencodeClient({
   baseUrl: OPENCODE_BASE_URL,
-  fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
-    globalThis.fetch(input, init)) as unknown as typeof globalThis.fetch,
+  fetch: opencodeSlotFetch as unknown as typeof globalThis.fetch,
 });
 
 function speedRank(modelID: string): number {
@@ -103,9 +167,9 @@ function speedRank(modelID: string): number {
 }
 
 export function extractModelOptions(providerData: ProviderListResponse | null): ModelOption[] {
-  if (!providerData) return [LOCAL_QWEN_MODEL];
+  if (!providerData) return [LOCAL_QWEN_MODEL, ANTIGRAVITY_MODEL];
+  const options: ModelOption[] = [LOCAL_QWEN_MODEL, ANTIGRAVITY_MODEL];
   const connectedSet = new Set(providerData.connected || []);
-  const options: ModelOption[] = [LOCAL_QWEN_MODEL];
 
   for (const provider of providerData.all || []) {
     const isConnected = connectedSet.has(provider.id);
@@ -230,7 +294,7 @@ function buildDirectoryQuery(directory?: string | null): string {
 }
 
 export async function listPendingQuestions(directory?: string | null): Promise<PendingQuestionRequest[]> {
-  const res = await fetch(`${OPENCODE_BASE_URL}/question${buildDirectoryQuery(directory)}`);
+  const res = await opencodeSlotFetch(`${OPENCODE_BASE_URL}/question${buildDirectoryQuery(directory)}`);
   if (!res.ok) return [];
   const data = (await res.json()) as unknown;
   return Array.isArray(data) ? (data as PendingQuestionRequest[]) : [];
@@ -241,7 +305,7 @@ export async function replyToQuestion(
   answers: string[][],
   directory?: string | null,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await opencodeSlotFetch(
     `${OPENCODE_BASE_URL}/question/${encodeURIComponent(requestID)}/reply${buildDirectoryQuery(directory)}`,
     {
       method: 'POST',
@@ -256,7 +320,7 @@ export async function replyToQuestion(
 }
 
 export async function rejectQuestion(requestID: string, directory?: string | null): Promise<void> {
-  const res = await fetch(
+  const res = await opencodeSlotFetch(
     `${OPENCODE_BASE_URL}/question/${encodeURIComponent(requestID)}/reject${buildDirectoryQuery(directory)}`,
     { method: 'POST' },
   );
@@ -267,7 +331,7 @@ export async function rejectQuestion(requestID: string, directory?: string | nul
 }
 
 export async function listPendingPermissions(directory?: string | null): Promise<PendingPermissionRequest[]> {
-  const res = await fetch(`${OPENCODE_BASE_URL}/permission${buildDirectoryQuery(directory)}`);
+  const res = await opencodeSlotFetch(`${OPENCODE_BASE_URL}/permission${buildDirectoryQuery(directory)}`);
   if (!res.ok) return [];
   const data = (await res.json()) as unknown;
   return Array.isArray(data) ? (data as PendingPermissionRequest[]) : [];
@@ -279,7 +343,7 @@ export async function replyToPermission(
   message?: string,
   directory?: string | null,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await opencodeSlotFetch(
     `${OPENCODE_BASE_URL}/permission/${encodeURIComponent(requestID)}/reply${buildDirectoryQuery(directory)}`,
     {
       method: 'POST',
@@ -292,3 +356,158 @@ export async function replyToPermission(
     throw new Error(errText || `Gagal mengirim izin (${res.status})`);
   }
 }
+
+export interface OpencodePoolSlot {
+  id: number;
+  slug: string;
+  name: string;
+  role: string;
+  port: number;
+  status: 'ready' | 'starting' | 'standby';
+  phase: 'standby' | 'downloading' | 'booting' | 'ready' | 'retrying';
+  error: string | null;
+  pid: number | null;
+  installed: boolean;
+  dbExists: boolean;
+  dbSizeBytes: number;
+  dataDir: string;
+  lastUsedAt: number;
+  uptimeMs: number;
+  tunnelMode: 'auto' | 'custom' | 'off';
+  tunnelUrl: string | null;
+  customTunnelUrl: string | null;
+  tunnelStatus: 'connected' | 'starting' | 'offline' | 'error';
+  tunnelLatencyMs: number | null;
+  tunnelError: string | null;
+  lastTunnelPingAt?: number | null;
+  tunnelKeepAliveActive?: boolean;
+}
+
+export interface OpencodePoolSummary {
+  totalSlots: number;
+  installedCount: number;
+  activeRunningCount: number;
+  activeTunnelCount: number;
+  keepAliveIntervalSec?: number;
+  maxHotSlots: number;
+  freeMemMb: number;
+  totalMemMb: number;
+  slots: OpencodePoolSlot[];
+}
+
+export async function fetchOpencodePool(): Promise<OpencodePoolSummary> {
+  const res = await globalThis.fetch('/api/opencode-pool');
+  if (!res.ok) {
+    throw new Error(`Gagal memuat OpenCode pool (${res.status})`);
+  }
+  return (await res.json()) as OpencodePoolSummary;
+}
+
+export async function startOpencodeSlotApi(slot: number): Promise<{ ok: boolean; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/start`, { method: 'POST' });
+  const data = (await res.json()) as { ok: boolean; pool: OpencodePoolSummary };
+  return data;
+}
+
+export async function stopOpencodeSlotApi(slot: number): Promise<{ ok: boolean; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/stop`, { method: 'POST' });
+  return (await res.json()) as { ok: boolean; pool: OpencodePoolSummary };
+}
+
+export async function restartOpencodeSlotApi(slot: number): Promise<{ ok: boolean; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/restart`, { method: 'POST' });
+  return (await res.json()) as { ok: boolean; pool: OpencodePoolSummary };
+}
+
+export async function startOpencodeSlotTunnelApi(
+  slot: number,
+  refresh = false,
+): Promise<{ ok: boolean; tunnelUrl?: string | null; error?: string; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/tunnel/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh }),
+  });
+  return (await res.json()) as { ok: boolean; tunnelUrl?: string | null; error?: string; pool: OpencodePoolSummary };
+}
+
+export async function stopOpencodeSlotTunnelApi(
+  slot: number,
+): Promise<{ ok: boolean; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/tunnel/stop`, { method: 'POST' });
+  return (await res.json()) as { ok: boolean; pool: OpencodePoolSummary };
+}
+
+export async function setOpencodeSlotTunnelUrlApi(
+  slot: number,
+  url: string,
+): Promise<{ ok: boolean; latencyMs?: number; error?: string; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch(`/api/opencode-pool/${slot}/tunnel/custom`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  return (await res.json()) as { ok: boolean; latencyMs?: number; error?: string; pool: OpencodePoolSummary };
+}
+
+export async function startAllSlotTunnelsApi(): Promise<{ ok: boolean; pool: OpencodePoolSummary }> {
+  const res = await globalThis.fetch('/api/opencode-pool/tunnels/start-all', { method: 'POST' });
+  return (await res.json()) as { ok: boolean; pool: OpencodePoolSummary };
+}
+
+export async function keepaliveOpencodePoolApi(): Promise<{
+  ok: boolean;
+  activeTunnelCount: number;
+  activeRunningCount: number;
+}> {
+  const res = await globalThis.fetch('/api/opencode-pool/keepalive', { method: 'POST' });
+  return (await res.json()) as { ok: boolean; activeTunnelCount: number; activeRunningCount: number };
+}
+
+export interface RemoteOpencodeConnectorStatus {
+  active: boolean;
+  mode: 'remote' | 'local';
+  url: string;
+  label: string;
+  lastLatencyMs: number | null;
+  healthy: boolean;
+  error: string | null;
+  updatedAt: string | null;
+}
+
+export async function fetchOpencodeConnector(): Promise<RemoteOpencodeConnectorStatus> {
+  const res = await globalThis.fetch('/api/opencode-connector');
+  if (!res.ok) {
+    throw new Error(`Gagal memuat status konektor (${res.status})`);
+  }
+  return (await res.json()) as RemoteOpencodeConnectorStatus;
+}
+
+export async function testOpencodeConnectorApi(
+  url: string,
+): Promise<{ ok: boolean; latencyMs: number; version?: string; error?: string }> {
+  const res = await globalThis.fetch('/api/opencode-connector/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  return (await res.json()) as { ok: boolean; latencyMs: number; version?: string; error?: string };
+}
+
+export async function connectRemoteOpencodeApi(
+  url: string,
+  label?: string,
+): Promise<{ ok: boolean; latencyMs?: number; version?: string; error?: string }> {
+  const res = await globalThis.fetch('/api/opencode-connector/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, label }),
+  });
+  return (await res.json()) as { ok: boolean; latencyMs?: number; version?: string; error?: string };
+}
+
+export async function disconnectRemoteOpencodeApi(): Promise<{ ok: boolean }> {
+  const res = await globalThis.fetch('/api/opencode-connector/disconnect', { method: 'POST' });
+  return (await res.json()) as { ok: boolean };
+}
+

@@ -1206,3 +1206,141 @@ export async function searchInternetImages(
 
   return combined;
 }
+
+export interface WebsiteCrawlPage {
+  url: string;
+  title: string;
+  depth: number;
+  status: number;
+  contentType: string;
+  linksCount: number;
+  imagesCount: number;
+  headings: string[];
+  htmlSnippet: string;
+}
+
+export interface WebsiteCrawlReport {
+  startUrl: string;
+  domain: string;
+  totalPages: number;
+  pages: WebsiteCrawlPage[];
+  allAssets: ExtractedAssetItem[];
+  sitemap: Array<{ url: string; title: string; depth: number }>;
+}
+
+export async function crawlWebsite(
+  rawUrl: string,
+  options?: { maxPages?: number; maxDepth?: number },
+): Promise<WebsiteCrawlReport> {
+  const startParsed = await assertPublicWebUrl(rawUrl);
+  const startUrl = startParsed.toString();
+  const baseDomain = startParsed.hostname.toLowerCase();
+  const maxPages = Math.min(options?.maxPages ?? 12, 25);
+  const maxDepth = Math.min(options?.maxDepth ?? 2, 3);
+
+  const visited = new Set<string>();
+  const queue: Array<{ url: string; depth: number }> = [{ url: startUrl, depth: 0 }];
+  const pages: WebsiteCrawlPage[] = [];
+  const allAssets: ExtractedAssetItem[] = [];
+  const assetSeen = new Set<string>();
+
+  while (queue.length > 0 && pages.length < maxPages) {
+    const item = queue.shift();
+    if (!item) break;
+    const { url, depth } = item;
+    const norm = url.split('#')[0].replace(/\/$/, '');
+    if (visited.has(norm)) continue;
+    visited.add(norm);
+
+    try {
+      const fetched = await fetchWithSafeRedirects(url, { timeoutMs: 10000, maxBytes: 5 * 1024 * 1024 });
+      if (fetched.status >= 400) continue;
+      const html = fetched.buffer.toString('utf8');
+      const $ = cheerio.load(html);
+      const title = $('title').first().text().replace(/\s+/g, ' ').trim() || url;
+
+      const headings: string[] = [];
+      $('h1, h2').each((_i, el) => {
+        const t = $(el).text().replace(/\s+/g, ' ').trim();
+        if (t && headings.length < 8) headings.push(t);
+      });
+
+      const pageLinks: string[] = [];
+      $('a[href]').each((_i, el) => {
+        const href = $(el).attr('href');
+        const abs = resolveAbsUrl(href, fetched.finalUrl);
+        if (!abs) return;
+        try {
+          const p = new URL(abs);
+          if (p.hostname.toLowerCase().endsWith(baseDomain) && !/^(mailto|tel|javascript):/i.test(abs)) {
+            const cleanAbs = abs.split('#')[0].replace(/\/$/, '');
+            if (!visited.has(cleanAbs) && !pageLinks.includes(cleanAbs)) {
+              pageLinks.push(cleanAbs);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      });
+
+      const pageImages: ExtractedAssetItem[] = [];
+      const pushPageAsset = (raw: string | null | undefined, cat: ExtractedAssetItem['category'], src: string) => {
+        const abs = resolveAbsUrl(raw ?? undefined, fetched.finalUrl);
+        if (!abs) return;
+        if (assetSeen.has(abs)) return;
+        assetSeen.add(abs);
+        const assetItem: ExtractedAssetItem = {
+          url: abs,
+          category: cat,
+          source: src,
+          suggestedFilename: suggestFilenameFromUrl(abs, cat, 'png', allAssets.length),
+        };
+        allAssets.push(assetItem);
+        pageImages.push(assetItem);
+      };
+
+      $('img').each((_i, el) => {
+        pushPageAsset($(el).attr('src'), 'image', 'img');
+      });
+      $('link[rel*="icon"]').each((_i, el) => {
+        pushPageAsset($(el).attr('href'), 'icon', 'favicon');
+      });
+
+      pages.push({
+        url: fetched.finalUrl,
+        title,
+        depth,
+        status: fetched.status,
+        contentType: fetched.contentType,
+        linksCount: pageLinks.length,
+        imagesCount: pageImages.length,
+        headings,
+        htmlSnippet: html.slice(0, 3000),
+      });
+
+      if (depth < maxDepth) {
+        for (const link of pageLinks) {
+          if (pages.length + queue.length >= maxPages) break;
+          const linkNorm = link.split('#')[0].replace(/\/$/, '');
+          if (!visited.has(linkNorm)) {
+            queue.push({ url: link, depth: depth + 1 });
+          }
+        }
+      }
+    } catch {
+      // skip failed page
+    }
+  }
+
+  const sitemap = pages.map((p) => ({ url: p.url, title: p.title, depth: p.depth }));
+
+  return {
+    startUrl,
+    domain: baseDomain,
+    totalPages: pages.length,
+    pages,
+    allAssets: allAssets.slice(0, 100),
+    sitemap,
+  };
+}
+

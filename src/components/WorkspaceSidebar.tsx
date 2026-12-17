@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Box,
   ChevronDown,
   ChevronsLeft,
+  ClipboardList,
   Cpu,
   Eye,
   Layers,
+  Loader2,
+  MessageCircle,
   Plug,
   Search,
+  Server,
+  Smartphone,
   SquarePen,
   Trash2,
 } from 'lucide-react';
@@ -30,11 +34,14 @@ interface WorkspaceSidebarProps {
   onDeleteSession: (id: string) => void;
   onOpenWorkspaceTab: (tab: WorkspaceTab) => void;
   onOpenPlugins: () => void;
-  onOpen3DLab: () => void;
+  onOpenAcode: () => void;
+  onOpenOpencodePool: () => void;
+  activeOpencodeSlot: number;
   artifactCount: number;
   previewCount: number;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  busySessionIds?: Record<string, boolean>;
 }
 
 export function WorkspaceSidebar({
@@ -47,11 +54,14 @@ export function WorkspaceSidebar({
   onDeleteSession,
   onOpenWorkspaceTab,
   onOpenPlugins,
-  onOpen3DLab,
+  onOpenAcode,
+  onOpenOpencodePool,
+  activeOpencodeSlot,
   artifactCount,
   previewCount,
   theme,
   onToggleTheme,
+  busySessionIds,
 }: WorkspaceSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [conversationsOpen, setConversationsOpen] = useState(true);
@@ -65,22 +75,26 @@ export function WorkspaceSidebar({
   const [navCardsExpanded, setNavCardsExpanded] = useState(false);
 
   const navCards: {
-    id: WorkspaceTab | 'plugins' | '3d-lab';
+    id: WorkspaceTab | 'plugins' | 'acode' | 'opencode-pool';
     label: string;
     icon: typeof Eye;
-    badge?: number;
+    badge?: number | string;
     isPlugin?: boolean;
-    is3D?: boolean;
+    isAcode?: boolean;
+    isOpencodePool?: boolean;
   }[] = [
-    { id: '3d-lab', label: '3D Asset Lab', icon: Box, is3D: true },
+    { id: 'whatsapp', label: 'Tautan WhatsApp', icon: MessageCircle },
+    { id: 'dashboard', label: 'Dashboard Proyek', icon: ClipboardList },
+    { id: 'acode', label: 'Koneksi Acode', icon: Smartphone, isAcode: true },
+    { id: 'opencode-pool', label: '10 Engine OpenCode', icon: Server, badge: `#${activeOpencodeSlot}`, isOpencodePool: true },
     { id: 'plugins', label: 'Plugin', icon: Plug, isPlugin: true },
     { id: 'preview', label: 'Preview', icon: Eye, badge: previewCount > 0 ? previewCount : undefined },
     { id: 'artifacts', label: 'Artifacts', icon: Layers, badge: artifactCount > 0 ? artifactCount : undefined },
     { id: 'providers', label: 'Providers', icon: Cpu },
   ];
 
-  const mainNavCards = navCards.slice(0, 2);
-  const extraNavCards = navCards.slice(2);
+  const mainNavCards = navCards.slice(0, 4);
+  const extraNavCards = navCards.slice(4);
 
   const mainCardVariants = {
     hidden: { opacity: 0, x: -48, scale: 0.94 },
@@ -97,7 +111,6 @@ export function WorkspaceSidebar({
     variants: typeof mainCardVariants | typeof extraCardVariants,
   ) => {
     const Icon = card.icon;
-    const isGoldLab = Boolean(card.is3D);
     return (
       <motion.button
         key={card.id}
@@ -108,33 +121,19 @@ export function WorkspaceSidebar({
         onClick={() => {
           if (card.isPlugin) {
             onOpenPlugins();
-          } else if (card.is3D) {
-            onOpen3DLab();
+          } else if (card.isAcode) {
+            onOpenAcode();
+          } else if (card.isOpencodePool) {
+            onOpenOpencodePool();
           } else {
             onOpenWorkspaceTab(card.id as WorkspaceTab);
           }
           onClose();
         }}
-        className={
-          isGoldLab
-            ? 'flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-amber-400/75 dark:border-amber-400/45 bg-gradient-to-r from-[#FDE68A] via-[#FCD34D] to-[#FBBF24] dark:from-amber-500/25 dark:via-yellow-500/20 dark:to-amber-600/25 px-4 py-3 text-left shadow-[0_6px_18px_rgba(245,158,11,0.22)] dark:shadow-[0_6px_20px_rgba(245,158,11,0.14)] transition-all hover:brightness-[1.03] dark:hover:border-amber-300/70'
-            : 'flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/90 border border-transparent dark:border-zinc-800/70 px-4 py-3 text-left transition-colors hover:bg-zinc-200/70 dark:hover:bg-zinc-800/90 shadow-2xs'
-        }
+        className="flex min-h-[48px] w-full items-center justify-between rounded-2xl bg-[#F7F7F8] dark:bg-zinc-900/90 border border-transparent dark:border-zinc-800/70 px-4 py-3 text-left transition-colors hover:bg-zinc-200/70 dark:hover:bg-zinc-800/90 shadow-2xs"
       >
-        <span
-          className={
-            isGoldLab
-              ? 'flex items-center gap-3.5 text-[15px] font-semibold text-amber-950 dark:text-amber-200'
-              : 'flex items-center gap-3.5 text-[15px] font-medium text-zinc-900 dark:text-zinc-100'
-          }
-        >
-          <Icon
-            className={
-              isGoldLab
-                ? 'h-5 w-5 text-amber-900 dark:text-amber-300'
-                : 'h-5 w-5 text-zinc-700 dark:text-zinc-300'
-            }
-          />
+        <span className="flex items-center gap-3.5 text-[15px] font-medium text-zinc-900 dark:text-zinc-100">
+          <Icon className="h-5 w-5 text-zinc-700 dark:text-zinc-300" />
           {card.label}
         </span>
         {card.badge !== undefined && (
@@ -171,7 +170,7 @@ export function WorkspaceSidebar({
 
       {/* Scrollable menu + conversations */}
       <div className="flex-1 overflow-y-auto px-4 py-2 space-y-5">
-        {/* Stacked Workspace Navigation Rows (3D Asset Lab highlighted in golden yellow with 3D block SVG) */}
+        {/* Stacked Workspace Navigation Rows */}
         <motion.div
           initial="hidden"
           animate="show"
@@ -300,11 +299,18 @@ export function WorkspaceSidebar({
                               isActive={isActive}
                             />
                             <div className="min-w-0 flex-1">
-                              <p className="truncate text-[14px] font-medium text-zinc-900 dark:text-zinc-100">
-                                {session.title || 'New conversation'}
-                              </p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-[14px] font-medium text-zinc-900 dark:text-zinc-100">
+                                  {session.title || 'New conversation'}
+                                </p>
+                                {busySessionIds?.[session.id] && (
+                                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-500" />
+                                )}
+                              </div>
                               <p className="text-xs text-zinc-400 dark:text-zinc-500">
-                                {formatRelativeTime(session.time?.updated || session.time?.created)}
+                                {busySessionIds?.[session.id]
+                                  ? 'Sedang berjalan...'
+                                  : formatRelativeTime(session.time?.updated || session.time?.created)}
                               </p>
                             </div>
                           </button>

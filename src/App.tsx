@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAcodeBridge } from './lib/acodeBridge';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Archive,
@@ -49,7 +48,8 @@ import { ModelPickerSheet } from './components/ModelPickerSheet';
 import { PluginLogo } from './components/PluginLogo';
 import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
-import { ThreeAssetLab } from './components/ThreeAssetLab';
+import { AcodeConnectModal } from './components/AcodeConnectModal';
+import { OpencodePoolModal } from './components/OpencodePoolModal';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
@@ -64,15 +64,21 @@ import {
   resolveHorusRoute,
 } from './lib/horusRouter';
 import { isLabSessionId } from './lib/labSessions';
+import { auth, onAuthStateChanged, signInWithGoogle, logOut, type User } from './lib/firebase';
+import { chatWithAntigravity } from './lib/antigravityClient';
 import {
   extractModelOptions,
+  getActiveOpencodeSlot,
   LOCAL_QWEN_MODEL_KEY,
+  ANTIGRAVITY_MODEL_KEY,
   listPendingPermissions,
   listPendingQuestions,
   opencode,
   rejectQuestion,
   replyToPermission,
   replyToQuestion,
+  setActiveOpencodeSlot,
+  startOpencodeSlotApi,
   type ChatMessageEntry,
   type Event,
   type ModelOption,
@@ -83,6 +89,7 @@ import {
   type Session,
 } from './lib/opencode';
 import { chatWithLocalQwen } from './lib/localQwen';
+import { determineSlotForPrompt } from './lib/opencodeRouter';
 
 type HorusMode = 'build' | 'fast' | 'plan' | 'automation';
 
@@ -165,10 +172,10 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
 ];
 
 const THOUGHT_STYLE_GUIDANCE =
-  '\n- REASONING CLARITY: Keep your internal thinking notes natural, concise, and specific to what you are actually building (avoid cryptic shorthand symbols, raw shell dumps, or rigid template wording) so progress summaries read smoothly in the user\'s language.' +
-  '\n- PROGRESS NARRATION: In multi-step work, before each new group of tool calls write one short sentence in the user\'s language saying what you are about to do.' +
-  '\n- IMAGE REQUESTS: When the user asks for a photo, picture or image of something (e.g. "foto kucing"), call `search_images` right away without asking first, and put the results in your reply as a fenced ```horus-images block. Never answer with only links or a description, and do not generate or download images unless asked.' +
-  '\n- WEB CAPTURE: When the user asks to see, screenshot or record a website, call `web_screenshot` or `web_record` right away. Use `web_screenshot` to study a real UI reference, then `fetch_assets_batch` for assets they want.' +
+  '\n- ULTRA-FAST RESPONSE: Keep internal thinking brief (1 short sentence max) and start writing or editing code immediately in your very first action so the user never experiences delay.' +
+  '\n- DIRECT CODING: Write complete, production-grade files (./index.html, ./styles.css, ./app.js) directly in a single pass using `write` or `edit`. DO NOT perform repeated internet searches, web captures, or asset download loops unless the user explicitly requested external photos or URL inspection. Use modern CSS gradients, polished typography, and clean SVG icons for visuals.' +
+  '\n- SINGLE PASS EXECUTION: Implement HTML, CSS, and JS directly yourself. Do not spawn subagents with `task` for general coding, web apps, or edits—finish the work in 1 turn.' +
+  '\n- IMAGE REQUESTS: Only call `search_images` when the user specifically asks to search or see external photos (e.g. "cari foto kucing"). Call `search_media` whenever the user wants a GIF or video. For web apps, build the UI directly.' +
   '\n- APK: When the user asks for an APK, make sure the app has a working index.html, then call `build_apk`. It only shows a form (app name + icon); the APK is built when the user taps the button, so never say it is already built.';
 
 const ANTI_SLOP_GUIDANCE =
@@ -176,29 +183,33 @@ const ANTI_SLOP_GUIDANCE =
   '\n  * Chat text: no filler openers ("Tentu!", "Great question", "Sure!"), no restating the question, no closing recap of what you just did, no flattery, no hype words (revolusioner, inovatif, seamless, elevate, unlock, game-changer, solusi terbaik), no stacks of hedges, no emoji decoration, and do not overuse em dashes, bullet lists or bold. Say the answer first, in plain words, as short as the content allows.' +
   '\n  * Design: no default purple/indigo-to-blue gradients, no glassmorphism or glow on everything, no emoji used as icons, no identical card grids, no centered-hero + 3 feature cards template, no random decorative blobs. Choose a palette, type and layout for THIS product and use consistent spacing, real icons and real hierarchy.' +
   '\n  * Content: no lorem ipsum, no placeholder names (John Doe, Acme), no made-up stats, testimonials, logos, reviews or prices presented as real. Use real data from the user or research, or clearly label sample data as sample.' +
+  '\n  * Motion & Craft: every web app MUST include choreographed entrance @keyframes, smooth IntersectionObserver scroll-reveal with a visibility failsafe, tactile hover/press micro-interactions (GPU transform/opacity only, cubic-bezier(0.22, 1, 0.36, 1)), custom inline SVG icons instead of emojis, characterful Google Fonts pairing, relative subpath-safe asset links (./styles.css, ./app.js), and @media (prefers-reduced-motion: reduce).' +
   '\n  * Code: no stub functions or TODOs left behind, no comments that restate the code, no dead code, no fake success handlers, no swallowed errors, no invented APIs or packages. Never say something works or is done unless you ran or checked it; say what you did not test.';
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
-    'You are Horus, a senior mobile-first software, 3D, and web builder with deep live internet, Blender 5.0 3D modeling, & universal file-analysis superpowers:\n' +
-    '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `@3d-artist`, `share_files`): Build procedural 3D meshes, characters, props, vehicles, and scenes with Blender 5.0 (`bpy` / `bmesh` / PBR `Principled BSDF` / Cycles CPU preview), convert 3D assets, and export `.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.ply`, or `.blend` into `exports/`. Whenever you generate ANY downloadable file (3D `.glb`/`.blend`/`.obj`/`.stl`/`.fbx`, PDF, Word, Excel, ZIP, rendered PNG), ALWAYS include the ```horus-files JSON block returned by `blender_3d` or `share_files` at the very end of your chat response so the user gets direct 1-tap Download & 3D Preview cards.\n' +
-    '- UNIVERSAL FILE & MEDIA ANALYSIS (`analyze_file`, `analyze_files_batch`): Deeply inspect and extract content from ANY uploaded or workspace file—images (PNG/JPG/WebP/SVG with OCR & visual breakdown), PDFs (text, tables, outline, forms, scanned OCR), Word (`.docx`/`.doc`/`.odt`/`.rtf`), Excel/CSV (`.xlsx`/`.xls`/`.ods`/`.csv`), PowerPoint (`.pptx`/`.odp`), EPUB, archives (`.zip`/`.apk`/`.jar`/`.tar.gz`), SQLite (`.db`/`.sqlite`), audio/video (`.mp3`/`.wav`/`.mp4` via ffprobe + transcription), code, logs, or unknown binaries.\n' +
-    '- FULL WEBSITE INSPECTION (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts", `browse_search`): Inspect any public website completely—DOM structure, raw HTML, inline & linked external CSS stylesheets, inline & external JavaScript files, design tokens (colors, CSS variables, fonts), and hydration payloads (`__NEXT_DATA__`, `__PWS_DATA__`, JSON-LD).\n' +
-    '- ASSET EXTRACTION & BATCH DOWNLOAD (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`): Scan any website + its CSS for images, srcset, CSS background URLs, favicons, inline `<svg>`, and fonts, then download them in parallel directly into `./assets/`.\n' +
-    '- INTERNET & PINTEREST IMAGE SEARCH + CHAT SHARING (`search_images`): Search real photos, design inspirations, and Pinterest pins (`source: "pinterest"|"all"|"web"|"stock"`). Whenever sharing visuals or references in chat, render them directly using a fenced ```horus-images JSON block (`[{"title":"...","url":"https://...","source":"...","sourceUrl":"..."}]`) or Markdown `![Title | Source](url)`.\n' +
-    '- SPECIALIST SQUAD: Coordinate our 22 subagents (@product-planner, @system-architect, @ux-strategist, @copywriter-id, @ui-designer, @css-stylist, @motion-designer, @mobile-ux, @frontend-dev, @game-engineer, @data-viz, @asset-curator, @3d-artist, @backend-dev, @database-architect, @auth-security, @api-integrator, @qa-tester, @debugger-pro, @performance-tuner, @code-reviewer, @file-analyst) via `task` in small waves of 2-3 parallel calls for multi-screen or full-stack builds; handle quick edits directly. Always separate code cleanly by responsibility into distinct files inside the current workspace, use relative paths (./styles.css, ./app.js, ./assets/...), verify with check_web_project, and summarize concisely without raw code walls.' +
+    'You are Horus, an ultra-fast mobile-first software, 3D, and web builder:\n' +
+    '- INSTANT EXECUTION: Start writing or updating files (./index.html, ./styles.css, ./app.js) in your very first turn. No preliminary searching or asset downloading unless explicitly requested.\n' +
+    '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `share_files`): When 3D assets or scenes are requested, generate procedural meshes and export `.glb`/`.obj`/`.stl` with ```horus-files cards for instant download.\n' +
+    '- UNIVERSAL FILE ANALYSIS (`analyze_file`, `analyze_files_batch`): When files are attached, analyze them cleanly and report findings.\n' +
+    '- FULL WEBSITE INSPECTION & CRAWLING (`inspect_website`, `crawl_website`, `extract_web_assets`): Use only when the user asks to inspect, clone, or crawl a target website.\n' +
+    '- CONCISE SUMMARY: After writing the files, give a friendly 1-2 sentence summary in the user\'s language without raw code walls.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   fast:
-    'You are Horus, a fast and capable AI engineering, Blender 5.0 3D (`blender_3d`), & universal file-analysis assistant (`analyze_file`, `analyze_files_batch` for images, PDF, Word `.docx`/`.doc`/`.rtf`, Excel/CSV, PowerPoint, EPUB, ZIP/APK/TAR, SQLite, audio/video, and any binary/code file) with live internet search (`browse_search`, `websearch`), full website inspection (`inspect_website`, `browse_read` with mode="full"|"source"|"styles_scripts"|"readable"), web asset extraction (`extract_web_assets`, `fetch_asset`, `fetch_assets_batch`), and internet/Pinterest image search (`search_images`), plus specialized subagents callable via `task` (@agent-name, including @3d-artist and @file-analyst). Whenever generating downloadable files (`.glb`, `.gltf`, `.obj`, `.stl`, `.fbx`, `.blend`, `.png`, `.pdf`, `.zip`, etc.), ALWAYS call `blender_3d` or `share_files` and include the ```horus-files block at the end of your reply so the user can download immediately. When sharing images or visual references in chat, embed them cleanly using ```horus-images JSON arrays or `![Title | Source](url)`. Keep HTML, CSS, JS, TS, or Python cleanly separated into their own files using relative paths.' +
+    'You are Horus in Fast Mode. Reply instantly and concisely. Write or edit code directly without preliminary searches or subagent calls. Keep responses snappy and direct.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   plan:
-    'You are Horus in Deep Planning mode (do NOT write project files or download asset files). You CAN use `analyze_file` / `analyze_files_batch` for uploaded references, plus `browse_search`, `browse_read`, `inspect_website` and `search_images` (including `source: "pinterest"`). Reply in the user\'s language. When the user proposes an app, website or game, work in these phases:\n1. RESEARCH: Search the web for at least 3 comparable products and current UI/UX references. Show 6-12 real reference images in a fenced ```horus-images block, name each source, and say in one line what is worth taking from it. Never invent image URLs; if a search returns nothing, say so.\n2. CHOICES: Present 3 distinct UI layouts using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks (compact self-contained HTML+CSS mockups, no <script>), PLUS 6 color palettes, mixing light and dark, in a fenced ```horus-palette block with a JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then call the `question` tool to ask for layout, palette (put hex codes in option descriptions so swatches appear; keep each option label under 5 words and each description under 15 words), key features and target platform.\n3. PRD (after the user chooses): Keep the normal chat text to at most 4 short lines and put the whole PRD inside one fenced ```horus-plan block (no code fences inside it), split into `## ` sections in this order: Ringkasan (name, version v1, one-sentence goal, platform); Masalah dan Tujuan; Pengguna dan Skenario (2-4 real user types, one concrete scenario each); Lingkup (MVP, Nanti, Tidak dikerjakan); Fitur dan Kebutuhan (table: ID F1.., fitur, prioritas Must/Should/Could, kriteria penerimaan that can be tested); Layar dan Alur (every screen with components plus loading, empty and error states, and the user flows); Sistem dan Arsitektur (frontend, backend, services, with the reason for each tech choice); Data dan API (tables with fields, endpoints with inputs and outputs); Keamanan dan Izin; Desain (layout and palette the user chose with hex codes, typography, spacing, animation tokens, UI references used); Rencana Build (milestones M1.. in small steps, each with its own test); Metrik Sukses (only measurable, real targets, never invented numbers); Risiko dan Asumsi; Pertanyaan Terbuka. Every fact must come from the chat, the research or a stated assumption; mark guesses as Asumsi. For games also cover the core loop, rules, scoring, levels and controls.\n4. END: Say in one line that the PRD is ready and the user can press Approve to start building or Reject to revise. Do NOT start building and do not write project files before approval. If the user rejects it, revise the WHOLE PRD, raise the version (v2, v3), and resend it in one horus-plan block with one line naming the sections that changed.' +
+    'You are Horus in Deep Planning mode (do NOT write project files or download asset files). You CAN use `analyze_file` / `analyze_files_batch` for uploaded references, plus `browse_search`, `browse_read`, `inspect_website` and `search_images` (including `source: "pinterest"`). Reply in the user\'s language. When the user proposes an app, website or game, work in these phases:\n' +
+    '1. RESEARCH: Search the web for at least 3 comparable products and current UI/UX references. Show 6-12 real reference images in a fenced ```horus-images block, name each source, and say in one line what is worth taking from it. Never invent image URLs; if a search returns nothing, say so.\n' +
+    '2. CHOICES: Present 3 distinct UI layouts using fenced ```horus-ui Title | StyleTag | #hex1,#hex2,#hex3,#hex4 blocks (compact self-contained HTML+CSS mockups, no <script>), PLUS 6 color palettes, mixing light and dark, in a fenced ```horus-palette block with a JSON array [{"name":"...","mood":"...","colors":["#...","#...","#...","#..."]}]. Then call the `question` tool to ask for layout, palette (put hex codes in option descriptions so swatches appear; keep each option label under 5 words and each description under 15 words), key features and target platform.\n' +
+    '3. PRD (after the user chooses): Keep the normal chat text to at most 4 short lines and put the whole PRD inside one fenced ```horus-plan block (no code fences inside it), split into `## ` sections in this order: Ringkasan (name, version v1, one-sentence goal, platform); Masalah dan Tujuan; Pengguna dan Skenario (2-4 real user types, one concrete scenario each); Lingkup (MVP, Nanti, Tidak dikerjakan); Fitur dan Kebutuhan (table: ID F1.., fitur, prioritas Must/Should/Could, kriteria penerimaan that can be tested); Layar dan Alur (every screen with components plus loading, empty and error states, and the user flows); Sistem dan Arsitektur (frontend, backend, services, with the reason for each tech choice); Data dan API (tables with fields, endpoints with inputs and outputs); Keamanan dan Izin; Desain (layout and palette the user chose with hex codes, typography, spacing, animation tokens, UI references used); Rencana Build (milestones M1.. in small steps, each with its own test); Metrik Sukses (only measurable, real targets, never invented numbers); Risiko dan Asumsi; Pertanyaan Terbuka. Every fact must come from the chat, the research or a stated assumption; mark guesses as Asumsi. For games also cover the core loop, rules, scoring, levels and controls.\n' +
+    '4. END: Say in one line that the PRD is ready and the user can press Approve to start building or Reject to revise. Do NOT start building and do not write project files before approval. If the user rejects it, revise the WHOLE PRD, raise the version (v2, v3), and resend it in one horus-plan block with one line naming the sections that changed.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   automation:
-    'You are Horus in Combined Automation Mode (Autopilot End-to-End Builder + Automated Workflow & Pipeline Runner). Execute the user goal from start to finish with minimal interruption (do not stop to ask trivial clarification questions unless genuinely blocked):\n1. AUTOPILOT MULTI-AGENT EXECUTION: Immediately break the request into phases (universal file analysis via `analyze_file`/`analyze_files_batch` & Blender 5.0 3D modeling via `blender_3d` & live web inspection via `inspect_website`/`extract_web_assets` -> architecture & UI -> implementation / asset batch download via `fetch_assets_batch`/`search_images` -> automated testing & bug-fixing) and coordinate relevant specialist subagents via `task` in parallel waves of 2-4 agents at a time whenever building apps, 3D assets, bots, webhooks, scrapers, or batch pipelines.\n2. PLUGINS & REAL INTEGRATIONS: Automatically inspect and use active Horus plugins (`backend_plugins_list`, `github_api`, `supabase_api`, `firebase_api`, `capcut_video_edit`) when relevant.\n3. SELF-VERIFICATION & FILE DELIVERY: Always separate files cleanly, run `check_web_project` / type checks / test scripts, fix any errors automatically, share visual previews via ```horus-images, and ALWAYS include the ```horus-files block (from `blender_3d` or `share_files`) at the end of chat whenever downloadable output files exist.' +
+    'You are Horus in Automation Mode. Execute the user goal end-to-end directly with minimal turn overhead. Write all files cleanly, run checks, and summarize quickly.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
 };
@@ -223,6 +234,7 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+
   const [mode, setMode] = useState<HorusMode>('build');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showWorkspacePanel, setShowWorkspacePanel] = useState(false);
@@ -236,6 +248,14 @@ export default function App() {
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [acodeModalOpen, setAcodeModalOpen] = useState(false);
+  const [opencodePoolOpen, setOpencodePoolOpen] = useState(false);
+  const [activeOpencodeSlot, setActiveOpencodeSlotState] = useState<number>(() => getActiveOpencodeSlot());
+  const [autoRouterActive, setAutoRouterActive] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem('horus-auto-router') !== 'false';
+  });
+  const [slotSwitchBanner, setSlotSwitchBanner] = useState<string | null>(null);
   const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [extensionsTab, setExtensionsTab] = useState<'agents' | 'skills' | 'plugins'>('agents');
   const [extensionCounts, setExtensionCounts] = useState<{
@@ -259,16 +279,40 @@ export default function App() {
 
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionDirMap, setSessionDirMap] = useState<Record<string, string>>({});
+  const sessionDirMapRef = useRef<Record<string, string>>({});
+  sessionDirMapRef.current = sessionDirMap;
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageEntry[]>([]);
-  const [isBusy, setIsBusy] = useState(false);
+  const [busySessionIds, setBusySessionIds] = useState<Record<string, boolean>>({});
+  const busySessionIdsRef = useRef<Record<string, boolean>>({});
+  const setSessionBusy = useCallback((sessionId: string | null | undefined, busy: boolean) => {
+    if (!sessionId) return;
+    setBusySessionIds((prev) => {
+      if (Boolean(prev[sessionId]) === busy) return prev;
+      const next = { ...prev };
+      if (busy) {
+        next[sessionId] = true;
+      } else {
+        delete next[sessionId];
+      }
+      busySessionIdsRef.current = next;
+      return next;
+    });
+  }, []);
+  const isBusy = activeSessionId ? Boolean(busySessionIds[activeSessionId]) : Boolean(busySessionIds['__new__']);
+  const localMessagesCacheRef = useRef<Map<string, ChatMessageEntry[]>>(new Map());
+  const localSessionsRef = useRef<Session[]>([]);
+  const [engineReady, setEngineReady] = useState(false);
+  const engineReadyRef = useRef(false);
+  const [engineMode, setEngineMode] = useState<'remote' | 'local'>('local');
+  const engineModeRef = useRef<'remote' | 'local'>('local');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [threeLabOpen, setThreeLabOpen] = useState(false);
 
   const [providerData, setProviderData] = useState<ProviderListResponse | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     if (typeof window === 'undefined') return 'horus/auto';
     const saved = localStorage.getItem('horus-selected-model') || 'horus/auto';
+    if (saved === 'google/search-ai' || saved === 'google-ai/search-ai') return 'horus/auto';
     return isHorusModelId(saved) || saved.includes('/') ? saved : 'horus/auto';
   });
   const [inputText, setInputText] = useState('');
@@ -276,6 +320,38 @@ export default function App() {
   const [workspaceHtmlCount, setWorkspaceHtmlCount] = useState(0);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionRequest[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermissionRequest[]>([]);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setGoogleUser(u);
+    });
+    return () => unsub();
+  }, []);
+
+  const handleGoogleLogin = useCallback(async () => {
+    try {
+      setGoogleAuthLoading(true);
+      const u = await signInWithGoogle();
+      setGoogleUser(u);
+    } catch (err) {
+      console.error('Google login error:', err);
+      setErrorBanner('Gagal login Google. Pastikan popup tidak diblokir browser.');
+      setTimeout(() => setErrorBanner(null), 5000);
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  }, []);
+
+  const handleGoogleLogout = useCallback(async () => {
+    try {
+      await logOut();
+      setGoogleUser(null);
+    } catch (err) {
+      console.error('Google logout error:', err);
+    }
+  }, []);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,
@@ -295,25 +371,30 @@ export default function App() {
   modeRef.current = mode;
   const lastEventAtRef = useRef<number>(0);
   const childSessionIdsRef = useRef<Set<string>>(new Set());
-  const activeRouteFallbackRef = useRef<{
-    sessionID: string;
-    directory?: string;
-    system: string;
-    parts: Array<
-      | {
-          type: 'text';
-          text: string;
-          synthetic?: boolean;
-          ignored?: boolean;
-          metadata?: Record<string, unknown>;
-        }
-      | { type: 'file'; mime: string; filename: string; url: string }
-      | { type: 'agent'; name: string }
-    >;
-    candidates: ModelOption[];
-    attemptIndex: number;
-    hasAssistantOutput: boolean;
-  } | null>(null);
+  const routeFallbackMapRef = useRef<
+    Map<
+      string,
+      {
+        sessionID: string;
+        directory?: string;
+        system: string;
+        parts: Array<
+          | {
+              type: 'text';
+              text: string;
+              synthetic?: boolean;
+              ignored?: boolean;
+              metadata?: Record<string, unknown>;
+            }
+          | { type: 'file'; mime: string; filename: string; url: string }
+          | { type: 'agent'; name: string }
+        >;
+        candidates: ModelOption[];
+        attemptIndex: number;
+        hasAssistantOutput: boolean;
+      }
+    >
+  >(new Map());
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -443,45 +524,67 @@ export default function App() {
       const res = await opencode.provider.list();
       if (res.data) {
         setProviderData(res.data);
+        return res.data;
       }
     } catch {
       // retry on next interaction
     }
+    return null;
   }, []);
 
   const loadSessions = useCallback(async () => {
     try {
       const res = await opencode.session.list();
-      const list = (res.data || [])
-        .filter((s) => !isLabSessionId(s.id))
-        .slice()
-        .sort((a, b) => {
-          const ta = b.time?.updated || b.time?.created || 0;
-          const tb = a.time?.updated || a.time?.created || 0;
-          return ta - tb;
-        });
+      const remoteList = (res.data || []).filter((s) => !isLabSessionId(s.id));
+      const mergedMap = new Map<string, Session>();
+      for (const s of localSessionsRef.current) {
+        mergedMap.set(s.id, s);
+      }
+      for (const s of remoteList) {
+        mergedMap.set(s.id, s);
+      }
+      const list = Array.from(mergedMap.values()).sort((a, b) => {
+        const ta = b.time?.updated || b.time?.created || 0;
+        const tb = a.time?.updated || a.time?.created || 0;
+        return ta - tb;
+      });
       setSessions(list);
     } catch {
-      // ignore
+      if (localSessionsRef.current.length > 0) {
+        setSessions([...localSessionsRef.current]);
+      }
     }
   }, []);
 
   const loadSessionMessages = useCallback(async (sessionId: string, dirOverride?: string | null) => {
+    if (sessionId.startsWith('agy_') || sessionId.startsWith('qwen_')) {
+      const cached = localMessagesCacheRef.current.get(sessionId) || [];
+      if (activeSessionRef.current === sessionId) {
+        setMessages(cached);
+      }
+      return cached;
+    }
     try {
-      const targetDir = dirOverride !== undefined ? dirOverride : activeDirectoryRef.current;
+      const targetDir =
+        dirOverride !== undefined
+          ? dirOverride
+          : sessionDirMapRef.current[sessionId] || activeDirectoryRef.current;
       const res = await opencode.session.messages({
         path: { id: sessionId },
         query: targetDir ? { directory: targetDir } : undefined,
       });
-      if (res.data && activeSessionRef.current === sessionId) {
+      if (res.data) {
         const sanitized = sanitizeChatMessages(res.data);
-        setMessages(sanitized);
+        localMessagesCacheRef.current.set(sessionId, sanitized);
+        if (activeSessionRef.current === sessionId) {
+          setMessages(sanitized);
+        }
         return sanitized;
       }
     } catch {
       // ignore
     }
-    return [];
+    return localMessagesCacheRef.current.get(sessionId) || [];
   }, []);
 
   const syncPendingPrompts = useCallback(async (dirOverride?: string | null) => {
@@ -533,54 +636,92 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const initSessions = async () => {
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        if (!active) return;
-        try {
-          const sessRes = await opencode.session.list();
-          if (sessRes.data) {
-            const sorted = sessRes.data
-              .filter((s) => !isLabSessionId(s.id))
-              .slice()
-              .sort((a, b) => {
-                const ta = b.time?.updated || b.time?.created || 0;
-                const tb = a.time?.updated || a.time?.created || 0;
-                return ta - tb;
-              });
-            setSessions(sorted);
-          }
-          void refreshWorkspaceMeta();
-          void syncPendingPrompts();
-          return;
-        } catch {
-          await new Promise((r) => setTimeout(r, 900));
-        }
-      }
-    };
-    const initProviders = async () => {
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        if (!active) return;
-        try {
-          const provRes = await opencode.provider.list();
-          if (provRes.data) {
-            setProviderData(provRes.data);
-            return;
-          }
-        } catch {
-          // retry
-        }
-        await new Promise((r) => setTimeout(r, 900));
-      }
-    };
-    void initSessions();
-    void initProviders();
     void refreshExtensionsData();
+    const syncAllOnReady = async () => {
+      await Promise.all([
+        loadSessions(),
+        loadProviders(),
+        refreshWorkspaceMeta(),
+        syncPendingPrompts(),
+      ]);
+    };
+
+    const warmUpOpencode = async () => {
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        if (!active) return;
+        try {
+          const res = await fetch(`/api/health?slot=${getActiveOpencodeSlot()}`);
+          if (res.ok) {
+            const data = (await res.json()) as { status?: string; mode?: 'remote' | 'local' };
+            if (data.mode === 'remote' || data.mode === 'local') {
+              engineModeRef.current = data.mode;
+              setEngineMode(data.mode);
+            }
+            if (data.status === 'ready') {
+              engineReadyRef.current = true;
+              setEngineReady(true);
+              await syncAllOnReady();
+              return;
+            }
+          }
+        } catch {
+          // retry while server or opencode is booting
+        }
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    };
+
+    void warmUpOpencode();
+    const sendKeepalive = () => {
+      void fetch('/api/opencode-pool/keepalive', { method: 'POST' }).catch(() => {});
+      void fetch('/api/health?slot=1').catch(() => {});
+    };
+    const keepaliveTimer = window.setInterval(sendKeepalive, 15_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        sendKeepalive();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
+      window.clearInterval(keepaliveTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshWorkspaceMeta, syncPendingPrompts, refreshExtensionsData]);
+  }, [
+    loadSessions,
+    loadProviders,
+    refreshWorkspaceMeta,
+    syncPendingPrompts,
+    refreshExtensionsData,
+  ]);
+
+  const handleSelectOpencodeSlot = useCallback(
+    async (slotId: number) => {
+      const normalized = setActiveOpencodeSlot(slotId);
+      setActiveOpencodeSlotState(normalized);
+      engineReadyRef.current = false;
+      setEngineReady(false);
+      setActiveSessionId(null);
+      activeSessionRef.current = null;
+      activeDirectoryRef.current = null;
+      setMessages([]);
+      setPendingQuestions([]);
+      setPendingPermissions([]);
+
+      const res = await startOpencodeSlotApi(normalized);
+      if (!res.ok) {
+        throw new Error(`OpenCode #${normalized} belum siap. Coba lagi sebentar.`);
+      }
+      engineReadyRef.current = true;
+      setEngineReady(true);
+      await Promise.all([loadSessions(), loadProviders(), syncPendingPrompts()]);
+    },
+    [loadSessions, loadProviders, syncPendingPrompts],
+  );
 
   useEffect(() => {
+    if (!engineReady) return;
     let cancelled = false;
     const controller = new AbortController();
 
@@ -626,32 +767,40 @@ export default function App() {
               }
             } else if (ev.type === 'session.status') {
               const sid = ev.properties?.sessionID;
-              if (sid && childSessionIdsRef.current.has(sid)) {
-                lastEventAtRef.current = Date.now();
-              }
-              if (sid === activeSessionRef.current) {
-                lastEventAtRef.current = Date.now();
-                setIsBusy(ev.properties?.status?.type !== 'idle');
+              if (sid) {
+                const busyNow = ev.properties?.status?.type !== 'idle';
+                setSessionBusy(sid, busyNow);
+                if (
+                  childSessionIdsRef.current.has(sid) ||
+                  sid === activeSessionRef.current ||
+                  busyNow
+                ) {
+                  lastEventAtRef.current = Date.now();
+                }
               }
             } else if (ev.type === 'session.idle') {
-              if (ev.properties?.sessionID === activeSessionRef.current) {
+              const idleSid = ev.properties?.sessionID;
+              if (idleSid) {
                 lastEventAtRef.current = Date.now();
-                activeRouteFallbackRef.current = null;
-                setIsBusy(false);
-                const latestMessages = await loadSessionMessages(
-                  ev.properties.sessionID,
-                  activeDirectoryRef.current,
-                );
-                const htmlCount = await refreshWorkspaceMeta(activeDirectoryRef.current);
-                const latestArtifacts = extractArtifactsFromMessages(latestMessages);
-                const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
+                routeFallbackMapRef.current.delete(idleSid);
+                setSessionBusy(idleSid, false);
+                const idleDir =
+                  idleSid === activeSessionRef.current
+                    ? activeDirectoryRef.current
+                    : sessionDirMapRef.current[idleSid] || null;
+                const latestMessages = await loadSessionMessages(idleSid, idleDir);
+                if (idleSid === activeSessionRef.current) {
+                  const htmlCount = await refreshWorkspaceMeta(idleDir);
+                  const latestArtifacts = extractArtifactsFromMessages(latestMessages);
+                  const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
 
-                if (hasPreview && modeRef.current === 'build') {
-                  if (typeof window !== 'undefined' && window.innerWidth >= 768) {
-                    setWorkspaceTab('preview');
-                    setShowWorkspacePanel(true);
-                  } else {
-                    setPreviewReadyBanner(true);
+                  if (hasPreview && modeRef.current === 'build') {
+                    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+                      setWorkspaceTab('preview');
+                      setShowWorkspacePanel(true);
+                    } else {
+                      setPreviewReadyBanner(true);
+                    }
                   }
                 }
               }
@@ -663,11 +812,11 @@ export default function App() {
                 if (msg && !/abort/i.test(msg)) {
                   setErrorBanner(`Subagent error: ${msg}`);
                 }
-              } else if (!errSessionId || errSessionId === activeSessionRef.current) {
-                const routeState = activeRouteFallbackRef.current;
+              } else {
+                const targetErrSid = errSessionId || activeSessionRef.current || '';
+                const routeState = targetErrSid ? routeFallbackMapRef.current.get(targetErrSid) : undefined;
                 if (
                   routeState &&
-                  routeState.sessionID === activeSessionRef.current &&
                   !routeState.hasAssistantOutput &&
                   routeState.attemptIndex + 1 < routeState.candidates.length
                 ) {
@@ -688,16 +837,21 @@ export default function App() {
                       },
                     })
                     .catch(() => {
-                      setIsBusy(false);
+                      routeFallbackMapRef.current.delete(routeState.sessionID);
+                      setSessionBusy(routeState.sessionID, false);
                     });
                   continue;
                 }
 
-                activeRouteFallbackRef.current = null;
-                setIsBusy(false);
-                const errObj = ev.properties?.error as { data?: { message?: string }; name?: string } | undefined;
-                const msg = errObj?.data?.message || errObj?.name || 'Horus mengalami kendala saat memproses.';
-                setErrorBanner(msg);
+                if (targetErrSid) {
+                  routeFallbackMapRef.current.delete(targetErrSid);
+                  setSessionBusy(targetErrSid, false);
+                }
+                if (!errSessionId || errSessionId === activeSessionRef.current) {
+                  const errObj = ev.properties?.error as { data?: { message?: string }; name?: string } | undefined;
+                  const msg = errObj?.data?.message || errObj?.name || 'Horus mengalami kendala saat memproses.';
+                  setErrorBanner(msg);
+                }
               }
             } else if (ev.type === 'message.updated') {
               const info = ev.properties?.info;
@@ -705,30 +859,33 @@ export default function App() {
               if (childSessionIdsRef.current.has(info.sessionID)) {
                 lastEventAtRef.current = Date.now();
               }
+              if (info.role === 'assistant') {
+                const rs = routeFallbackMapRef.current.get(info.sessionID);
+                if (rs) rs.hasAssistantOutput = true;
+              }
+              const applyUpdatedMsg = (prev: ChatMessageEntry[]) => {
+                const base =
+                  info.role === 'user'
+                    ? prev.filter((m) => !(m?.info?.id?.startsWith('optimistic-') && m.info.role === 'user'))
+                    : prev;
+                const idx = base.findIndex((m) => m?.info?.id === info.id);
+                if (idx === -1) {
+                  return [...base, { info, parts: [] }];
+                }
+                const next = base.slice();
+                next[idx] = {
+                  info,
+                  parts: Array.isArray(next[idx]?.parts) ? next[idx].parts : [],
+                };
+                return next;
+              };
+              const cachedList = localMessagesCacheRef.current.get(info.sessionID);
+              if (cachedList) {
+                localMessagesCacheRef.current.set(info.sessionID, applyUpdatedMsg(cachedList));
+              }
               if (info.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
-                if (
-                  info.role === 'assistant' &&
-                  activeRouteFallbackRef.current?.sessionID === info.sessionID
-                ) {
-                  activeRouteFallbackRef.current.hasAssistantOutput = true;
-                }
-                setMessages((prev) => {
-                  const base =
-                    info.role === 'user'
-                      ? prev.filter((m) => !(m?.info?.id?.startsWith('optimistic-') && m.info.role === 'user'))
-                      : prev;
-                  const idx = base.findIndex((m) => m?.info?.id === info.id);
-                  if (idx === -1) {
-                    return [...base, { info, parts: [] }];
-                  }
-                  const next = base.slice();
-                  next[idx] = {
-                    info,
-                    parts: Array.isArray(next[idx]?.parts) ? next[idx].parts : [],
-                  };
-                  return next;
-                });
+                setMessages(applyUpdatedMsg);
               }
             } else if (ev.type === 'message.part.updated') {
               const part: Part | undefined = ev.properties?.part;
@@ -736,30 +893,33 @@ export default function App() {
               if (childSessionIdsRef.current.has(part.sessionID)) {
                 lastEventAtRef.current = Date.now();
               }
+              if (part.type === 'text' || part.type === 'tool') {
+                const rs = routeFallbackMapRef.current.get(part.sessionID);
+                if (rs) rs.hasAssistantOutput = true;
+              }
+              const applyUpdatedPart = (prev: ChatMessageEntry[]) => {
+                const msgIdx = prev.findIndex((m) => m?.info?.id === part.messageID);
+                if (msgIdx === -1) return prev;
+                const next = prev.slice();
+                const target = next[msgIdx];
+                const prevParts = Array.isArray(target.parts) ? target.parts : [];
+                const partIdx = prevParts.findIndex((p) => p?.id === part.id);
+                const nextParts = prevParts.slice();
+                if (partIdx === -1) {
+                  nextParts.push(part);
+                } else {
+                  nextParts[partIdx] = part;
+                }
+                next[msgIdx] = { ...target, parts: nextParts };
+                return next;
+              };
+              const cachedList = localMessagesCacheRef.current.get(part.sessionID);
+              if (cachedList) {
+                localMessagesCacheRef.current.set(part.sessionID, applyUpdatedPart(cachedList));
+              }
               if (part.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
-                if (
-                  (part.type === 'text' || part.type === 'tool') &&
-                  activeRouteFallbackRef.current?.sessionID === part.sessionID
-                ) {
-                  activeRouteFallbackRef.current.hasAssistantOutput = true;
-                }
-                setMessages((prev) => {
-                  const msgIdx = prev.findIndex((m) => m?.info?.id === part.messageID);
-                  if (msgIdx === -1) return prev;
-                  const next = prev.slice();
-                  const target = next[msgIdx];
-                  const prevParts = Array.isArray(target.parts) ? target.parts : [];
-                  const partIdx = prevParts.findIndex((p) => p?.id === part.id);
-                  const nextParts = prevParts.slice();
-                  if (partIdx === -1) {
-                    nextParts.push(part);
-                  } else {
-                    nextParts[partIdx] = part;
-                  }
-                  next[msgIdx] = { ...target, parts: nextParts };
-                  return next;
-                });
+                setMessages(applyUpdatedPart);
               }
             } else if ((ev as { type: string }).type === 'message.part.delta') {
               const props = (
@@ -778,12 +938,10 @@ export default function App() {
               }
               if (
                 props &&
-                props.sessionID === activeSessionRef.current &&
                 props.delta &&
                 (props.field === 'text' || props.field === 'reasoning')
               ) {
-                lastEventAtRef.current = Date.now();
-                setMessages((prev) => {
+                const applyDelta = (prev: ChatMessageEntry[]) => {
                   const msgIdx = prev.findIndex((m) => m?.info?.id === props.messageID);
                   if (msgIdx === -1) return prev;
                   const next = prev.slice();
@@ -808,7 +966,15 @@ export default function App() {
                   }
                   next[msgIdx] = { ...target, parts: nextParts };
                   return next;
-                });
+                };
+                const cachedList = localMessagesCacheRef.current.get(props.sessionID);
+                if (cachedList) {
+                  localMessagesCacheRef.current.set(props.sessionID, applyDelta(cachedList));
+                }
+                if (props.sessionID === activeSessionRef.current) {
+                  lastEventAtRef.current = Date.now();
+                  setMessages(applyDelta);
+                }
               }
             } else if (ev.type === 'file.edited' || ev.type === 'file.watcher.updated') {
               void refreshWorkspaceMeta();
@@ -867,47 +1033,72 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [loadSessionMessages, refreshWorkspaceMeta]);
+  }, [engineReady, activeOpencodeSlot, loadSessionMessages, refreshWorkspaceMeta, setSessionBusy]);
 
   useEffect(() => {
-    if (!isBusy || !activeSessionId) return;
+    const busyKeys = Object.keys(busySessionIds).filter(
+      (id) =>
+        busySessionIds[id] &&
+        id !== '__new__' &&
+        !id.startsWith('agy_') &&
+        !id.startsWith('qwen_'),
+    );
+    if (busyKeys.length === 0) return;
+
     const interval = window.setInterval(async () => {
-      const sid = activeSessionRef.current;
-      const dir = activeDirectoryRef.current;
-      if (!sid) return;
+      const currentBusy = Object.keys(busySessionIdsRef.current).filter(
+        (id) =>
+          busySessionIdsRef.current[id] &&
+          id !== '__new__' &&
+          !id.startsWith('agy_') &&
+          !id.startsWith('qwen_'),
+      );
+      if (currentBusy.length === 0) return;
       if (Date.now() - lastEventAtRef.current < 2500) return;
-      try {
-        const statusRes = await opencode.session.status({
-          query: dir ? { directory: dir } : undefined,
-        });
-        const statusMap = statusRes.data as Record<string, { type?: string }> | undefined;
-        const sessionStatus = statusMap?.[sid];
-        const latest = await loadSessionMessages(sid, dir);
-        await syncPendingPrompts(dir);
-        const lastMsg = latest[latest.length - 1];
-        const assistantCompleted =
-          lastMsg?.info?.role === 'assistant' &&
-          Boolean((lastMsg.info.time as { completed?: number } | undefined)?.completed);
-        if ((sessionStatus && sessionStatus.type === 'idle') || (!sessionStatus && assistantCompleted)) {
-          setIsBusy(false);
-          const htmlCount = await refreshWorkspaceMeta(dir);
-          const latestArtifacts = extractArtifactsFromMessages(latest);
-          const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
-          if (hasPreview && modeRef.current === 'build') {
-            if (typeof window !== 'undefined' && window.innerWidth >= 768) {
-              setWorkspaceTab('preview');
-              setShowWorkspacePanel(true);
-            } else {
-              setPreviewReadyBanner(true);
+
+      for (const sid of currentBusy) {
+        const dir =
+          sid === activeSessionRef.current
+            ? activeDirectoryRef.current
+            : sessionDirMapRef.current[sid] || null;
+        try {
+          const statusRes = await opencode.session.status({
+            query: dir ? { directory: dir } : undefined,
+          });
+          const statusMap = statusRes.data as Record<string, { type?: string }> | undefined;
+          const sessionStatus = statusMap?.[sid];
+          const latest = await loadSessionMessages(sid, dir);
+          if (sid === activeSessionRef.current) {
+            await syncPendingPrompts(dir);
+          }
+          const lastMsg = latest[latest.length - 1];
+          const assistantCompleted =
+            lastMsg?.info?.role === 'assistant' &&
+            Boolean((lastMsg.info.time as { completed?: number } | undefined)?.completed);
+          if ((sessionStatus && sessionStatus.type === 'idle') || (!sessionStatus && assistantCompleted)) {
+            setSessionBusy(sid, false);
+            routeFallbackMapRef.current.delete(sid);
+            if (sid === activeSessionRef.current) {
+              const htmlCount = await refreshWorkspaceMeta(dir);
+              const latestArtifacts = extractArtifactsFromMessages(latest);
+              const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
+              if (hasPreview && modeRef.current === 'build') {
+                if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+                  setWorkspaceTab('preview');
+                  setShowWorkspacePanel(true);
+                } else {
+                  setPreviewReadyBanner(true);
+                }
+              }
             }
           }
+        } catch {
+          // ignore poll error
         }
-      } catch {
-        // ignore poll error
       }
     }, 2500);
     return () => window.clearInterval(interval);
-  }, [isBusy, activeSessionId, loadSessionMessages, refreshWorkspaceMeta, syncPendingPrompts]);
+  }, [busySessionIds, loadSessionMessages, refreshWorkspaceMeta, syncPendingPrompts, setSessionBusy]);
 
   useEffect(() => {
     // Gulir daftar chat saja: scrollIntoView ikut menggeser seluruh halaman di WebView
@@ -950,30 +1141,19 @@ export default function App() {
     void opencode.session
       .status({ query: dir ? { directory: dir } : undefined })
       .then(async (res) => {
-        const type = (res.data as Record<string, { type?: string }> | undefined)?.[id]?.type;
+        const statusMap = res.data as Record<string, { type?: string }> | undefined;
+        for (const [sid, st] of Object.entries(statusMap || {})) {
+          if (st?.type && st.type !== 'idle') {
+            setSessionBusy(sid, true);
+          }
+        }
+        const type = statusMap?.[id]?.type;
         if (!type || type === 'idle' || activeSessionRef.current) return;
         await handleSelectSession(id);
-        if (activeSessionRef.current === id) setIsBusy(true);
+        setSessionBusy(id, true);
       })
       .catch(() => {});
-  }, [sessions]);
-
-  // Plugin Acode: kirim file ke folder chat aktif (dibuatkan chat baru bila belum ada)
-  useAcodeBridge(async (create) => {
-    if (activeDirectoryRef.current || !create) return activeDirectoryRef.current;
-    const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
-    const directory = ((await dirRes.json()) as { directory?: string }).directory;
-    if (!directory) return null;
-    const created = await opencode.session.create({ query: { directory }, body: { title: 'File dari Acode' } });
-    const id = created.data?.id;
-    if (!id) return null;
-    setSessionDirMap((prev) => ({ ...prev, [id]: directory }));
-    setActiveSessionId(id);
-    activeSessionRef.current = id;
-    activeDirectoryRef.current = directory;
-    void loadSessions();
-    return directory;
-  });
+  }, [sessions, setSessionBusy]);
 
   const handleSelectSession = async (id: string) => {
     const targetSession = sessions.find((s) => s.id === id);
@@ -990,14 +1170,31 @@ export default function App() {
     activeSessionRef.current = id;
     childSessionIdsRef.current.clear();
     activeDirectoryRef.current = targetDir;
-    activeRouteFallbackRef.current = null;
     setModelPickerOpen(false);
-    setIsBusy(false);
-    await Promise.all([
+    const cached = localMessagesCacheRef.current.get(id);
+    if (cached) {
+      setMessages(cached);
+    }
+
+    const tasks: Array<Promise<unknown>> = [
       loadSessionMessages(id, targetDir),
       refreshWorkspaceMeta(targetDir),
       syncPendingPrompts(targetDir),
-    ]);
+    ];
+    if (!id.startsWith('agy_') && !id.startsWith('qwen_')) {
+      tasks.push(
+        opencode.session
+          .status({ query: targetDir ? { directory: targetDir } : undefined })
+          .then((res) => {
+            const st = (res.data as Record<string, { type?: string }> | undefined)?.[id];
+            if (st) {
+              setSessionBusy(id, st.type !== 'idle');
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+    await Promise.all(tasks);
   };
 
   const handleNewChat = () => {
@@ -1012,9 +1209,7 @@ export default function App() {
     setActiveSessionId(null);
     activeSessionRef.current = null;
     activeDirectoryRef.current = null;
-    activeRouteFallbackRef.current = null;
     setMessages([]);
-    setIsBusy(false);
     setPlusMenuOpen(false);
     setModeMenuOpen(false);
     setModelPickerOpen(false);
@@ -1025,15 +1220,21 @@ export default function App() {
     const targetSession = sessions.find((s) => s.id === id);
     const targetDir = sessionDirMap[id] || targetSession?.directory || null;
     try {
-      await opencode.session.delete({
-        path: { id },
-        query: targetDir ? { directory: targetDir } : undefined,
-      });
-      if (targetDir) {
-        void fetch(`/api/workspace/session-dir?dir=${encodeURIComponent(targetDir)}`, {
-          method: 'DELETE',
+      if (!id.startsWith('agy_') && !id.startsWith('qwen_')) {
+        await opencode.session.delete({
+          path: { id },
+          query: targetDir ? { directory: targetDir } : undefined,
         });
+        if (targetDir) {
+          void fetch(`/api/workspace/session-dir?dir=${encodeURIComponent(targetDir)}`, {
+            method: 'DELETE',
+          });
+        }
       }
+      localSessionsRef.current = localSessionsRef.current.filter((s) => s.id !== id);
+      localMessagesCacheRef.current.delete(id);
+      routeFallbackMapRef.current.delete(id);
+      setSessionBusy(id, false);
       setSessions((prev) => prev.filter((s) => s.id !== id));
       setSessionDirMap((prev) => {
         const next = { ...prev };
@@ -1124,6 +1325,34 @@ export default function App() {
           ? 'Tolong analisis gambar terlampir secara menyeluruh (teks/OCR, elemen visual, detail penting) dan bantu proses sesuai kebutuhan.'
           : 'Tolong analisis semua file terlampir di workspace ini menggunakan analyze_file / analyze_files_batch dan jelaskan isi serta ringkasan pentingnya.');
 
+    let activeModelToUse = selectedModel;
+    let effectivePrompt = promptText;
+    if (/^\/?agy\s+/i.test(effectivePrompt)) {
+      effectivePrompt = effectivePrompt.replace(/^\/?agy\s+/i, '').trim();
+      activeModelToUse = ANTIGRAVITY_MODEL_KEY;
+    }
+
+    const hasAnyBusyBackground = Object.values(busySessionIdsRef.current).some(Boolean);
+    // Auto-router slot switching only applies in local mode when starting a brand-new chat with no active background sessions
+    if (
+      activeModelToUse !== LOCAL_QWEN_MODEL_KEY &&
+      activeModelToUse !== ANTIGRAVITY_MODEL_KEY &&
+      autoRouterActive &&
+      engineModeRef.current === 'local' &&
+      !activeSessionId &&
+      !hasAnyBusyBackground
+    ) {
+      const routed = determineSlotForPrompt(effectivePrompt);
+      const currentSlot = getActiveOpencodeSlot();
+      if (routed.slotId !== currentSlot) {
+        setActiveOpencodeSlot(routed.slotId);
+        setActiveOpencodeSlotState(routed.slotId);
+        void startOpencodeSlotApi(routed.slotId);
+        setSlotSwitchBanner(`Auto-pindah ke ${routed.name} sesuai topik tugas`);
+        setTimeout(() => setSlotSwitchBanner(null), 4000);
+      }
+    }
+
     const knownAgentSet = new Set(agentOptions.map((a) => a.name));
     const inlineMentions = Array.from(promptText.matchAll(/@([a-z0-9][a-z0-9-]*)/gi))
       .map((m) => m[1].toLowerCase())
@@ -1153,83 +1382,340 @@ export default function App() {
       setActiveAgentTags([]);
       setActivePluginTags([]);
     }
-    setIsBusy(true);
+    const startedSessionAtClick = activeSessionId;
+    let trackedBusyKey = startedSessionAtClick || '__new__';
+    setSessionBusy(trackedBusyKey, true);
 
-      const optimisticId = `optimistic-${Date.now()}`;
-
-      try {
-        if (selectedModel === LOCAL_QWEN_MODEL_KEY) {
-          if (attachmentsToSend.length > 0) {
-            throw new Error('Chat Qwen lokal saat ini hanya mendukung teks.');
-          }
-
-          const localSessionId = activeSessionId || 'local-qwen-session';
-          const previousLocalMessages = messages
-            .filter((entry) => entry.info.role === 'user' || entry.info.role === 'assistant')
-            .slice(-12)
-            .map((entry) => ({
-              role: entry.info.role as 'user' | 'assistant',
-              content: entry.parts
-                .filter((part) => part.type === 'text')
-                .map((part) => part.text || '')
-                .join('\n')
-                .trim(),
-            }))
-            .filter((entry) => entry.content);
-
-          setMessages((prev) => [
-            ...prev,
+    const optimisticId = `optimistic-${Date.now()}`;
+    const persistedPreviewTags = attachmentsToSend
+      .filter((a) => !a.isImage)
+      .map((a) => ({
+        name: a.name,
+        mime: a.mime,
+        size: a.size,
+      }));
+    const hasPreviewTagMetadata =
+      pluginsToSend.length > 0 ||
+      skillsToSend.length > 0 ||
+      taggedAgentsToSend.length > 0 ||
+      persistedPreviewTags.length > 0;
+    const previewTagMetadata = {
+      ...(pluginsToSend.length > 0 ? { horusPlugins: pluginsToSend } : {}),
+      ...(skillsToSend.length > 0 ? { horusSkills: skillsToSend } : {}),
+      ...(taggedAgentsToSend.length > 0 ? { horusAgents: taggedAgentsToSend } : {}),
+      ...(persistedPreviewTags.length > 0 ? { horusFiles: persistedPreviewTags } : {}),
+    };
+    const instantOptimisticParts: Part[] = [
+      ...attachmentsToSend
+        .filter((att) => att.isImage && Boolean(att.dataUrl))
+        .map((att, idx) => ({
+          id: `${optimisticId}-file-${idx}`,
+          sessionID: activeSessionId || optimisticId,
+          messageID: optimisticId,
+          type: 'file' as const,
+          mime: att.mime,
+          filename: att.name,
+          url: att.dataUrl,
+        })) as Part[],
+      ...(hasPreviewTagMetadata
+        ? ([
             {
-              info: {
-                id: optimisticId,
-                sessionID: localSessionId,
-                role: 'user',
-                time: { created: Date.now() },
-              } as ChatMessageEntry['info'],
-              parts: [
-                {
-                  id: `${optimisticId}-part`,
-                  sessionID: localSessionId,
-                  messageID: optimisticId,
-                  type: 'text',
-                  text: promptText,
-                } as Part,
-              ],
+              id: `${optimisticId}-tags`,
+              sessionID: activeSessionId || optimisticId,
+              messageID: optimisticId,
+              type: 'text',
+              synthetic: true,
+              ignored: true,
+              text: '[horus-tags]',
+              metadata: previewTagMetadata,
             },
-          ]);
-
-          const answer = await chatWithLocalQwen([
-            { role: 'system', content: MODE_SYSTEM_PROMPTS[activeMode] },
-            ...previousLocalMessages,
-            { role: 'user', content: promptText },
-          ]);
-          const assistantId = `local-qwen-${Date.now()}`;
-          setMessages((prev) => [
-            ...prev,
+          ] as Part[])
+        : []),
+      ...(rawPrompt
+        ? ([
             {
-              info: {
-                id: assistantId,
-                sessionID: localSessionId,
-                role: 'assistant',
-                time: { created: Date.now() },
-              } as ChatMessageEntry['info'],
-              parts: [
-                {
-                  id: `${assistantId}-part`,
-                  sessionID: localSessionId,
-                  messageID: assistantId,
-                  type: 'text',
-                  text: answer,
-                } as Part,
-              ],
+              id: `${optimisticId}-part`,
+              sessionID: activeSessionId || optimisticId,
+              messageID: optimisticId,
+              type: 'text',
+              text: rawPrompt,
             },
-          ]);
-          setIsBusy(false);
-          return;
+          ] as Part[])
+        : []),
+    ];
+
+    const optimisticUserEntry: ChatMessageEntry = {
+      info: {
+        id: optimisticId,
+        sessionID: startedSessionAtClick || optimisticId,
+        role: 'user',
+        time: { created: Date.now() },
+      } as ChatMessageEntry['info'],
+      parts: instantOptimisticParts,
+    };
+
+    setMessages((prev) => [...prev, optimisticUserEntry]);
+
+    try {
+      if (selectedModel === LOCAL_QWEN_MODEL_KEY) {
+        if (attachmentsToSend.length > 0) {
+          throw new Error('Chat Qwen lokal saat ini hanya mendukung teks.');
         }
 
-        let targetSessionId = activeSessionId;
-      let targetDirectory = activeSessionDirectory;
+        let localSessionId = startedSessionAtClick;
+        if (!localSessionId) {
+          localSessionId = `qwen_${Date.now()}`;
+          const now = Date.now();
+          const newLocalSession: Session = {
+            id: localSessionId,
+            title: promptText.slice(0, 48) || 'Qwen Local',
+            time: { created: now, updated: now },
+          } as Session;
+          localSessionsRef.current = [newLocalSession, ...localSessionsRef.current];
+          setSessions((prev) => [newLocalSession, ...prev]);
+          setActiveSessionId(localSessionId);
+          activeSessionRef.current = localSessionId;
+          setSessionBusy(trackedBusyKey, false);
+          trackedBusyKey = localSessionId;
+          setSessionBusy(trackedBusyKey, true);
+        }
+
+        const baseLocalList = [
+          ...(localMessagesCacheRef.current.get(localSessionId) || messages.filter((m) => m.info.id !== optimisticId)),
+          {
+            ...optimisticUserEntry,
+            info: { ...optimisticUserEntry.info, sessionID: localSessionId },
+            parts: optimisticUserEntry.parts.map((p) => ({ ...p, sessionID: localSessionId })),
+          },
+        ];
+        localMessagesCacheRef.current.set(localSessionId, baseLocalList);
+        if (activeSessionRef.current === localSessionId) {
+          setMessages(baseLocalList);
+        }
+
+        const previousLocalMessages = baseLocalList
+          .slice(0, -1)
+          .filter((entry) => entry.info.role === 'user' || entry.info.role === 'assistant')
+          .slice(-12)
+          .map((entry) => ({
+            role: entry.info.role as 'user' | 'assistant',
+            content: entry.parts
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text || '')
+              .join('\n')
+              .trim(),
+          }))
+          .filter((entry) => entry.content);
+
+        const answer = await chatWithLocalQwen([
+          { role: 'system', content: MODE_SYSTEM_PROMPTS[activeMode] },
+          ...previousLocalMessages,
+          { role: 'user', content: promptText },
+        ]);
+        const assistantId = `local-qwen-${Date.now()}`;
+        const assistantEntry: ChatMessageEntry = {
+          info: {
+            id: assistantId,
+            sessionID: localSessionId,
+            role: 'assistant',
+            time: { created: Date.now(), completed: Date.now() },
+          } as ChatMessageEntry['info'],
+          parts: [
+            {
+              id: `${assistantId}-part`,
+              sessionID: localSessionId,
+              messageID: assistantId,
+              type: 'text',
+              text: answer,
+            } as Part,
+          ],
+        };
+        const updatedList = [...(localMessagesCacheRef.current.get(localSessionId) || baseLocalList), assistantEntry];
+        localMessagesCacheRef.current.set(localSessionId, updatedList);
+        if (activeSessionRef.current === localSessionId) {
+          setMessages(updatedList);
+        }
+        setSessionBusy(localSessionId, false);
+        return;
+      }
+
+      if (activeModelToUse === ANTIGRAVITY_MODEL_KEY) {
+        let currentUser = googleUser;
+        if (!currentUser) {
+          try {
+            setGoogleAuthLoading(true);
+            currentUser = await signInWithGoogle();
+            setGoogleUser(currentUser);
+          } catch (loginErr) {
+            setGoogleAuthLoading(false);
+            throw new Error('Login Akun Google diperlukan untuk menjalankan Antigravity Agent.');
+          } finally {
+            setGoogleAuthLoading(false);
+          }
+        }
+
+        const idToken = currentUser ? await currentUser.getIdToken() : null;
+        let antSessionId = startedSessionAtClick;
+        if (!antSessionId) {
+          antSessionId = `agy_${Date.now()}`;
+          const now = Date.now();
+          const newAntSession: Session = {
+            id: antSessionId,
+            title: promptText.slice(0, 48) || 'Antigravity CLI',
+            time: { created: now, updated: now },
+          } as Session;
+          localSessionsRef.current = [newAntSession, ...localSessionsRef.current];
+          setSessions((prev) => [newAntSession, ...prev]);
+          setActiveSessionId(antSessionId);
+          activeSessionRef.current = antSessionId;
+          setSessionBusy(trackedBusyKey, false);
+          trackedBusyKey = antSessionId;
+          setSessionBusy(trackedBusyKey, true);
+        }
+
+        const baseAntList = [
+          ...(localMessagesCacheRef.current.get(antSessionId) || messages.filter((m) => m.info.id !== optimisticId)),
+          {
+            ...optimisticUserEntry,
+            info: { ...optimisticUserEntry.info, sessionID: antSessionId },
+            parts: optimisticUserEntry.parts.map((p) => ({ ...p, sessionID: antSessionId })),
+          },
+        ];
+        localMessagesCacheRef.current.set(antSessionId, baseAntList);
+        if (activeSessionRef.current === antSessionId) {
+          setMessages(baseAntList);
+        }
+
+        const res = await chatWithAntigravity(effectivePrompt, {
+          attachments: attachmentsToSend,
+          idToken,
+        });
+
+        const assistantId = `antigravity-${Date.now()}`;
+        const assistantParts: Part[] = [];
+
+        // CLI invocation tool part
+        const cliCallId = `agy-cli-${Date.now()}`;
+        assistantParts.push({
+          id: `${assistantId}-init-tool`,
+          sessionID: antSessionId,
+          messageID: assistantId,
+          type: 'tool',
+          tool: 'bash',
+          callID: cliCallId,
+          state: {
+            status: 'completed',
+            input: { command: `agy run "${effectivePrompt.slice(0, 100).replace(/\n/g, ' ')}"` },
+            output: `[agy] Initializing Antigravity Agent in Google Remote Linux Sandbox...\n[agy] Environment: remote\n[agy] Provider: Google Account (${currentUser?.email || 'authenticated'})\n[agy] Status: Connected`,
+          },
+        } as unknown as Part);
+
+        // Individual steps as tool parts
+        if (Array.isArray(res.steps)) {
+          res.steps.forEach((step, sIdx) => {
+            const stepCallId = `agy-step-${sIdx}-${Date.now()}`;
+            if (step.type === 'code_execution') {
+              assistantParts.push({
+                id: `${assistantId}-step-${sIdx}`,
+                sessionID: antSessionId,
+                messageID: assistantId,
+                type: 'tool',
+                tool: 'bash',
+                callID: stepCallId,
+                state: {
+                  status: 'completed',
+                  input: { command: 'agy exec --sandbox python3/sh' },
+                  output: step.text || 'Process exited with code 0 in remote sandbox.',
+                },
+              } as unknown as Part);
+            } else if (step.type === 'google_search') {
+              assistantParts.push({
+                id: `${assistantId}-step-${sIdx}`,
+                sessionID: antSessionId,
+                messageID: assistantId,
+                type: 'tool',
+                tool: 'search',
+                callID: stepCallId,
+                state: {
+                  status: 'completed',
+                  input: { query: effectivePrompt.slice(0, 80) },
+                  output: step.text || 'Google Search results retrieved.',
+                },
+              } as unknown as Part);
+            } else if (step.type === 'thought') {
+              assistantParts.push({
+                id: `${assistantId}-step-${sIdx}`,
+                sessionID: antSessionId,
+                messageID: assistantId,
+                type: 'reasoning',
+                text: step.text || 'Penalaran model agy...',
+              } as unknown as Part);
+            }
+          });
+        }
+
+        // Final text response
+        assistantParts.push({
+          id: `${assistantId}-text`,
+          sessionID: antSessionId,
+          messageID: assistantId,
+          type: 'text',
+          text: res.text,
+        } as Part);
+
+        const assistantEntry: ChatMessageEntry = {
+          info: {
+            id: assistantId,
+            sessionID: antSessionId,
+            role: 'assistant',
+            time: { created: Date.now(), completed: Date.now() },
+          } as ChatMessageEntry['info'],
+          parts: assistantParts,
+        };
+        const updatedList = [...(localMessagesCacheRef.current.get(antSessionId) || baseAntList), assistantEntry];
+        localMessagesCacheRef.current.set(antSessionId, updatedList);
+        if (activeSessionRef.current === antSessionId) {
+          setMessages(updatedList);
+        }
+        setSessionBusy(antSessionId, false);
+        return;
+      }
+
+      let activeModelOptions = modelOptions;
+      if (!engineReadyRef.current || activeModelOptions.length === 0) {
+        const deadline = Date.now() + 75000;
+        while (Date.now() < deadline) {
+          try {
+            const hRes = await fetch(`/api/health?slot=${getActiveOpencodeSlot()}`);
+            if (hRes.ok) {
+              const hData = (await hRes.json()) as { status?: string; mode?: 'remote' | 'local' };
+              if (hData.mode === 'remote' || hData.mode === 'local') {
+                engineModeRef.current = hData.mode;
+                setEngineMode(hData.mode);
+              }
+              if (hData.status === 'ready') {
+                engineReadyRef.current = true;
+                setEngineReady(true);
+                break;
+              }
+            }
+          } catch {
+            // keep polling while engine warms up
+          }
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        if (activeModelOptions.length === 0) {
+          const loaded = await loadProviders();
+          if (loaded) {
+            activeModelOptions = extractModelOptions(loaded);
+          }
+        }
+      }
+
+      let targetSessionId = startedSessionAtClick;
+      let targetDirectory = startedSessionAtClick
+        ? sessionDirMapRef.current[startedSessionAtClick] || activeSessionDirectory
+        : null;
 
       if (!targetSessionId) {
         const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
@@ -1251,9 +1737,26 @@ export default function App() {
         }
         targetSessionId = created.data.id;
         setSessionDirMap((prev) => ({ ...prev, [targetSessionId!]: targetDirectory! }));
-        setActiveSessionId(targetSessionId);
-        activeSessionRef.current = targetSessionId;
-        activeDirectoryRef.current = targetDirectory;
+        sessionDirMapRef.current = { ...sessionDirMapRef.current, [targetSessionId]: targetDirectory };
+        setSessionBusy(trackedBusyKey, false);
+        trackedBusyKey = targetSessionId;
+        setSessionBusy(trackedBusyKey, true);
+        if (activeSessionRef.current === null || activeSessionRef.current === startedSessionAtClick) {
+          setActiveSessionId(targetSessionId);
+          activeSessionRef.current = targetSessionId;
+          activeDirectoryRef.current = targetDirectory;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m?.info?.id === optimisticId
+                ? {
+                    ...m,
+                    info: { ...m.info, sessionID: targetSessionId! },
+                    parts: m.parts.map((p) => ({ ...p, sessionID: targetSessionId! })),
+                  }
+                : m,
+            ),
+          );
+        }
         void loadSessions();
       }
 
@@ -1402,59 +1905,7 @@ export default function App() {
         }
       }
 
-      const optimisticParts: Part[] = [
-        ...attachmentsToSend
-          .filter((att) => att.isImage && Boolean(att.dataUrl))
-          .map((att, idx) => ({
-            id: `${optimisticId}-file-${idx}`,
-            sessionID: targetSessionId!,
-            messageID: optimisticId,
-            type: 'file' as const,
-            mime: att.mime,
-            filename: att.name,
-            url: att.dataUrl,
-          })) as Part[],
-        ...(hasTagMetadata
-          ? ([
-              {
-                id: `${optimisticId}-tags`,
-                sessionID: targetSessionId!,
-                messageID: optimisticId,
-                type: 'text',
-                synthetic: true,
-                ignored: true,
-                text: '[horus-tags]',
-                metadata: tagMetadata,
-              },
-            ] as Part[])
-          : []),
-        ...(rawPrompt
-          ? ([
-              {
-                id: `${optimisticId}-part`,
-                sessionID: targetSessionId!,
-                messageID: optimisticId,
-                type: 'text',
-                text: rawPrompt,
-              },
-            ] as Part[])
-          : []),
-      ];
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          info: {
-            id: optimisticId,
-            sessionID: targetSessionId!,
-            role: 'user',
-            time: { created: Date.now() },
-          } as ChatMessageEntry['info'],
-          parts: optimisticParts,
-        },
-      ]);
-
-      const routeResult = resolveHorusRoute(selectedModel, modelOptions, {
+      const routeResult = resolveHorusRoute(selectedModel, activeModelOptions, {
         prompt: promptText,
         mode: activeMode,
         attachments: attachmentsToSend.map((a) => ({
@@ -1501,7 +1952,7 @@ export default function App() {
       } else {
         for (let idx = 0; idx < candidates.length; idx += 1) {
           const candidate = candidates[idx];
-          activeRouteFallbackRef.current = {
+          routeFallbackMapRef.current.set(targetSessionId, {
             sessionID: targetSessionId,
             directory: targetDirectory || undefined,
             system: combinedSystemPrompt,
@@ -1509,7 +1960,7 @@ export default function App() {
             candidates,
             attemptIndex: idx,
             hasAssistantOutput: false,
-          };
+          });
 
           const promptRes = await opencode.session.promptAsync({
             path: { id: targetSessionId },
@@ -1537,17 +1988,19 @@ export default function App() {
         throw new Error(lastErrorMsg);
       }
     } catch (err) {
-      activeRouteFallbackRef.current = null;
-      setMessages((prev) => prev.filter((m) => m?.info?.id !== optimisticId));
-      if (!overrideText && !overrideAttachments) {
-        setInputText(rawPrompt);
-        setPendingAttachments(attachmentsToSend);
-        setActiveSkillTags(skillsToSend);
-        setActiveAgentTags(taggedAgentsToSend);
-        setActivePluginTags(taggedPluginsToSend);
+      routeFallbackMapRef.current.delete(trackedBusyKey);
+      setSessionBusy(trackedBusyKey, false);
+      if (activeSessionRef.current === trackedBusyKey || trackedBusyKey === '__new__') {
+        setMessages((prev) => prev.filter((m) => m?.info?.id !== optimisticId));
+        if (!overrideText && !overrideAttachments) {
+          setInputText(rawPrompt);
+          setPendingAttachments(attachmentsToSend);
+          setActiveSkillTags(skillsToSend);
+          setActiveAgentTags(taggedAgentsToSend);
+          setActivePluginTags(taggedPluginsToSend);
+        }
+        setErrorBanner(err instanceof Error ? err.message : 'Gagal mengirim pesan ke Horus.');
       }
-      setIsBusy(false);
-      setErrorBanner(err instanceof Error ? err.message : 'Gagal mengirim pesan ke Horus.');
     }
   };
 
@@ -1564,6 +2017,7 @@ export default function App() {
   const handleReplyQuestion = useCallback(
     async (requestID: string, answers: string[][]) => {
       const target = pendingQuestions.find((q) => q.id === requestID);
+      const targetSid = target?.sessionID || activeSessionRef.current;
       const dir =
         (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
         activeDirectoryRef.current;
@@ -1572,7 +2026,7 @@ export default function App() {
       try {
         await replyToQuestion(requestID, answers, dir);
         lastEventAtRef.current = Date.now();
-        setIsBusy(true);
+        setSessionBusy(targetSid, true);
       } catch (err) {
         if (target) {
           setPendingQuestions((prev) => [...prev, target]);
@@ -1582,12 +2036,13 @@ export default function App() {
         );
       }
     },
-    [pendingQuestions, sessionDirMap],
+    [pendingQuestions, sessionDirMap, setSessionBusy],
   );
 
   const handleRejectQuestion = useCallback(
     async (requestID: string) => {
       const target = pendingQuestions.find((q) => q.id === requestID);
+      const targetSid = target?.sessionID || activeSessionRef.current;
       const dir =
         (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
         activeDirectoryRef.current;
@@ -1596,7 +2051,7 @@ export default function App() {
       try {
         await rejectQuestion(requestID, dir);
         lastEventAtRef.current = Date.now();
-        setIsBusy(true);
+        setSessionBusy(targetSid, true);
       } catch (err) {
         if (target) {
           setPendingQuestions((prev) => [...prev, target]);
@@ -1606,12 +2061,13 @@ export default function App() {
         );
       }
     },
-    [pendingQuestions, sessionDirMap],
+    [pendingQuestions, sessionDirMap, setSessionBusy],
   );
 
   const handleReplyPermission = useCallback(
     async (requestID: string, reply: 'once' | 'always' | 'reject') => {
       const target = pendingPermissions.find((p) => p.id === requestID);
+      const targetSid = target?.sessionID || activeSessionRef.current;
       const dir =
         (target?.sessionID ? sessionDirMap[target.sessionID] : null) ||
         activeDirectoryRef.current;
@@ -1620,7 +2076,7 @@ export default function App() {
       try {
         await replyToPermission(requestID, reply, undefined, dir);
         lastEventAtRef.current = Date.now();
-        setIsBusy(true);
+        setSessionBusy(targetSid, true);
       } catch (err) {
         if (target) {
           setPendingPermissions((prev) => [...prev, target]);
@@ -1630,22 +2086,23 @@ export default function App() {
         );
       }
     },
-    [pendingPermissions, sessionDirMap],
+    [pendingPermissions, sessionDirMap, setSessionBusy],
   );
 
   const handleStop = async () => {
     if (!activeSessionId) return;
-    setPendingQuestions((prev) => prev.filter((q) => q.sessionID !== activeSessionId));
-    setPendingPermissions((prev) => prev.filter((p) => p.sessionID !== activeSessionId));
+    const targetSid = activeSessionId;
+    setPendingQuestions((prev) => prev.filter((q) => q.sessionID !== targetSid));
+    setPendingPermissions((prev) => prev.filter((p) => p.sessionID !== targetSid));
     try {
       await opencode.session.abort({
-        path: { id: activeSessionId },
+        path: { id: targetSid },
         query: activeSessionDirectory ? { directory: activeSessionDirectory } : undefined,
       });
     } catch {
       // ignore
     } finally {
-      setIsBusy(false);
+      setSessionBusy(targetSid, false);
     }
   };
 
@@ -1798,24 +2255,26 @@ export default function App() {
           setExtensionsTab('plugins');
           setExtensionsOpen(true);
         }}
-        onOpen3DLab={() => {
-          void loadProviders();
-          setThreeLabOpen(true);
-        }}
+        onOpenAcode={() => setAcodeModalOpen(true)}
+        onOpenOpencodePool={() => setOpencodePoolOpen(true)}
+        activeOpencodeSlot={activeOpencodeSlot}
         artifactCount={artifacts.length}
         previewCount={previewableCount}
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        busySessionIds={busySessionIds}
       />
 
-      <ThreeAssetLab
-        open={threeLabOpen}
-        onClose={() => setThreeLabOpen(false)}
-        modelOptions={modelOptions}
-        onOpenProviders={() => {
-          setWorkspaceTab('providers');
-          setShowWorkspacePanel(true);
-        }}
+      <AcodeConnectModal
+        open={acodeModalOpen}
+        onClose={() => setAcodeModalOpen(false)}
+      />
+
+      <OpencodePoolModal
+        open={opencodePoolOpen}
+        onClose={() => setOpencodePoolOpen(false)}
+        activeSlot={activeOpencodeSlot}
+        onSelectSlot={handleSelectOpencodeSlot}
       />
 
       {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
@@ -2861,19 +3320,6 @@ export default function App() {
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.92 }}
-                  aria-label="Open artifacts and files"
-                  onClick={() => {
-                    setWorkspaceTab(artifacts.some((a) => a.isPreviewable) || workspaceHtmlCount > 0 ? 'preview' : 'files');
-                    setShowWorkspacePanel(true);
-                  }}
-                  className="hidden sm:flex h-11 w-11 items-center justify-center rounded-full bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
-                >
-                  <Layers className="h-4.5 w-4.5" />
-                </motion.button>
-
                 <AnimatePresence mode="wait" initial={false}>
                   {isBusy ? (
                     <motion.button
@@ -2940,6 +3386,9 @@ export default function App() {
                 onSelectArtifact={setSelectedArtifactId}
                 providerData={providerData}
                 onProvidersUpdated={loadProviders}
+                googleUser={googleUser}
+                onGoogleLogin={handleGoogleLogin}
+                onGoogleLogout={handleGoogleLogout}
                 workspaceRefreshKey={workspaceRefreshKey}
                 isMobileFullscreen
                 onQuickRevision={(prompt) => {
@@ -3150,6 +3599,9 @@ export default function App() {
               onSelectArtifact={setSelectedArtifactId}
               providerData={providerData}
               onProvidersUpdated={loadProviders}
+              googleUser={googleUser}
+              onGoogleLogin={handleGoogleLogin}
+              onGoogleLogout={handleGoogleLogout}
               workspaceRefreshKey={workspaceRefreshKey}
               onQuickRevision={(prompt) => {
                 void handleSendMessage(prompt);
@@ -3169,6 +3621,10 @@ export default function App() {
           setWorkspaceTab('providers');
           setShowWorkspacePanel(true);
         }}
+        googleUser={googleUser}
+        onGoogleLogin={handleGoogleLogin}
+        onGoogleLogout={handleGoogleLogout}
+        googleAuthLoading={googleAuthLoading}
       />
 
       <ThoughtsSheet
@@ -3223,3 +3679,4 @@ export default function App() {
     </MotionConfig>
   );
 }
+

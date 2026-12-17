@@ -601,8 +601,10 @@ export function ensureHorusBackendPlugin(): void {
     2,
   );
 
-  const pluginSource = `import type { Plugin } from "@opencode-ai/plugin";
-import { tool } from "@opencode-ai/plugin";
+  const zodEntryPath = path.resolve(process.cwd(), 'node_modules', 'zod', 'index.js');
+  const pluginSource = `import { z } from ${JSON.stringify(zodEntryPath)};
+type Plugin = any;
+const tool: any = Object.assign((input: any) => input, { schema: z });
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";

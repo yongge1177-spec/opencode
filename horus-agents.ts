@@ -330,7 +330,7 @@ export const DEFAULT_SUBAGENT_MODEL = 'opencode/deepseek-v4.1-flash-free';
 export function ensureHorusBuiltinAgents(forceReset = false): void {
   fs.mkdirSync(OPENCODE_AGENTS_DIR, { recursive: true });
   const fastDiscipline =
-    '\n- Keep internal reasoning concise and execute batched file edits directly in minimal steps so work finishes rapidly.';
+    '\n- ULTRA-FAST EXECUTION: Keep internal reasoning concise (1 sentence max) and execute batched file edits directly in a single pass without extra tool loops so work finishes rapidly with zero delay.';
   for (const agent of HORUS_BUILTIN_AGENTS) {
     const filePath = path.join(OPENCODE_AGENTS_DIR, `${agent.name}.md`);
     const promptWithDiscipline = agent.prompt.includes('concise')

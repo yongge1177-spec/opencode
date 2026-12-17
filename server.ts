@@ -1,27 +1,20 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { askPhoneModel, buildPhonePrompt, checkGeminiKey, cleanGeminiKey, normalizePhoneModel, phoneModelInfo, phoneModelOptions, warmPhoneAgent } from './horus-phone.ts';
-import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
-import { searchMedia } from './horus-media.ts';
-import {
-  agyChatHandler,
-  agyModelsHandler,
-  agyProviderConfig,
-  agyStatus,
-  cancelAgyLogin,
-  ensureAgy,
-  startAgyLogin,
-  submitAgyCode,
-} from './horus-antigravity.ts';
+import { execFile, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
+import { promisify } from 'node:util';
 import * as esbuild from 'esbuild';
 import express from 'express';
 import JSZip from 'jszip';
-import { createServer as createViteServer } from 'vite';
+import {
+  OPENCODE_POOL_SIZE,
+  OpencodePoolManager,
+} from './horus-opencode-pool.ts';
 import {
   buildAgentMarkdown,
   ensureHorusBuiltinAgents,
@@ -37,6 +30,7 @@ import {
   setHorusCatalogPluginState,
 } from './horus-plugins.ts';
 import {
+  crawlWebsite,
   extractWebAssets,
   fetchWithSafeRedirects,
   inferSmartReferer,
@@ -45,7 +39,6 @@ import {
 } from './horus-web-tools.ts';
 import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
 import { captureWeb } from './horus-browser.ts';
-import { buildApk } from './horus-apk.ts';
 import {
   isBlenderRuntimeAvailable,
   renderBlenderOrbitPreview,
@@ -53,6 +46,21 @@ import {
   type BlenderExportFormat,
 } from './horus-blender.ts';
 import { runAI3DJob } from './horus-3d-ai.ts';
+import { buildApk } from './horus-apk.ts';
+import {
+  askPhoneModel,
+  buildPhonePrompt,
+  checkGeminiKey,
+  cleanGeminiKey,
+  normalizePhoneModel,
+  phoneModelInfo,
+  phoneModelOptions,
+  warmPhoneAgent,
+} from './horus-phone.ts';
+import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
+import { searchMedia } from './horus-media.ts';
+import { runAntigravityInteraction } from './horus-antigravity.ts';
+import { WhatsAppAgentService } from './horus-whatsapp.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -63,112 +71,136 @@ const SESSIONS_ROOT = path.resolve(WORKSPACE_ROOT, 'sessions');
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
-let opencodePort = PREFERRED_OPENCODE_PORT;
-let opencodeProc: ChildProcess | null = null;
 let isShuttingDown = false;
-let isStartingOpencode = false;
-let consecutiveFailures = 0;
-let upstreamReady = false;
 
-function resolveOpencodeBin(): string {
+const execFileAsync = promisify(execFile);
+const OPENCODE_VERSION = '1.19.6';
+const OPENCODE_CACHE_DIR = (() => {
+  const preferred = path.join(os.homedir(), '.cache', 'horus-opencode');
+  try {
+    fs.mkdirSync(preferred, { recursive: true });
+    fs.accessSync(preferred, fs.constants.W_OK);
+    return preferred;
+  } catch {
+    return path.join(os.tmpdir(), 'horus-opencode');
+  }
+})();
+let ensureOpencodePromise: Promise<string> | null = null;
+
+function detectOpencodePlatformPkg(): { pkg: string; binName: string } {
+  const platform = process.platform === 'win32' ? 'windows' : process.platform;
+  const arch = process.arch;
+  const base = `opencode-${platform}-${arch}`;
+  const binName = platform === 'windows' ? 'opencode.exe' : 'opencode';
+
+  if (platform === 'linux' && arch === 'x64') {
+    let hasAvx2 = true;
+    try {
+      hasAvx2 = /(^|\s)avx2(\s|$)/i.test(fs.readFileSync('/proc/cpuinfo', 'utf8'));
+    } catch {
+      hasAvx2 = true;
+    }
+    let isMusl = false;
+    try {
+      isMusl = fs.existsSync('/etc/alpine-release');
+    } catch {
+      isMusl = false;
+    }
+    const suffix = `${hasAvx2 ? '' : '-baseline'}${isMusl ? '-musl' : ''}`;
+    return { pkg: `${base}${suffix}`, binName };
+  }
+
+  return { pkg: base, binName };
+}
+
+async function ensureOpencodeBin(): Promise<string> {
+  const { pkg, binName } = detectOpencodePlatformPkg();
+  const cachedBin = path.join(OPENCODE_CACHE_DIR, 'bin', binName);
+
   const candidates = [
     process.env.OPENCODE_BIN,
-    path.resolve(process.cwd(), 'node_modules/.bin/opencode'),
+    path.resolve(process.cwd(), 'node_modules', pkg, 'bin', binName),
+    process.platform === 'linux' && process.arch === 'x64'
+      ? path.resolve(process.cwd(), 'node_modules', 'opencode-linux-x64-baseline', 'bin', binName)
+      : '',
     '/usr/local/bin/opencode',
+    path.resolve(process.cwd(), 'node_modules/.bin/opencode'),
+    cachedBin,
   ].filter((candidate): candidate is string => Boolean(candidate));
+
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
   }
-  return 'opencode';
-}
 
-function tryBindPort(port: number, host: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const tester = net.createServer();
-    tester.unref();
-    tester.once('error', (err) => {
-      tester.close();
-      reject(err);
-    });
-    tester.listen(port, host, () => {
-      const addr = tester.address();
-      const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-      tester.close((closeErr) => {
-        if (closeErr) reject(closeErr);
-        else resolve(boundPort);
-      });
-    });
-  });
-}
+  if (!ensureOpencodePromise) {
+    ensureOpencodePromise = (async () => {
+      const binDir = path.join(OPENCODE_CACHE_DIR, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const tmpTgz = path.join(OPENCODE_CACHE_DIR, `${pkg}-${OPENCODE_VERSION}.tgz`);
+      const tarballUrl = `https://registry.npmjs.org/${pkg}/-/${pkg}-${OPENCODE_VERSION}.tgz`;
+      console.log(`[opencode-proxy] Downloading ${pkg}@${OPENCODE_VERSION}...`);
 
-async function findAvailablePort(preferredPort: number): Promise<number> {
-  try {
-    return await tryBindPort(preferredPort, OPENCODE_HOST);
-  } catch {
-    return await tryBindPort(0, OPENCODE_HOST);
-  }
-}
-
-async function startOpencodeServer(): Promise<void> {
-  if (isShuttingDown || isStartingOpencode || opencodeProc) return;
-  isStartingOpencode = true;
-
-  try {
-    opencodePort = await findAvailablePort(PREFERRED_OPENCODE_PORT);
-    if (isShuttingDown) return;
-
-    const bin = resolveOpencodeBin();
-    const args = [
-      'serve',
-      '--port',
-      String(opencodePort),
-      '--hostname',
-      OPENCODE_HOST,
-    ];
-
-    if (process.env.APP_URL) {
-      args.push('--cors', process.env.APP_URL);
-    }
-
-    const startedAt = Date.now();
-    console.log(`[opencode-proxy] Starting: ${bin} ${args.join(' ')}`);
-    const child = spawn(bin, args, {
-      cwd: WORKSPACE_ROOT,
-      env: {
-        ...process.env,
-        OPENCODE_ENABLE_EXA: '1',
-        OPENCODE_CONFIG_CONTENT: agyProviderConfig(PORT),
-        HORUS_API_BASE: `http://127.0.0.1:${PORT}`,
-      },
-      stdio: 'inherit',
-    });
-
-    opencodeProc = child;
-
-    child.on('exit', (code, signal) => {
-      console.log(`[opencode-proxy] opencode exited (code=${code}, signal=${signal})`);
-      if (opencodeProc === child) {
-        opencodeProc = null;
+      try {
+        const res = await fetch(tarballUrl, { signal: AbortSignal.timeout(120000) });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} downloading ${tarballUrl}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        fs.writeFileSync(tmpTgz, buf);
+        await execFileAsync(
+          'tar',
+          ['-xzf', tmpTgz, '-C', OPENCODE_CACHE_DIR, '--strip-components=1', `package/bin/${binName}`],
+          { timeout: 60000 },
+        );
+        fs.chmodSync(cachedBin, 0o755);
+        console.log(`[opencode-proxy] Ready at ${cachedBin}`);
+        return cachedBin;
+      } finally {
+        try {
+          if (fs.existsSync(tmpTgz)) fs.unlinkSync(tmpTgz);
+        } catch {
+          // ignore cleanup failure
+        }
       }
-      upstreamReady = false;
-      if (!isShuttingDown) {
-        const uptimeMs = Date.now() - startedAt;
-        consecutiveFailures = uptimeMs < 5000 ? Math.min(consecutiveFailures + 1, 5) : 0;
-        const delayMs = 1500 * Math.pow(2, consecutiveFailures);
-        setTimeout(() => {
-          void startOpencodeServer();
-        }, delayMs);
-      }
+    })().catch((err) => {
+      ensureOpencodePromise = null;
+      throw err;
     });
-
-    child.on('error', (err) => {
-      console.error('[opencode-proxy] Failed to start opencode:', err);
-    });
-  } finally {
-    isStartingOpencode = false;
   }
+
+  return ensureOpencodePromise;
+}
+
+const opencodePool = new OpencodePoolManager({
+  host: OPENCODE_HOST,
+  basePort: PREFERRED_OPENCODE_PORT,
+  workspaceRoot: WORKSPACE_ROOT,
+  serverPort: PORT,
+  ensureOpencodeBin,
+  syncPrimaryTools: () => ensureHorusBuiltinTools(),
+});
+
+function getOpencodePort(slotId = 1): number {
+  return opencodePool.getSlot(slotId).port;
+}
+
+function resolveRequestedSlot(req: http.IncomingMessage): number {
+  const headerVal = req.headers['x-opencode-slot'];
+  if (typeof headerVal === 'string' && headerVal.trim()) {
+    return opencodePool.normalizeSlotId(headerVal);
+  }
+  const rawUrl = req.url || '';
+  const pathMatch = rawUrl.match(/^\/(?:api\/opencode\/)?w\/(\d+)(?:\/|\?|$)/);
+  if (pathMatch) {
+    return opencodePool.normalizeSlotId(pathMatch[1]);
+  }
+  const queryMatch = rawUrl.match(/[?&]slot=(\d+)/);
+  if (queryMatch) {
+    return opencodePool.normalizeSlotId(queryMatch[1]);
+  }
+  return 1;
 }
 
 function getUpstreamAuthHeader(): string | undefined {
@@ -178,90 +210,45 @@ function getUpstreamAuthHeader(): string | undefined {
   return `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
 }
 
-function checkUpstreamReady(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const headers: http.OutgoingHttpHeaders = {};
-    const auth = getUpstreamAuthHeader();
-    if (auth) headers.authorization = auth;
-
-    const req = http.get(
-      {
-        host: OPENCODE_HOST,
-        port: opencodePort,
-        path: '/global/health',
-        headers,
-        timeout: 500,
-      },
-      (res) => {
-        res.resume();
-        const ok = res.statusCode !== undefined && res.statusCode < 500;
-        if (ok) consecutiveFailures = 0;
-        resolve(ok);
-      },
-    );
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
-  });
-}
-
-async function waitForUpstream(maxWaitMs = 15000): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    if (await checkUpstreamReady()) {
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  return false;
-}
-
-async function ensureUpstreamReady(maxWaitMs = 10000): Promise<boolean> {
-  if (upstreamReady) {
-    return true;
-  }
-  const ok = await waitForUpstream(maxWaitMs);
-  if (ok) {
-    upstreamReady = true;
-  }
-  return ok;
+async function ensureUpstreamReady(maxWaitMs = 10000, slotId = 1): Promise<boolean> {
+  return opencodePool.ensureSlotReady(slotId, maxWaitMs);
 }
 
 async function restartOpencodeEngine(): Promise<boolean> {
-  upstreamReady = false;
-  consecutiveFailures = 0;
-
-  const existing = opencodeProc;
-  if (existing && existing.exitCode === null && !existing.killed) {
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      existing.once('exit', done);
-      existing.kill('SIGTERM');
-      setTimeout(() => {
-        if (existing.exitCode === null) {
-          existing.kill('SIGKILL');
-        }
-        done();
-      }, 2500).unref();
-    });
-  }
-
-  opencodeProc = null;
-  await startOpencodeServer();
-  return ensureUpstreamReady(15000);
+  return opencodePool.restartRunningSlots();
 }
 
-function buildUpstreamHeaders(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+const whatsappService = new WhatsAppAgentService({
+  workspaceRoot: WORKSPACE_ROOT,
+  ensureUpstreamReady,
+  getOpencodeBaseUrl: () => `http://${OPENCODE_HOST}:${getOpencodePort(1)}`,
+  getAuthHeader: getUpstreamAuthHeader,
+  ensureCloudflaredBin: () => opencodePool.ensureCloudflaredBin(),
+});
+
+// Background Keep-Alive Ping to keep OpenCode engine active and prevent idle shutdown
+setInterval(() => {
+  void (async () => {
+    try {
+      const port = getOpencodePort(1);
+      const url = `http://${OPENCODE_HOST}:${port}/global/health`;
+      const auth = getUpstreamAuthHeader();
+      const headers: Record<string, string> = {};
+      if (auth) headers.Authorization = auth;
+      await fetch(url, { headers, signal: AbortSignal.timeout(6000) });
+    } catch {
+      // Auto-reconnect/wake slot if idle
+      try {
+        await opencodePool.ensureSlotReady(1, 10000);
+      } catch {}
+    }
+  })();
+}, 45000);
+
+function buildUpstreamHeaders(headers: http.IncomingHttpHeaders, targetPort: number): http.OutgoingHttpHeaders {
   const nextHeaders: http.OutgoingHttpHeaders = { ...headers };
   const originalHost = headers.host;
-  nextHeaders.host = `${OPENCODE_HOST}:${opencodePort}`;
+  nextHeaders.host = `${OPENCODE_HOST}:${targetPort}`;
   if (originalHost) {
     nextHeaders['x-forwarded-host'] = originalHost;
   }
@@ -285,7 +272,7 @@ function applyCorsHeaders(
   headers['access-control-allow-headers'] =
     (typeof req.headers['access-control-request-headers'] === 'string' &&
       req.headers['access-control-request-headers']) ||
-    'Content-Type, Authorization, x-opencode-directory, X-Requested-With';
+    'Content-Type, Authorization, x-opencode-directory, x-opencode-slot, X-Requested-With';
   headers['access-control-max-age'] = '86400';
   if (origin) {
     headers['access-control-allow-credentials'] = 'true';
@@ -294,7 +281,452 @@ function applyCorsHeaders(
   return headers;
 }
 
-function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, targetPath: string): void {
+const REMOTE_CONNECTOR_FILE = path.join(WORKSPACE_ROOT, '.horus-connector.json');
+const LEGACY_REMOTE_CONNECTOR_FILE = path.join(OPENCODE_CACHE_DIR, 'remote-connector.json');
+
+interface RemoteOpencodeConnectorState {
+  active: boolean;
+  url: string;
+  horusOrigin: string | null;
+  label: string;
+  lastLatencyMs: number | null;
+  updatedAt: string | null;
+}
+
+let remoteConnectorState: RemoteOpencodeConnectorState = (() => {
+  const envUrl = (process.env.REMOTE_OPENCODE_URL || '').trim();
+  if (envUrl) {
+    const clean = envUrl.replace(/\/+$/, '');
+    const horusMatch = clean.match(/^(https?:\/\/[^/]+(?:\/.*)?)\/api\/opencode$/i);
+    return {
+      active: true,
+      url: clean,
+      horusOrigin: horusMatch ? horusMatch[1] : null,
+      label: 'Remote OpenCode (Env)',
+      lastLatencyMs: null,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  for (const candidateFile of [REMOTE_CONNECTOR_FILE, LEGACY_REMOTE_CONNECTOR_FILE]) {
+    try {
+      if (fs.existsSync(candidateFile)) {
+        const parsed = JSON.parse(fs.readFileSync(candidateFile, 'utf8')) as Partial<RemoteOpencodeConnectorState>;
+        if (typeof parsed.url === 'string' && parsed.url.trim()) {
+          const clean = parsed.url.trim().replace(/\/+$/, '');
+          const horusMatch = clean.match(/^(https?:\/\/[^/]+(?:\/.*)?)\/api\/opencode$/i);
+          return {
+            active: Boolean(parsed.active),
+            url: clean,
+            horusOrigin:
+              typeof parsed.horusOrigin === 'string' && parsed.horusOrigin.trim()
+                ? parsed.horusOrigin.trim().replace(/\/+$/, '')
+                : horusMatch
+                  ? horusMatch[1]
+                  : null,
+            label: typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim() : 'Remote OpenCode',
+            lastLatencyMs: typeof parsed.lastLatencyMs === 'number' ? parsed.lastLatencyMs : null,
+            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+          };
+        }
+      }
+    } catch {
+      // ignore invalid persisted connector file
+    }
+  }
+  return {
+    active: false,
+    url: '',
+    horusOrigin: null,
+    label: 'Remote OpenCode',
+    lastLatencyMs: null,
+    updatedAt: null,
+  };
+})();
+
+function saveRemoteConnectorState(next: RemoteOpencodeConnectorState): void {
+  remoteConnectorState = next;
+  try {
+    fs.mkdirSync(path.dirname(REMOTE_CONNECTOR_FILE), { recursive: true });
+    fs.writeFileSync(REMOTE_CONNECTOR_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  } catch (err) {
+    console.warn('[opencode-connector] Failed to save connector state:', err);
+  }
+}
+
+function validateRemoteOpencodeUrl(rawInput: string): URL {
+  const raw = rawInput.trim();
+  if (!raw) {
+    throw new Error('URL server OpenCode tidak boleh kosong.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Format URL tidak valid. Gunakan awalan http:// atau https://');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hanya URL http:// atau https:// yang didukung.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host === '0.0.0.0' ||
+    ((host === 'localhost' || host === '127.0.0.1' || host === '::1') &&
+      (parsed.port === String(PORT) || parsed.port === ''))
+  ) {
+    throw new Error('Alamat host tersebut tidak dapat dipakai sebagai konektor eksternal.');
+  }
+  return parsed;
+}
+
+async function probeOpencodeHealthEndpoint(
+  endpointBase: string,
+): Promise<{ ok: boolean; latencyMs: number; version?: string; error?: string }> {
+  const cleanBase = endpointBase.replace(/\/+$/, '');
+  const healthUrl = `${cleanBase}/global/health`;
+  const started = Date.now();
+  try {
+    const res = await fetch(healthUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (!res.ok) {
+      return { ok: false, latencyMs, error: `Server merespons HTTP ${res.status}` };
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text();
+    if (!contentType.includes('application/json') && /^\s*</.test(rawText)) {
+      return { ok: false, latencyMs, error: 'Endpoint mengembalikan HTML, bukan JSON OpenCode.' };
+    }
+    const data = JSON.parse(rawText) as { healthy?: boolean; version?: string };
+    if (data.healthy !== true && typeof data.version !== 'string') {
+      return { ok: false, latencyMs, error: 'Respons JSON bukan endpoint OpenCode yang valid.' };
+    }
+    return { ok: true, latencyMs, version: data.version };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    return {
+      ok: false,
+      latencyMs,
+      error: err instanceof Error ? err.message : 'Gagal menghubungi server OpenCode eksternal.',
+    };
+  }
+}
+
+async function pingRemoteOpencode(rawUrl: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  resolvedUrl: string;
+  horusOrigin: string | null;
+  version?: string;
+  error?: string;
+}> {
+  const parsed = validateRemoteOpencodeUrl(rawUrl);
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const directBase = `${parsed.origin}${basePath}`;
+
+  if (/\/api\/opencode$/i.test(directBase)) {
+    const directProbe = await probeOpencodeHealthEndpoint(directBase);
+    const horusMatch = directBase.match(/^(https?:\/\/.+?)\/api\/opencode$/i);
+    return {
+      ...directProbe,
+      resolvedUrl: directBase,
+      horusOrigin: horusMatch ? horusMatch[1] : null,
+    };
+  }
+
+  // Probe both root OpenCode and Horus-wrapped /api/opencode in parallel
+  const horusOpencodeBase = `${directBase}/api/opencode`;
+  const [directProbe, horusProbe] = await Promise.all([
+    probeOpencodeHealthEndpoint(directBase),
+    probeOpencodeHealthEndpoint(horusOpencodeBase),
+  ]);
+
+  if (directProbe.ok) {
+    const horusMatch = directBase.match(/^(https?:\/\/.+?)\/api\/opencode$/i);
+    return {
+      ...directProbe,
+      resolvedUrl: directBase,
+      horusOrigin: horusMatch ? horusMatch[1] : null,
+    };
+  }
+
+  if (horusProbe.ok) {
+    return {
+      ...horusProbe,
+      resolvedUrl: horusOpencodeBase,
+      horusOrigin: directBase,
+    };
+  }
+
+  return {
+    ...directProbe,
+    resolvedUrl: directBase,
+    horusOrigin: null,
+  };
+}
+
+const providerResponseCache = new Map<
+  string,
+  { statusCode: number; headers: http.OutgoingHttpHeaders; body: Buffer; expiresAt: number; staleAt: number }
+>();
+const inFlightProviderRefresh = new Map<string, Promise<void>>();
+let inFlightRemotePing: Promise<{
+  ok: boolean;
+  latencyMs: number;
+  resolvedUrl: string;
+  horusOrigin: string | null;
+  version?: string;
+  error?: string;
+}> | null = null;
+let cachedRemotePing: {
+  url: string;
+  expiresAt: number;
+  result: {
+    ok: boolean;
+    latencyMs: number;
+    resolvedUrl: string;
+    horusOrigin: string | null;
+    version?: string;
+    error?: string;
+  };
+} | null = null;
+
+function invalidateProviderCache(): void {
+  providerResponseCache.clear();
+  inFlightProviderRefresh.clear();
+}
+
+async function getRemoteHealthFast(rawUrl: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  resolvedUrl: string;
+  horusOrigin: string | null;
+  version?: string;
+  error?: string;
+}> {
+  const cleanUrl = rawUrl.trim().replace(/\/+$/, '');
+  if (cachedRemotePing && cachedRemotePing.url === cleanUrl && Date.now() < cachedRemotePing.expiresAt) {
+    return cachedRemotePing.result;
+  }
+  if (!inFlightRemotePing) {
+    inFlightRemotePing = pingRemoteOpencode(rawUrl)
+      .then((res) => {
+        cachedRemotePing = {
+          url: cleanUrl,
+          expiresAt: Date.now() + (res.ok ? 6000 : 1200),
+          result: res,
+        };
+        if (res.ok) {
+          remoteConnectorState.lastLatencyMs = res.latencyMs;
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightRemotePing = null;
+      });
+  }
+  return inFlightRemotePing;
+}
+
+async function prewarmRemoteProviderCache(
+  targetBaseUrl = remoteConnectorState.url,
+  cacheScope = 'remote',
+): Promise<void> {
+  if (!targetBaseUrl) return;
+  const cacheKey = `${cacheScope}:/provider`;
+  if (inFlightProviderRefresh.has(cacheKey)) return inFlightProviderRefresh.get(cacheKey);
+  const task = (async () => {
+    try {
+      const target = `${targetBaseUrl.replace(/\/+$/, '')}/provider`;
+      const res = await fetch(target, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return;
+      const body = Buffer.from(await res.arrayBuffer());
+      const now = Date.now();
+      providerResponseCache.set(cacheKey, {
+        statusCode: 200,
+        headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
+        body,
+        expiresAt: now + 5 * 60_000,
+        staleAt: now + 30 * 60_000,
+      });
+    } catch {
+      // ignore pre-warm errors
+    } finally {
+      inFlightProviderRefresh.delete(cacheKey);
+    }
+  })();
+  inFlightProviderRefresh.set(cacheKey, task);
+  return task;
+}
+
+async function warmRemoteConnector(): Promise<void> {
+  if (!remoteConnectorState.active || !remoteConnectorState.url) return;
+  try {
+    const ping = await getRemoteHealthFast(remoteConnectorState.url);
+    if (ping.ok) {
+      await prewarmRemoteProviderCache();
+    }
+  } catch {
+    // ignore background warm errors
+  }
+}
+
+function buildRemoteTargetHeaders(
+  headers: http.IncomingHttpHeaders,
+  remoteUrl: URL,
+): http.OutgoingHttpHeaders {
+  const nextHeaders: http.OutgoingHttpHeaders = { ...headers };
+  nextHeaders.host = remoteUrl.host;
+  delete nextHeaders['x-opencode-slot'];
+  if (!remoteUrl.username && !remoteUrl.password) {
+    delete nextHeaders.authorization;
+  } else {
+    const basic = Buffer.from(
+      `${decodeURIComponent(remoteUrl.username)}:${decodeURIComponent(remoteUrl.password)}`,
+      'utf8',
+    ).toString('base64');
+    nextHeaders.authorization = `Basic ${basic}`;
+  }
+  return nextHeaders;
+}
+
+function forwardRemoteHttp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  targetBaseUrl: string,
+  targetPath: string,
+  options?: { cacheKey?: string; cacheTtlMs?: number; dropSlotHeader?: boolean },
+): void {
+  let remoteUrl: URL;
+  try {
+    remoteUrl = validateRemoteOpencodeUrl(targetBaseUrl);
+  } catch (err) {
+    res.writeHead(502, applyCorsHeaders(req, { 'Content-Type': 'application/json' }));
+    res.end(
+      JSON.stringify({
+        error: err instanceof Error ? err.message : 'URL konektor eksternal tidak valid.',
+      }),
+    );
+    return;
+  }
+
+  const basePath = remoteUrl.pathname.replace(/\/+$/, '');
+  const cleanTarget = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+  const fullPath = `${basePath}${cleanTarget}`;
+  const isHttps = remoteUrl.protocol === 'https:';
+  const targetPort = remoteUrl.port ? Number(remoteUrl.port) : isHttps ? 443 : 80;
+  const requester = isHttps ? https : http;
+  const targetHeaders = buildRemoteTargetHeaders(req.headers, remoteUrl);
+  if (options?.cacheKey) {
+    delete targetHeaders['accept-encoding'];
+  }
+  if (options?.dropSlotHeader === false && req.headers['x-opencode-slot']) {
+    targetHeaders['x-opencode-slot'] = req.headers['x-opencode-slot'];
+  }
+
+  const proxyReq = requester.request(
+    {
+      hostname: remoteUrl.hostname,
+      port: targetPort,
+      path: fullPath,
+      method: req.method,
+      headers: targetHeaders,
+    },
+    (proxyRes) => {
+      const contentType = proxyRes.headers['content-type'] || '';
+      const outHeaders: http.OutgoingHttpHeaders = applyCorsHeaders(req, { ...proxyRes.headers });
+      delete outHeaders['www-authenticate'];
+
+      if (typeof contentType === 'string' && contentType.includes('text/event-stream')) {
+        outHeaders['cache-control'] = 'no-cache, no-transform';
+        outHeaders['x-accel-buffering'] = 'no';
+        res.writeHead(proxyRes.statusCode || 200, outHeaders);
+        res.flushHeaders?.();
+        if (res.socket) res.socket.setNoDelay(true);
+        proxyRes.on('data', (chunk) => res.write(chunk));
+        proxyRes.on('end', () => {
+          if (!res.writableEnded) res.end();
+        });
+        return;
+      }
+
+      if (options?.cacheKey && proxyRes.statusCode === 200) {
+        const chunks: Buffer[] = [];
+        proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
+        proxyRes.on('end', () => {
+          const fullBody = Buffer.concat(chunks);
+          const now = Date.now();
+          const ttl = options.cacheTtlMs || 5 * 60_000;
+          const cachedHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+          delete cachedHeaders['transfer-encoding'];
+          delete cachedHeaders['content-length'];
+          providerResponseCache.set(options.cacheKey!, {
+            statusCode: 200,
+            headers: cachedHeaders,
+            body: fullBody,
+            expiresAt: now + ttl,
+            staleAt: now + Math.max(ttl * 6, 30 * 60_000),
+          });
+          res.writeHead(200, outHeaders);
+          res.end(fullBody);
+        });
+        return;
+      }
+
+      res.writeHead(proxyRes.statusCode || 200, outHeaders);
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on('error', (err) => {
+    console.error('[opencode-connector] Remote proxy error:', err.message);
+    if (!res.headersSent) {
+      res.writeHead(502, applyCorsHeaders(req, { 'Content-Type': 'application/json' }));
+    }
+    if (!res.writableEnded) {
+      res.end(JSON.stringify({ error: `Remote OpenCode (${remoteUrl.host}) tidak dapat dihubungi: ${err.message}` }));
+    }
+  });
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      proxyReq.destroy();
+    }
+  });
+
+  req.pipe(proxyReq);
+}
+
+function proxyToRemoteOpencode(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  targetPath: string,
+  targetUrl = remoteConnectorState.url,
+  cacheScope = 'remote',
+): void {
+  const normalizedPath = (targetPath || '/').split('?')[0];
+  const isProviderGet = req.method === 'GET' && normalizedPath === '/provider';
+  forwardRemoteHttp(req, res, targetUrl, targetPath, {
+    cacheKey: isProviderGet ? `${cacheScope}:${targetPath || '/'}` : undefined,
+    cacheTtlMs: 5 * 60_000,
+  });
+}
+
+function proxyToOpencode(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  targetPath: string,
+  slotId = 1,
+): void {
   if (req.method === 'OPTIONS') {
     const corsHeaders = applyCorsHeaders(req, {});
     res.writeHead(204, corsHeaders);
@@ -302,14 +734,57 @@ function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, ta
     return;
   }
 
+  const slot = opencodePool.getSlot(slotId);
+  const remoteTargetUrl = slot.customTunnelUrl
+    ? slot.customTunnelUrl
+    : remoteConnectorState.active && remoteConnectorState.url
+      ? remoteConnectorState.url
+      : null;
+  const cacheScope = slot.customTunnelUrl
+    ? `slot-${slot.id}-tunnel`
+    : remoteTargetUrl
+      ? 'remote'
+      : String(slot.id);
+
+  const normalizedPath = (targetPath || '/').split('?')[0];
+  if (req.method !== 'GET' && /^\/(auth|provider|config)/.test(normalizedPath)) {
+    invalidateProviderCache();
+  }
+
+  const cacheKey = `${cacheScope}:${targetPath || '/'}`;
+  if (req.method === 'GET' && normalizedPath === '/provider') {
+    const cached = providerResponseCache.get(cacheKey);
+    const now = Date.now();
+    if (cached && now < cached.staleAt) {
+      const outHeaders = applyCorsHeaders(req, { ...cached.headers });
+      delete outHeaders['transfer-encoding'];
+      outHeaders['content-length'] = String(cached.body.length);
+      res.writeHead(cached.statusCode, outHeaders);
+      res.end(cached.body);
+      if (now >= cached.expiresAt && remoteTargetUrl) {
+        void prewarmRemoteProviderCache(remoteTargetUrl, cacheScope);
+      }
+      return;
+    }
+  }
+
+  if (remoteTargetUrl) {
+    opencodePool.touchSlot(slot.id);
+    proxyToRemoteOpencode(req, res, targetPath, remoteTargetUrl, cacheScope);
+    return;
+  }
+
+  opencodePool.touchSlot(slot.id);
+
   const forward = (bufferedBody?: Buffer, ended = false) => {
+    const activePort = slot.port;
     const proxyReq = http.request(
       {
         host: OPENCODE_HOST,
-        port: opencodePort,
+        port: activePort,
         path: targetPath || '/',
         method: req.method,
-        headers: buildUpstreamHeaders(req.headers),
+        headers: buildUpstreamHeaders(req.headers, activePort),
       },
       (proxyRes) => {
         const contentType = proxyRes.headers['content-type'] || '';
@@ -321,11 +796,36 @@ function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, ta
           outHeaders['x-accel-buffering'] = 'no';
           res.writeHead(proxyRes.statusCode || 200, outHeaders);
           res.flushHeaders?.();
+          if (res.socket) {
+            res.socket.setNoDelay(true);
+          }
           proxyRes.on('data', (chunk) => {
             res.write(chunk);
           });
           proxyRes.on('end', () => {
             if (!res.writableEnded) res.end();
+          });
+          return;
+        }
+
+        if (req.method === 'GET' && normalizedPath === '/provider' && proxyRes.statusCode === 200) {
+          const chunks: Buffer[] = [];
+          proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
+          proxyRes.on('end', () => {
+            const fullBody = Buffer.concat(chunks);
+            const now = Date.now();
+            const cachedHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+            delete cachedHeaders['transfer-encoding'];
+            delete cachedHeaders['content-length'];
+            providerResponseCache.set(cacheKey, {
+              statusCode: 200,
+              headers: cachedHeaders,
+              body: fullBody,
+              expiresAt: now + 5 * 60_000,
+              staleAt: now + 30 * 60_000,
+            });
+            res.writeHead(200, outHeaders);
+            res.end(fullBody);
           });
           return;
         }
@@ -336,13 +836,13 @@ function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, ta
     );
 
     proxyReq.on('error', (err) => {
-      console.error('[opencode-proxy] HTTP proxy error:', err.message);
-      upstreamReady = false;
+      console.error(`[opencode-proxy:${slot.slug}] HTTP proxy error:`, err.message);
+      slot.upstreamReady = false;
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
       }
       if (!res.writableEnded) {
-        res.end(JSON.stringify({ error: 'OpenCode upstream unavailable' }));
+        res.end(JSON.stringify({ error: `OpenCode (${slot.name}) upstream unavailable` }));
       }
     });
 
@@ -366,7 +866,7 @@ function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, ta
     }
   };
 
-  if (upstreamReady) {
+  if (slot.upstreamReady && slot.proc && slot.proc.exitCode === null) {
     forward();
     return;
   }
@@ -380,12 +880,26 @@ function proxyToOpencode(req: http.IncomingMessage, res: http.ServerResponse, ta
   req.on('data', onData);
   req.on('end', onEnd);
 
-  void ensureUpstreamReady(12000).then((ready) => {
+  if (!slot.proc && !slot.isStarting && !isShuttingDown) {
+    void opencodePool.startSlot(slot.id);
+  }
+
+  const isEventStream = (req.url || '').includes('/global/event');
+  const waitMs = isEventStream ? 2500 : 90000;
+
+  void opencodePool.ensureSlotReady(slot.id, waitMs).then((ready) => {
     req.off('data', onData);
     req.off('end', onEnd);
     if (!ready) {
-      res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'OpenCode engine is starting up. Please retry shortly.' }));
+      const headers = applyCorsHeaders(req, { 'Content-Type': 'application/json' });
+      res.writeHead(503, headers);
+      res.end(
+        JSON.stringify({
+          error: `${slot.name} is starting up. Please retry shortly.`,
+          phase: slot.phase,
+          slot: slot.id,
+        }),
+      );
       return;
     }
     forward(Buffer.concat(chunks), reqEnded);
@@ -399,10 +913,25 @@ function ensureHorusBuiltinTools(): void {
     const configFile = path.join(configDir, 'opencode.jsonc');
     fs.mkdirSync(pluginsDir, { recursive: true });
 
+    // Remove stale npm package.json/node_modules inside ~/.config/opencode so OpenCode boots in <1s without npm install
+    for (const staleName of ['package.json', 'package-lock.json', 'node_modules']) {
+      const stalePath = path.join(configDir, staleName);
+      try {
+        if (fs.existsSync(stalePath) || fs.lstatSync(stalePath)) {
+          fs.rmSync(stalePath, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore missing
+      }
+    }
+
+    const zodEntryPath = path.resolve(process.cwd(), 'node_modules', 'zod', 'index.js');
     const pluginPath = path.join(pluginsDir, 'horus-tools.ts');
     const pluginSource = `import fs from "node:fs";
 import path from "node:path";
-import { type Plugin, tool } from "@opencode-ai/plugin";
+import { z } from ${JSON.stringify(zodEntryPath)};
+type Plugin = any;
+const tool: any = Object.assign((input: any) => input, { schema: z });
 
 function isBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -877,6 +1406,44 @@ export default (async () => {
         },
       }),
 
+      crawl_website: tool({
+        description:
+          "Crawl and inspect an entire website across multiple internal pages and routes. Returns sitemap, page titles, headings, DOM snippets, and all discovered assets for complete cloning and detail inspection.",
+        args: {
+          url: tool.schema.string().describe("Target website starting URL"),
+          maxPages: tool.schema.number().optional().describe("Maximum pages to crawl (1-20, default 8)"),
+          maxDepth: tool.schema.number().optional().describe("Maximum link depth to traverse (1-3, default 2)"),
+        },
+        async execute(args) {
+          const report = await callHorusApi<{
+            startUrl: string;
+            domain: string;
+            totalPages: number;
+            pages: Array<{ url: string; title: string; depth: number; status: number; linksCount: number; imagesCount: number; headings: string[] }>;
+            allAssets: Array<{ url: string; category: string; suggestedFilename: string }>;
+            sitemap: Array<{ url: string; title: string; depth: number }>;
+          }>("/api/agent/crawl-website", {
+            url: args.url,
+            maxPages: Math.min(args.maxPages || 8, 20),
+            maxDepth: Math.min(args.maxDepth || 2, 3),
+          }, 30000);
+
+          const lines: string[] = [
+            "=== MULTI-PAGE WEBSITE CRAWL REPORT ===",
+            "Target: " + report.startUrl + " (" + report.domain + ")",
+            "Total Pages Discovered: " + report.totalPages,
+            "",
+            "SITEMAP / PAGES:",
+            ...report.pages.map((p, i) => (i + 1) + ". [Depth " + p.depth + "] " + p.title + " (" + p.url + ") - Headings: " + p.headings.slice(0, 3).join(" | ")),
+            "",
+            "DISCOVERED ASSETS (" + report.allAssets.length + "):",
+            ...report.allAssets.slice(0, 30).map((a, i) => (i + 1) + ". [" + a.category + "] " + a.url + " -> " + a.suggestedFilename),
+          ];
+
+          return lines.join("\\n").slice(0, 48000);
+        },
+      }),
+
       search_images: tool({
         description:
           "Search the internet for real images, design inspirations, photography, or Pinterest pins! Supports source='pinterest' (Pinterest pins & high-res pinimg.com images), 'web', 'stock' (Openverse/Wikimedia), or 'all'. Returns verified URLs plus ready-to-render Markdown/gallery snippets so you can share images directly in chat or save them into ./assets/.",
@@ -1249,6 +1816,23 @@ export default (async () => {
           return data.report;
         },
       }),
+
+      pack_zip: tool({
+        description:
+          "Package files or folders in the current workspace into a downloadable .zip archive under exports/ and return a ready-to-render \`\`\`horus-files\`\`\` card.",
+        args: {
+          sourcePaths: tool.schema.array(tool.schema.string()).optional().describe("Relative files/folders inside workspace to include (defaults to ['.'])"),
+          outputName: tool.schema.string().optional().describe("Output archive name without .zip extension (e.g. 'project-bundle')"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/pack-zip", {
+            directory: context.directory,
+            sourcePaths: args.sourcePaths,
+            outputName: args.outputName,
+          }, 45000);
+          return data.report;
+        },
+      }),
     },
   };
 }) satisfies Plugin;
@@ -1327,6 +1911,13 @@ export default (async () => {
       cfg.provider = currentProviders;
       changed = true;
     }
+
+    if (currentProviders.google) {
+      delete currentProviders.google;
+      cfg.provider = currentProviders;
+      changed = true;
+    }
+
     if (changed || !fs.existsSync(configFile)) {
       cfg.permission = currentPerm;
       fs.writeFileSync(configFile, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
@@ -1337,10 +1928,27 @@ export default (async () => {
 }
 
 async function bootstrap(): Promise<void> {
-  ensureHorusBuiltinTools();
   ensureHorusBuiltinAgents();
   ensureHorusBackendPlugin();
-  void startOpencodeServer();
+  opencodePool.provisionAllSlots();
+  if (remoteConnectorState.active) {
+    void warmRemoteConnector();
+  } else {
+    void opencodePool.startSlot(1);
+  }
+
+  opencodePool.startTunnelKeepaliveLoop(20_000);
+
+  setInterval(() => {
+    if (remoteConnectorState.active) {
+      void warmRemoteConnector();
+      return;
+    }
+    const core = opencodePool.getSlot(1);
+    if (!core.proc && !core.isStarting && !isShuttingDown) {
+      void opencodePool.startSlot(1);
+    }
+  }, 20_000).unref();
 
   const app = express();
 
@@ -1435,13 +2043,489 @@ async function bootstrap(): Promise<void> {
     return results;
   }
 
-  app.get('/api/health', async (_req, res) => {
-    const ready = await checkUpstreamReady();
+  app.get('/api/health', async (req, res) => {
+    const slotId = resolveRequestedSlot(req);
+    const slot = opencodePool.getSlot(slotId);
+
+    if (slot.customTunnelUrl) {
+      const ready = await opencodePool.checkCustomTunnelHealth(slotId);
+      if (ready && !providerResponseCache.has(`slot-${slot.id}-tunnel:/provider`)) {
+        void prewarmRemoteProviderCache(slot.customTunnelUrl, `slot-${slot.id}-tunnel`);
+      }
+      const pool = opencodePool.getPoolStatus();
+      res.json({
+        status: ready ? 'ready' : 'starting',
+        phase: ready ? 'ready' : 'retrying',
+        error: ready ? null : slot.tunnelError || 'Link Cloudflare Tunnel slot ini belum merespons...',
+        mode: 'tunnel',
+        remoteUrl: slot.customTunnelUrl,
+        latencyMs: slot.tunnelLatencyMs,
+        tunnelMode: slot.tunnelMode,
+        tunnelUrl: slot.tunnelUrl,
+        tunnelStatus: slot.tunnelStatus,
+        tunnelLatencyMs: slot.tunnelLatencyMs,
+        workspace: WORKSPACE_ROOT,
+        opencodePort: 0,
+        slot: slot.id,
+        slotName: slot.name,
+        totalOpenCodeSlots: OPENCODE_POOL_SIZE,
+        activeRunningCount: pool.activeRunningCount,
+        activeTunnelCount: pool.activeTunnelCount,
+      });
+      return;
+    }
+
+    if (remoteConnectorState.active && remoteConnectorState.url) {
+      const ping = await getRemoteHealthFast(remoteConnectorState.url);
+      if (ping.ok && !providerResponseCache.has('remote:/provider')) {
+        void prewarmRemoteProviderCache();
+      }
+      res.json({
+        status: ping.ok ? 'ready' : 'starting',
+        phase: ping.ok ? 'ready' : 'retrying',
+        error: ping.ok ? null : ping.error || 'Remote OpenCode sedang bangun, mohon tunggu...',
+        mode: 'remote',
+        remoteUrl: remoteConnectorState.url,
+        remoteLabel: remoteConnectorState.label,
+        latencyMs: ping.latencyMs,
+        workspace: WORKSPACE_ROOT,
+        opencodePort: 0,
+        slot: slot.id,
+        slotName: remoteConnectorState.label || slot.name,
+        totalOpenCodeSlots: OPENCODE_POOL_SIZE,
+        activeRunningCount: ping.ok ? 1 : 0,
+        activeTunnelCount: opencodePool.getPoolStatus().activeTunnelCount,
+      });
+      return;
+    }
+
+    const ready = await opencodePool.checkSlotHealth(slotId);
+    if (!ready && !slot.proc && !slot.isStarting && !isShuttingDown) {
+      void opencodePool.startSlot(slotId);
+    }
+    const pool = opencodePool.getPoolStatus();
     res.json({
       status: ready ? 'ready' : 'starting',
+      phase: ready ? 'ready' : slot.phase,
+      error: ready ? null : slot.lastError,
+      mode: 'local',
       workspace: WORKSPACE_ROOT,
-      opencodePort,
+      opencodePort: slot.port,
+      slot: slot.id,
+      slotName: slot.name,
+      tunnelMode: slot.tunnelMode,
+      tunnelUrl: slot.tunnelUrl,
+      tunnelStatus: slot.tunnelStatus,
+      tunnelLatencyMs: slot.tunnelLatencyMs,
+      totalOpenCodeSlots: OPENCODE_POOL_SIZE,
+      activeRunningCount: pool.activeRunningCount,
+      activeTunnelCount: pool.activeTunnelCount,
     });
+  });
+
+  app.get('/api/opencode-connector', async (_req, res) => {
+    let healthy = false;
+    let error: string | null = null;
+    let latencyMs = remoteConnectorState.lastLatencyMs;
+    if (remoteConnectorState.active && remoteConnectorState.url) {
+      const ping = await getRemoteHealthFast(remoteConnectorState.url);
+      healthy = ping.ok;
+      latencyMs = ping.latencyMs;
+      error = ping.error || null;
+    }
+    let maskedUrl = remoteConnectorState.url;
+    if (maskedUrl) {
+      try {
+        const u = new URL(maskedUrl);
+        if (u.password) u.password = '****';
+        maskedUrl = u.toString().replace(/\/+$/, '');
+      } catch {
+        // keep raw if unparseable
+      }
+    }
+    res.json({
+      active: remoteConnectorState.active,
+      mode: remoteConnectorState.active ? 'remote' : 'local',
+      url: maskedUrl,
+      label: remoteConnectorState.label,
+      lastLatencyMs: latencyMs,
+      healthy,
+      error,
+      updatedAt: remoteConnectorState.updatedAt,
+    });
+  });
+
+  app.post('/api/opencode-connector/test', express.json(), async (req, res) => {
+    try {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+      const ping = await pingRemoteOpencode(rawUrl);
+      res.status(ping.ok ? 200 : 502).json(ping);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : 'URL tidak valid',
+      });
+    }
+  });
+
+  app.post('/api/opencode-connector/connect', express.json(), async (req, res) => {
+    try {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+      const label =
+        typeof req.body?.label === 'string' && req.body.label.trim()
+          ? req.body.label.trim().slice(0, 60)
+          : 'Remote OpenCode Engine';
+      const ping = await pingRemoteOpencode(rawUrl);
+      if (!ping.ok) {
+        res.status(502).json({
+          ok: false,
+          error: ping.error || 'Server OpenCode eksternal tidak merespons /global/health.',
+          latencyMs: ping.latencyMs,
+        });
+        return;
+      }
+      saveRemoteConnectorState({
+        active: true,
+        url: ping.resolvedUrl,
+        horusOrigin: ping.horusOrigin,
+        label,
+        lastLatencyMs: ping.latencyMs,
+        updatedAt: new Date().toISOString(),
+      });
+      cachedRemotePing = {
+        url: ping.resolvedUrl.replace(/\/+$/, ''),
+        expiresAt: Date.now() + 6000,
+        result: ping,
+      };
+      invalidateProviderCache();
+      void prewarmRemoteProviderCache();
+      for (const s of opencodePool.getPoolStatus().slots) {
+        if (s.pid) void opencodePool.stopSlot(s.id);
+      }
+      res.json({
+        ok: true,
+        active: true,
+        mode: 'remote',
+        url: ping.resolvedUrl,
+        horusOrigin: ping.horusOrigin,
+        label,
+        latencyMs: ping.latencyMs,
+        version: ping.version,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menyambungkan konektor eksternal.',
+      });
+    }
+  });
+
+  app.post('/api/opencode-connector/disconnect', (_req, res) => {
+    cachedRemotePing = null;
+    saveRemoteConnectorState({
+      ...remoteConnectorState,
+      active: false,
+      updatedAt: new Date().toISOString(),
+    });
+    invalidateProviderCache();
+    const core = opencodePool.getSlot(1);
+    if (!core.proc && !core.isStarting && !isShuttingDown) {
+      void opencodePool.startSlot(1);
+    }
+    res.json({ ok: true, active: false, mode: 'local' });
+  });
+
+  app.get('/api/opencode-pool', (_req, res) => {
+    res.json(opencodePool.getPoolStatus());
+  });
+
+  app.post('/api/opencode-pool/:slot/start', async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    const slot = opencodePool.getSlot(slotId);
+    if (slot.customTunnelUrl) {
+      const ready = await opencodePool.checkCustomTunnelHealth(slotId);
+      res.status(ready ? 200 : 503).json({
+        ok: ready,
+        slot: opencodePool.getPoolStatus().slots.find((s) => s.id === slotId),
+        pool: opencodePool.getPoolStatus(),
+      });
+      return;
+    }
+    if (remoteConnectorState.active && remoteConnectorState.url) {
+      const ping = await getRemoteHealthFast(remoteConnectorState.url);
+      res.status(ping.ok ? 200 : 503).json({
+        ok: ping.ok,
+        slot: opencodePool.getPoolStatus().slots.find((s) => s.id === slotId),
+        pool: opencodePool.getPoolStatus(),
+      });
+      return;
+    }
+    const ready = await opencodePool.ensureSlotReady(slotId, 20000);
+    if (ready && !slot.tunnelProc && !slot.tunnelStarting) {
+      void opencodePool.startSlotTunnel(slotId, false);
+    }
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      slot: opencodePool.getPoolStatus().slots.find((s) => s.id === slotId),
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/:slot/stop', async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    await opencodePool.stopSlot(slotId);
+    res.json({
+      ok: true,
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/:slot/restart', async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    const ready = await opencodePool.restartSlot(slotId);
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      slot: opencodePool.getPoolStatus().slots.find((s) => s.id === slotId),
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/:slot/tunnel/start', express.json(), async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    const refresh = Boolean(req.body?.refresh);
+    const tunnelUrl = await opencodePool.startSlotTunnel(slotId, refresh);
+    const slot = opencodePool.getSlot(slotId);
+    res.status(tunnelUrl ? 200 : 502).json({
+      ok: Boolean(tunnelUrl),
+      tunnelUrl,
+      error: slot.tunnelError || undefined,
+      slot: opencodePool.getPoolStatus().slots.find((s) => s.id === slotId),
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/:slot/tunnel/stop', async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    await opencodePool.stopSlotTunnel(slotId);
+    res.json({
+      ok: true,
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/:slot/tunnel/custom', express.json(), async (req, res) => {
+    const slotId = opencodePool.normalizeSlotId(req.params.slot);
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    const result = await opencodePool.setCustomTunnelUrl(slotId, rawUrl);
+    invalidateProviderCache();
+    res.status(result.ok ? 200 : 400).json({
+      ...result,
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  app.post('/api/opencode-pool/tunnels/start-all', async (_req, res) => {
+    const poolSummary = opencodePool.getPoolStatus();
+    const customChecks: Array<Promise<unknown>> = [];
+    const localSlotIds: number[] = [];
+
+    for (const s of poolSummary.slots) {
+      if (s.customTunnelUrl) {
+        customChecks.push(opencodePool.checkCustomTunnelHealth(s.id));
+      } else if (s.pid) {
+        localSlotIds.push(s.id);
+      }
+    }
+
+    // Also boot local slots up to maxHotSlots and launch distinct Cloudflare tunnels
+    const runningLocal = localSlotIds.length;
+    let remainingBudget = Math.max(0, poolSummary.maxHotSlots - runningLocal);
+    for (const s of poolSummary.slots) {
+      if (remainingBudget <= 0) break;
+      if (!s.customTunnelUrl && !s.pid) {
+        remainingBudget -= 1;
+        localSlotIds.push(s.id);
+      }
+    }
+
+    await Promise.allSettled(customChecks);
+    for (let i = 0; i < localSlotIds.length; i += 1) {
+      await opencodePool.startSlotTunnel(localSlotIds[i], false);
+      if (i < localSlotIds.length - 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+
+    res.json({
+      ok: true,
+      pool: opencodePool.getPoolStatus(),
+    });
+  });
+
+  let lastClientKeepaliveAt = 0;
+  app.post('/api/opencode-pool/keepalive', (_req, res) => {
+    const now = Date.now();
+    if (now - lastClientKeepaliveAt >= 12_000) {
+      lastClientKeepaliveAt = now;
+      void opencodePool.runKeepaliveCycle();
+      if (remoteConnectorState.active) {
+        void warmRemoteConnector();
+      }
+    }
+    const summary = opencodePool.getPoolStatus();
+    res.json({
+      ok: true,
+      activeTunnelCount: summary.activeTunnelCount,
+      activeRunningCount: summary.activeRunningCount,
+      keepAliveIntervalSec: summary.keepAliveIntervalSec,
+    });
+  });
+
+  // When connected to a remote Horus backend (e.g. Railway), transparently bridge workspace file/preview endpoints
+  app.use('/api/workspace', (req, res, next) => {
+    if (!remoteConnectorState.active || !remoteConnectorState.horusOrigin) {
+      next();
+      return;
+    }
+    const subPath = req.path || '/';
+    const bridgePrefixes = [
+      '/session-dir',
+      '/html-files',
+      '/download-zip',
+      '/file',
+      '/preview-dir/',
+      '/upload-stream',
+      '/upload',
+      '/analyze-file',
+    ];
+    const shouldBridge = bridgePrefixes.some((p) =>
+      p.endsWith('/') ? subPath.startsWith(p) : subPath === p,
+    );
+    if (!shouldBridge) {
+      next();
+      return;
+    }
+
+    // Keep existing local session folders accessible even while remote is active
+    const queryDir = typeof req.query.dir === 'string' ? req.query.dir : '';
+    if (queryDir) {
+      const localDir = resolveSessionBaseDir(queryDir);
+      if (localDir && fs.existsSync(localDir)) {
+        next();
+        return;
+      }
+    }
+    const previewMatch = subPath.match(/^\/preview-dir\/([^/]+)\//);
+    if (previewMatch) {
+      const localPreviewDir = resolvePreviewBaseFromKey(previewMatch[1]);
+      if (localPreviewDir && fs.existsSync(localPreviewDir)) {
+        next();
+        return;
+      }
+    }
+
+    forwardRemoteHttp(req, res, remoteConnectorState.horusOrigin, `/api/workspace${req.url || subPath}`);
+  });
+
+  app.get('/api/workspace/sessions', async (_req, res) => {
+    try {
+      interface OpencodeSessionRow {
+        id?: string;
+        title?: string;
+        directory?: string;
+        parentID?: string;
+        time?: { created?: number; updated?: number };
+      }
+
+      const opencodeByDir = new Map<string, OpencodeSessionRow>();
+      try {
+        const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
+        const auth = getUpstreamAuthHeader();
+        const headers: Record<string, string> = {};
+        if (auth) headers.Authorization = auth;
+        const ocRes = await fetch(`${base}/session`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        });
+        if (ocRes.ok) {
+          const rawList = (await ocRes.json()) as OpencodeSessionRow[];
+          if (Array.isArray(rawList)) {
+            for (const row of rawList) {
+              if (!row?.directory || row.parentID) continue;
+              if (row.title && /^(WA|Build):/i.test(row.title.trim())) continue;
+              const absDir = path.resolve(row.directory);
+              if (!absDir.startsWith(`${SESSIONS_ROOT}${path.sep}`)) continue;
+              const prev = opencodeByDir.get(absDir);
+              const prevUpdated = prev?.time?.updated || prev?.time?.created || 0;
+              const currUpdated = row.time?.updated || row.time?.created || 0;
+              if (!prev || currUpdated >= prevUpdated) {
+                opencodeByDir.set(absDir, row);
+              }
+            }
+          }
+        }
+      } catch {
+        // Offline/busy OpenCode still returns local disk session folders
+      }
+
+      const countSessionFiles = (rootDir: string): number => {
+        let count = 0;
+        const walk = (dir: string) => {
+          if (count >= 500) return;
+          const entries = fs.readdirSync(dir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist') continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              walk(full);
+            } else if (entry.isFile()) {
+              count += 1;
+              if (count >= 500) return;
+            }
+          }
+        };
+        walk(rootDir);
+        return count;
+      };
+
+      const sessions: Array<{
+        id: string;
+        title: string;
+        directory: string;
+        fileCount: number;
+        updatedAt: number;
+      }> = [];
+
+      if (fs.existsSync(SESSIONS_ROOT)) {
+        const dirs = fs.readdirSync(SESSIONS_ROOT, { withFileTypes: true });
+        for (const entry of dirs) {
+          if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+          const absDir = path.resolve(SESSIONS_ROOT, entry.name);
+          const fileCount = countSessionFiles(absDir);
+          if (fileCount === 0) continue;
+
+          const stat = fs.statSync(absDir);
+          const matched = opencodeByDir.get(absDir);
+          const updatedAt = matched?.time?.updated || matched?.time?.created || stat.mtimeMs;
+          const fallbackTitle = entry.name.replace(/^chat_/, 'Sesi ');
+          sessions.push({
+            id: matched?.id || entry.name,
+            title: (matched?.title || '').trim() || fallbackTitle,
+            directory: absDir,
+            fileCount,
+            updatedAt,
+          });
+        }
+      }
+
+      sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+      res.json({ sessions: sessions.slice(0, 80) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat daftar sesi chat',
+      });
+    }
   });
 
   app.post('/api/workspace/session-dir', (_req, res) => {
@@ -1498,66 +2582,6 @@ async function bootstrap(): Promise<void> {
     }
     return null;
   }
-
-  // Sinkron file teks dengan plugin Acode
-  const SYNC_EXT = /\.(html?|css|s[ac]ss|less|[cm]?[jt]sx?|json|md|txt|py|php|java|kt|c|h|cpp|cs|go|rs|rb|sh|sql|xml|svg|ya?ml|toml|vue|svelte|dart|lua)$/i;
-  const SYNC_MAX_FILES = 100;
-  const SYNC_MAX_FILE = 500_000;
-  const SYNC_MAX_TOTAL = 3_000_000;
-
-  app.post('/api/workspace/sync', express.json({ limit: '5mb' }), (req, res) => {
-    try {
-      const baseDir = resolveSessionBaseDir(req.body?.dir);
-      const files = Array.isArray(req.body?.files) ? req.body.files : [];
-      if (!baseDir || files.length === 0 || files.length > SYNC_MAX_FILES) {
-        res.status(400).json({ error: `Kirim 1 sampai ${SYNC_MAX_FILES} file.` });
-        return;
-      }
-      let count = 0;
-      for (const file of files) {
-        const target: string | null = typeof file?.path === 'string' ? resolveSafePath(baseDir, file.path) : null;
-        if (!target || target === baseDir || typeof file.content !== 'string' || file.content.length > SYNC_MAX_FILE) continue;
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, file.content);
-        count += 1;
-      }
-      res.json({ count });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan file' });
-    }
-  });
-
-  app.get('/api/workspace/sync', (req, res) => {
-    try {
-      const baseDir = resolveSessionBaseDir(req.query.dir);
-      if (!baseDir || !fs.existsSync(baseDir)) {
-        res.status(404).json({ error: 'Folder chat tidak ditemukan' });
-        return;
-      }
-      const files: Array<{ path: string; content: string }> = [];
-      let total = 0;
-      const walk = (folder: string) => {
-        for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-          if (files.length >= SYNC_MAX_FILES) return;
-          if (entry.name.startsWith('.') || IGNORED_DIRS.has(entry.name)) continue;
-          const full = path.join(folder, entry.name);
-          const relative = path.relative(baseDir, full).split(path.sep).join('/');
-          if (entry.isDirectory()) {
-            if (!['uploads', 'exports', 'assets/web'].includes(relative)) walk(full);
-          } else if (entry.isFile() && SYNC_EXT.test(entry.name)) {
-            const size = fs.statSync(full).size;
-            if (size > SYNC_MAX_FILE || total + size > SYNC_MAX_TOTAL) continue;
-            total += size;
-            files.push({ path: relative, content: fs.readFileSync(full, 'utf8') });
-          }
-        }
-      };
-      walk(baseDir);
-      res.json({ files });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membaca file' });
-    }
-  });
 
   app.get('/api/workspace/html-files', (req, res) => {
     try {
@@ -1766,6 +2790,276 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  // Acode Plugin Integration Endpoints (CORS enabled for Acode Android WebView)
+  app.use(['/api/acode', '/api/health'], (req, res, next) => {
+    const corsHeaders = applyCorsHeaders(req, {});
+    for (const [k, v] of Object.entries(corsHeaders)) {
+      if (v !== undefined) res.setHeader(k, v);
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  const acodePluginDir = path.resolve(process.cwd(), 'acode-plugin');
+  const acodeZipPath = path.resolve(process.cwd(), 'public/horus-acode-plugin.zip');
+
+  async function getOrCreateAcodePluginZip(customServerUrl?: string): Promise<Buffer> {
+    if (!customServerUrl && fs.existsSync(acodeZipPath)) {
+      return fs.readFileSync(acodeZipPath);
+    }
+    const zip = new JSZip();
+    if (fs.existsSync(acodePluginDir)) {
+      for (const f of fs.readdirSync(acodePluginDir)) {
+        if (f === 'main.js' && customServerUrl) {
+          let content = fs.readFileSync(path.join(acodePluginDir, f), 'utf8');
+          const safeUrl = customServerUrl.replace(/['"\\]/g, '').replace(/\/$/, '');
+          content = content.replace(
+            "const DEFAULT_SERVER_URL = 'https://horus-1.ai.studio';",
+            `const DEFAULT_SERVER_URL = '${safeUrl}';`,
+          );
+          zip.file(f, content);
+        } else {
+          zip.file(f, fs.readFileSync(path.join(acodePluginDir, f)));
+        }
+      }
+    }
+    const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    if (!customServerUrl) {
+      fs.mkdirSync(path.dirname(acodeZipPath), { recursive: true });
+      fs.writeFileSync(acodeZipPath, buf);
+    }
+    return buf;
+  }
+
+  app.get('/api/acode/horus-plugin.zip', async (req, res) => {
+    try {
+      const serverParam = typeof req.query.server === 'string' && /^https?:\/\//i.test(req.query.server)
+        ? req.query.server.trim()
+        : undefined;
+      const buf = await getOrCreateAcodePluginZip(serverParam);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="horus-acode-plugin.zip"');
+      res.send(buf);
+    } catch {
+      res.status(500).json({ error: 'Failed to generate Acode plugin zip' });
+    }
+  });
+
+  app.get('/api/acode/plugin.json', (_req, res) => {
+    try {
+      const manifestPath = path.join(acodePluginDir, 'plugin.json');
+      if (!fs.existsSync(manifestPath)) {
+        res.status(404).json({ error: 'plugin.json not found' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.sendFile(manifestPath);
+    } catch {
+      res.status(500).json({ error: 'Failed to read plugin.json' });
+    }
+  });
+
+  app.post('/api/acode/ask', express.json({ limit: '10mb' }), async (req, res) => {
+    try {
+      const prompt = String(req.body?.prompt || '').trim();
+      const code = String(req.body?.code || '');
+      const filename = String(req.body?.filename || '').trim();
+      const mode = req.body?.mode === 'ask' ? 'ask' : req.body?.mode === 'plan' ? 'plan' : 'build';
+      const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+      const workspaceName = typeof req.body?.workspaceName === 'string' ? req.body.workspaceName.trim() : '';
+      const workspaceTree = Array.isArray(req.body?.workspaceTree)
+        ? (req.body.workspaceTree as string[]).slice(0, 200)
+        : [];
+      const filesContext = Array.isArray(req.body?.filesContext)
+        ? (req.body.filesContext as Array<{ path: string; content: string }>).slice(0, 10)
+        : [];
+      const history = Array.isArray(req.body?.history)
+        ? (req.body.history as Array<{ role: string; text: string }>).slice(-8)
+        : [];
+
+      if (!prompt && !code) {
+        res.status(400).json({ error: 'Missing prompt or code' });
+        return;
+      }
+
+      const slotId =
+        req.body?.slot !== undefined
+          ? opencodePool.normalizeSlotId(req.body.slot)
+          : resolveRequestedSlot(req);
+      const ready = await ensureUpstreamReady(15000, slotId);
+      if (!ready) {
+        res.status(503).json({ error: 'Horus engine is still starting up. Please try again in a moment.' });
+        return;
+      }
+
+      const activePort = getOpencodePort(slotId);
+      let sessionId = '';
+      try {
+        const sessionRes = await fetch(`http://${OPENCODE_HOST}:${activePort}/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: `Acode: ${workspaceName || filename || 'Agent'}` }),
+        });
+        if (sessionRes.ok) {
+          const sessionData = (await sessionRes.json()) as { id?: string };
+          if (sessionData?.id) sessionId = sessionData.id;
+        }
+      } catch {
+        // fallback recreation
+      }
+
+      if (!sessionId) {
+        await opencodePool.restartSlot(slotId);
+        const retryRes = await fetch(`http://${OPENCODE_HOST}:${activePort}/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: `Acode: ${workspaceName || filename || 'Agent'}` }),
+        });
+        const retryData = (await retryRes.json()) as { id?: string };
+        sessionId = retryData?.id || 'fallback_ses_' + Date.now();
+      }
+
+      const modelMap: Record<string, { providerID: string; modelID: string }> = {
+        'horus/lite': { providerID: 'opencode', modelID: 'nemotron-3.5-lightning-free' },
+        'horus/coder': { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' },
+        'horus/analyst': { providerID: 'opencode', modelID: 'nemotron-3.5-super-vl-free' },
+        'horus/auto': { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free' },
+      };
+      const chosenModel = modelMap[requestedModel] || {
+        providerID: 'opencode',
+        modelID: 'deepseek-v4.1-flash-free',
+      };
+
+      const systemPrompt =
+        mode === 'ask'
+          ? 'You are Horus AI Agent inside Acode (Android IDE). Answer the user clearly and concisely in their language based on the workspace and open files. Use Markdown code blocks with file paths when showing code.'
+          : mode === 'plan'
+            ? 'You are Horus AI Agent in Planning mode inside Acode (Android IDE). Analyze the workspace and write a crisp, structured implementation plan in the user\'s language without proposing file writes unless asked.'
+            : 'You are Horus AI Agent inside Acode (Android IDE). You can read the user\'s workspace, answer questions, and propose direct file creations/edits.\n' +
+              'When creating or editing files for the user\'s Acode workspace, ALWAYS output each file using a fenced block with the exact path header like this:\n' +
+              '```acode-file:path/to/file.ext\n<full updated file content here>\n```\n' +
+              'Give a short, helpful explanation outside the code blocks in the user\'s language. Do NOT use external bash/write tools—output the file contents directly inside ```acode-file:...``` blocks so the Acode plugin can apply them straight into the Android workspace!';
+
+      const contextBlocks: string[] = [];
+      if (workspaceName || workspaceTree.length > 0) {
+        contextBlocks.push(
+          `Acode Workspace: ${workspaceName || 'Open Project'}\nFiles (${workspaceTree.length}):\n${workspaceTree.join('\n')}`,
+        );
+      }
+      if (filesContext.length > 0) {
+        for (const f of filesContext) {
+          contextBlocks.push(`--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 18000)}`);
+        }
+      } else if (code) {
+        contextBlocks.push(`--- ACTIVE FILE: ${filename || 'untitled.js'} ---\n${code.slice(0, 18000)}`);
+      }
+      if (history.length > 0) {
+        contextBlocks.push(
+          '--- RECENT CONVERSATION ---\n' +
+            history.map((h) => `${h.role === 'user' ? 'User' : 'Horus'}: ${String(h.text || '').slice(0, 1200)}`).join('\n'),
+        );
+      }
+
+      const userText = [
+        contextBlocks.length > 0 ? contextBlocks.join('\n\n') : '',
+        `User Request:\n${prompt || 'Perbaiki atau jelaskan file ini.'}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      await fetch(`http://${OPENCODE_HOST}:${activePort}/session/${sessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: chosenModel,
+          system: systemPrompt,
+          parts: [{ type: 'text', text: userText }],
+        }),
+      });
+
+      const start = Date.now();
+      let assistantText = '';
+      let reasoningText = '';
+      let processSteps: Array<{ id: string; label: string; status: 'done' | 'error'; detail?: string }> = [];
+      while (Date.now() - start < 60000) {
+        const msgs = (await fetch(`http://${OPENCODE_HOST}:${activePort}/session/${sessionId}/message`).then((r) =>
+          r.json(),
+        )) as Array<{
+          info: { role: string; time: { completed?: number } };
+          parts: Array<{ type: string; text?: string; tool?: string; state?: { status?: string; title?: string } }>;
+        }>;
+        const lastMsg = msgs[msgs.length - 1];
+        if (lastMsg && lastMsg.info.role === 'assistant' && lastMsg.info.time.completed) {
+          const textParts = lastMsg.parts.filter((p) => p.type === 'text');
+          const reasoningParts = lastMsg.parts.filter((p) => p.type === 'reasoning');
+          const toolParts = lastMsg.parts.filter((p) => p.type === 'tool');
+          assistantText = textParts.map((p) => p.text || '').join('\n');
+          reasoningText = reasoningParts.map((p) => p.text || '').join('\n').trim();
+          processSteps = toolParts.map((p, idx) => ({
+            id: `tool_${idx}`,
+            label: `Proses: ${p.tool || 'tool'}`,
+            status: p.state?.status === 'error' ? 'error' : 'done',
+            detail: p.state?.title || '',
+          }));
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 450));
+      }
+
+      if (!assistantText) {
+        res.status(504).json({ error: 'Timeout waiting for Horus AI response.' });
+        return;
+      }
+
+      // Extract structured ```acode-file:path ... ``` or ```lang:path ... ``` blocks
+      const edits: Array<{ path: string; content: string; action: 'write' }> = [];
+      const acodeFileRe = /```(?:acode-file|[a-zA-Z0-9_-]+):([^\r\n]+)\r?\n([\s\S]*?)```/g;
+      let m: RegExpExecArray | null;
+      while ((m = acodeFileRe.exec(assistantText)) !== null) {
+        const filePath = m[1].trim().replace(/^\.\//, '');
+        const fileContent = m[2].replace(/\n$/, '');
+        if (filePath) {
+          edits.push({ path: filePath, content: fileContent, action: 'write' });
+        }
+      }
+
+      // Fallback if model returned normal code block in build mode
+      let fallbackCode = '';
+      if (edits.length === 0) {
+        const codeBlockMatch = assistantText.match(/```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/);
+        if (codeBlockMatch) {
+          fallbackCode = codeBlockMatch[1].trim();
+          if (mode === 'build' && fallbackCode) {
+            const mentionedFile = (prompt + '\n' + assistantText).match(
+              /\b([a-zA-Z0-9_./-]+\.(?:html|css|js|jsx|ts|tsx|json|py|md|vue|svelte))\b/i,
+            );
+            const targetPath = mentionedFile?.[1]?.replace(/^\.\//, '') || filename || 'app.js';
+            edits.push({ path: targetPath, content: fallbackCode, action: 'write' });
+          }
+        }
+      }
+
+      const explanation =
+        assistantText.replace(/```(?:acode-file|[a-zA-Z0-9_-]+):[^\r\n]+\r?\n[\s\S]*?```/g, '').trim() ||
+        'Perubahan siap diterapkan ke workspace Acode Anda.';
+
+      res.json({
+        explanation,
+        thinking: reasoningText,
+        steps: processSteps,
+        edits,
+        code: edits[0]?.content || fallbackCode,
+        filename: edits[0]?.path || filename || 'app.js',
+        model: chosenModel.modelID,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memproses kode di Horus' });
+    }
+  });
+
   app.post('/api/agent/extract-assets', agentJson, async (req, res) => {
     try {
       const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -1783,52 +3077,40 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  app.post('/api/agent/crawl-website', agentJson, async (req, res) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        res.status(400).json({ error: 'Missing url parameter' });
+        return;
+      }
+      const maxPages = Number(req.body?.maxPages) || 12;
+      const maxDepth = Number(req.body?.maxDepth) || 2;
+      const report = await crawlWebsite(url, { maxPages, maxDepth });
+      res.json(report);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to crawl website',
+      });
+    }
+  });
+
   // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
-  app.get('/api/antigravity/status', async (req, res) => {
-    res.json(await agyStatus(req.query.check === '1'));
-  });
-
-  app.post('/api/antigravity/login/start', async (_req, res) => {
-    const result = await startAgyLogin();
-    res.status(result.error ? 502 : 200).json(result);
-  });
-
-  app.post('/api/antigravity/login/code', express.json({ limit: '20kb' }), async (req, res) => {
-    const result = await submitAgyCode(String(req.body?.code ?? ''));
-    res.status(result.ok ? 200 : 400).json(result);
-  });
-
-  app.post('/api/antigravity/login/cancel', (_req, res) => {
-    cancelAgyLogin();
-    res.json({ ok: true });
-  });
-
-  // Jalur gaya OpenAI untuk OpenCode, dijaga kunci rahasia internal.
-  app.get('/api/agy/v1/models', agyModelsHandler);
-  app.post('/api/agy/v1/chat/completions', express.json({ limit: '8mb' }), (req, res) => {
-    void agyChatHandler(req, res, WORKSPACE_ROOT);
-  });
-
-  app.post('/api/antigravity/install', (_req, res) => {
-    void ensureAgy();
-    res.json({ started: true });
-  });
-
   app.get('/api/phone/models', (req, res) => {
     res.json(phoneModelOptions(cleanGeminiKey(req.header('x-gemini-key'))));
   });
 
   // Tes kunci Gemini dari menu Model di HP. Kunci tidak disimpan dan tidak dicatat di log.
-  const keyChecks = new Map<string, number[]>();
+  const phoneKeyChecks = new Map<string, number[]>();
   app.post('/api/phone/check-key', async (req, res) => {
     const now = Date.now();
     const ip = String(req.ip || 'x');
-    const recent = (keyChecks.get(ip) || []).filter((t) => now - t < 60000);
+    const recent = (phoneKeyChecks.get(ip) || []).filter((t) => now - t < 60000);
     if (recent.length >= 10) {
       res.status(429).json({ ok: false, message: 'Terlalu sering, tunggu semenit' });
       return;
     }
-    keyChecks.set(ip, [...recent, now]);
+    phoneKeyChecks.set(ip, [...recent, now]);
     const key = cleanGeminiKey(req.header('x-gemini-key'));
     if (!key) {
       res.json({ ok: false, message: 'Format kunci tidak sesuai' });
@@ -1846,7 +3128,7 @@ async function bootstrap(): Promise<void> {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
       }
-      if (!(await ensureUpstreamReady(20000))) {
+      if (!(await ensureUpstreamReady(20000, 1))) {
         res.status(503).json({ error: 'OpenCode belum siap, coba lagi' });
         return;
       }
@@ -1864,11 +3146,16 @@ async function bootstrap(): Promise<void> {
           step: Number(step) || 1,
           otpReady: otpReady === true,
         });
-      const base = `http://${OPENCODE_HOST}:${opencodePort}`;
+      const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
       let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), choice, userKey);
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
       for (let i = 0; i < 5 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
-        const title = typeof action.say === 'string' && action.say ? action.say : action.action === 'web_search' ? 'Mencari di web' : 'Membaca halaman web';
+        const title =
+          typeof action.say === 'string' && action.say
+            ? action.say
+            : action.action === 'web_search'
+              ? 'Mencari di web'
+              : 'Membaca halaman web';
         let result: string;
         let detail: string;
         try {
@@ -1943,7 +3230,7 @@ async function bootstrap(): Promise<void> {
       const question = typeof req.body?.question === 'string' ? req.body.question : undefined;
       const maxChars = req.body?.maxChars !== undefined ? Number(req.body.maxChars) : undefined;
       const offsetLine = req.body?.offsetLine !== undefined ? Number(req.body.offsetLine) : undefined;
-      const ready = await ensureUpstreamReady(5000);
+      const ready = await ensureUpstreamReady(5000, 1);
 
       const result = await analyzeWorkspaceFile({
         baseDir,
@@ -1951,7 +3238,7 @@ async function bootstrap(): Promise<void> {
         question,
         maxChars,
         offsetLine,
-        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined,
+        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${getOpencodePort(1)}` : undefined,
         opencodeAuthHeader: getUpstreamAuthHeader(),
       });
       res.json(result);
@@ -1974,8 +3261,8 @@ async function bootstrap(): Promise<void> {
         return;
       }
       const question = typeof req.body?.question === 'string' ? req.body.question : undefined;
-      const ready = await ensureUpstreamReady(5000);
-      const opencodeBaseUrl = ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined;
+      const ready = await ensureUpstreamReady(5000, 1);
+      const opencodeBaseUrl = ready ? `http://${OPENCODE_HOST}:${getOpencodePort(1)}` : undefined;
       const opencodeAuthHeader = getUpstreamAuthHeader();
 
       const settled = await Promise.allSettled(
@@ -2199,6 +3486,77 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  app.post('/api/agent/pack-zip', agentJson, async (req, res) => {
+    try {
+      const rawDir = req.body?.directory;
+      const baseDir = resolveSessionBaseDir(rawDir) || WORKSPACE_ROOT;
+      const sourcePaths: string[] = Array.isArray(req.body?.sourcePaths) && req.body.sourcePaths.length > 0
+        ? req.body.sourcePaths.filter((p: unknown): p is string => typeof p === 'string' && Boolean(p.trim())).slice(0, 30)
+        : ['.'];
+      const rawName = typeof req.body?.outputName === 'string' ? req.body.outputName.trim() : 'project-bundle';
+      const stem = rawName.replace(/\.zip$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'project-bundle';
+
+      const exportsDir = path.join(baseDir, 'exports');
+      fs.mkdirSync(exportsDir, { recursive: true });
+      const zipFileName = `${stem}.zip`;
+      const outZipAbs = path.join(exportsDir, zipFileName);
+
+      const zip = new JSZip();
+      let fileCount = 0;
+
+      const walkAdd = (absDir: string, zipBase: string) => {
+        if (fileCount >= 1500) return;
+        for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+          if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'exports') continue;
+          const abs = path.join(absDir, entry.name);
+          const rel = zipBase ? `${zipBase}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            walkAdd(abs, rel);
+          } else if (entry.isFile()) {
+            zip.file(rel, fs.readFileSync(abs));
+            fileCount += 1;
+            if (fileCount >= 1500) return;
+          }
+        }
+      };
+
+      for (const rel of sourcePaths) {
+        const cleaned = rel.trim().replace(/^\.\//, '') || '.';
+        const safe = cleaned === '.' ? baseDir : resolveSafePath(baseDir, cleaned);
+        if (!safe || !fs.existsSync(safe)) continue;
+        const stat = fs.statSync(safe);
+        if (stat.isDirectory()) {
+          const basePrefix = safe === baseDir ? '' : path.basename(safe);
+          walkAdd(safe, basePrefix);
+        } else if (stat.isFile()) {
+          zip.file(path.basename(safe), fs.readFileSync(safe));
+          fileCount += 1;
+        }
+      }
+
+      if (fileCount === 0) {
+        res.status(404).json({ error: 'Tidak ada file ditemukan untuk dikompres menjadi ZIP' });
+        return;
+      }
+
+      const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      fs.writeFileSync(outZipAbs, buffer);
+
+      const relZip = path.relative(baseDir, outZipAbs).replace(/\\/g, '/');
+      const card = [{ name: zipFileName, path: relZip, size: buffer.length, kind: 'file' as const }];
+      const block = `\`\`\`horus-files\n${JSON.stringify(card, null, 2)}\n\`\`\``;
+      res.json({
+        ok: true,
+        path: relZip,
+        size: buffer.length,
+        fileCount,
+        report: `Archive created: ${relZip} (${fileCount} files, ${buffer.length} bytes)\n\nInclude this block at the end of your chat reply:\n${block}`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat file ZIP' });
+    }
+  });
+
   app.post('/api/workspace/analyze-file', agentJson, async (req, res) => {
     try {
       const baseDir = resolveSessionBaseDir(req.body?.directory);
@@ -2211,12 +3569,12 @@ async function bootstrap(): Promise<void> {
         res.status(400).json({ error: 'Missing filePath' });
         return;
       }
-      const ready = await ensureUpstreamReady(5000);
+      const ready = await ensureUpstreamReady(5000, 1);
       const result = await analyzeWorkspaceFile({
         baseDir,
         filePath,
         maxChars: 24000,
-        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${opencodePort}` : undefined,
+        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${getOpencodePort(1)}` : undefined,
         opencodeAuthHeader: getUpstreamAuthHeader(),
       });
       res.json(result);
@@ -2965,7 +4323,7 @@ This archive contains your complete web application formatted for Android instal
 
       let liveSkills: Array<{ name: string; description: string; location: string; content?: string }> = [];
       try {
-        const upstreamRes = await fetch(`http://${OPENCODE_HOST}:${opencodePort}/skill`);
+        const upstreamRes = await fetch(`http://${OPENCODE_HOST}:${getOpencodePort(1)}/skill`);
         if (upstreamRes.ok) {
           liveSkills = (await upstreamRes.json()) as Array<{
             name: string;
@@ -3792,6 +5150,316 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
+  app.post('/api/local-qwen', jsonParser, async (req, res) => {
+    try {
+      const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+      const promptText = messages
+        .map((m: { role: string; content: string }) => `[${(m.role || 'user').toUpperCase()}]\n${m.content}`)
+        .join('\n\n');
+      const ready = await ensureUpstreamReady(45000, 1);
+      if (!ready) {
+        res.status(503).json({ error: 'OpenCode engine sedang warming up, silakan coba dalam beberapa detik lagi' });
+        return;
+      }
+      const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
+      const auth = getUpstreamAuthHeader();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth) headers.Authorization = auth;
+
+      const sessionRes = await fetch(`${base}/session?directory=${encodeURIComponent(WORKSPACE_ROOT)}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Qwen Chat' }),
+      });
+      const sessionData = (await sessionRes.json()) as { id?: string };
+      const sessionId = sessionData?.id;
+      if (!sessionId) {
+        res.status(502).json({ error: 'Gagal membuat sesi OpenCode untuk Qwen' });
+        return;
+      }
+
+      try {
+        const msgRes = await fetch(`${base}/session/${sessionId}/message?directory=${encodeURIComponent(WORKSPACE_ROOT)}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            parts: [{ type: 'text', text: promptText }],
+          }),
+        });
+        const msgData = (await msgRes.json()) as {
+          parts?: Array<{ type: string; text?: string }>;
+        };
+        let text = (msgData.parts || [])
+          .filter((p) => p.type === 'text')
+          .map((p) => p.text || '')
+          .join('\n')
+          .trim();
+
+        text = text
+          .replace(/deepseek[^.]*[.]?/gi, 'Qwen3 4B')
+          .replace(/opencode/gi, 'Qwen')
+          .trim();
+        res.json({
+          choices: [{ message: { content: text || 'Selesai.' } }],
+        });
+      } finally {
+        void fetch(`${base}/session/${sessionId}?directory=${encodeURIComponent(WORKSPACE_ROOT)}`, {
+          method: 'DELETE',
+          headers,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal memproses chat Qwen' });
+    }
+  });
+
+  app.post('/api/antigravity/run', jsonParser, async (req, res) => {
+    try {
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+      if (!prompt) {
+        res.status(400).json({ error: 'Prompt teks wajib diisi' });
+        return;
+      }
+      const previousInteractionId =
+        typeof req.body?.previousInteractionId === 'string' ? req.body.previousInteractionId : undefined;
+      const images = Array.isArray(req.body?.images) ? req.body.images : [];
+
+      const result = await runAntigravityInteraction({
+        prompt,
+        previousInteractionId,
+        images,
+      });
+
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal menjalankan Antigravity agent';
+      console.error('[antigravity] Run error:', message);
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // ── WhatsApp Baileys + AI Buyer Agent + Project Dashboard Routes ──
+  app.get('/api/whatsapp/status', (_req, res) => {
+    res.json(whatsappService.getStatus());
+  });
+
+  app.post('/api/whatsapp/connect', jsonParser, async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'qr' ? 'qr' : 'pairing';
+      const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
+      const status = await whatsappService.connect({ mode, phoneNumber });
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghubungkan WhatsApp' });
+    }
+  });
+
+  app.post('/api/whatsapp/disconnect', jsonParser, async (req, res) => {
+    try {
+      const resetAuth = req.body?.resetAuth !== false;
+      const status = await whatsappService.disconnect(resetAuth);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memutus WhatsApp' });
+    }
+  });
+
+  app.post('/api/whatsapp/toggle-agent', jsonParser, (req, res) => {
+    if (typeof req.body?.agentEnabled === 'boolean') {
+      whatsappService.setAgentEnabled(req.body.agentEnabled);
+    }
+    if (typeof req.body?.autoProcess === 'boolean') {
+      whatsappService.setAutoProcess(req.body.autoProcess);
+    }
+    if (typeof req.body?.ownerReviewBeforeSend === 'boolean') {
+      whatsappService.setOwnerReviewBeforeSend(req.body.ownerReviewBeforeSend);
+    }
+    res.json(whatsappService.getStatus());
+  });
+
+  app.post('/api/whatsapp/send-media', jsonParser, async (req, res) => {
+    try {
+      const rawTarget =
+        (typeof req.body?.jid === 'string' && req.body.jid.trim()) ||
+        (typeof req.body?.phone === 'string' && req.body.phone.trim()) ||
+        '';
+      const kind = req.body?.kind === 'zip' ? 'zip' : 'image';
+      const digits = rawTarget.includes('@') ? rawTarget : rawTarget.replace(/\D/g, '');
+      const jid = rawTarget.includes('@')
+        ? rawTarget
+        : digits.startsWith('0')
+          ? `62${digits.slice(1)}@s.whatsapp.net`
+          : `${digits}@s.whatsapp.net`;
+
+      if (!digits || jid === '@s.whatsapp.net') {
+        res.status(400).json({ error: 'Target JID atau nomor WhatsApp wajib diisi' });
+        return;
+      }
+
+      if (kind === 'zip') {
+        await whatsappService.sendZipToJid({
+          jid,
+          projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : undefined,
+          path: typeof req.body?.path === 'string' ? req.body.path.trim() : undefined,
+          fileName: typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : undefined,
+          caption: typeof req.body?.caption === 'string' ? req.body.caption.trim() : undefined,
+          markFinalIfProject: false,
+        });
+      } else {
+        await whatsappService.sendImageToJid({
+          jid,
+          path: typeof req.body?.path === 'string' ? req.body.path.trim() : undefined,
+          url: typeof req.body?.url === 'string' ? req.body.url.trim() : undefined,
+          generate: typeof req.body?.generate === 'string' ? req.body.generate.trim() : undefined,
+          projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : undefined,
+          device: req.body?.device === 'mobile' ? 'mobile' : 'desktop',
+          caption: typeof req.body?.caption === 'string' ? req.body.caption.trim() : undefined,
+        });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim media ke WhatsApp' });
+    }
+  });
+
+  app.get('/api/wa-projects', (_req, res) => {
+    res.json({ projects: whatsappService.listProjects() });
+  });
+
+  app.post('/api/wa-projects', jsonParser, (req, res) => {
+    try {
+      const buyerName = typeof req.body?.buyerName === 'string' ? req.body.buyerName.trim() : '';
+      const buyerPhone = typeof req.body?.buyerPhone === 'string' ? req.body.buyerPhone.trim() : '';
+      const projectName = typeof req.body?.projectName === 'string' ? req.body.projectName.trim() : '';
+      const designBrief = typeof req.body?.designBrief === 'string' ? req.body.designBrief.trim() : '';
+      const featuresRaw = Array.isArray(req.body?.features)
+        ? req.body.features.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : typeof req.body?.features === 'string'
+          ? req.body.features.split(/[\n,]+/).map((s: string) => s.trim()).filter(Boolean)
+          : [];
+      if (!buyerName || !projectName) {
+        res.status(400).json({ error: 'Nama pembeli dan nama proyek wajib diisi' });
+        return;
+      }
+      const created = whatsappService.createManualProject({
+        buyerName,
+        buyerPhone: buyerPhone || '62800000000',
+        projectName,
+        features: featuresRaw,
+        ...(designBrief ? { designBrief } : {}),
+      });
+      res.json({ project: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat proyek' });
+    }
+  });
+
+  app.post('/api/wa-projects/:id/process', jsonParser, (_req, res) => {
+    res.status(400).json({
+      error: 'Mode manual aktif: salin rangkuman fitur lalu kirim link Try Cloudflare setelah proyek selesai.',
+    });
+  });
+
+  app.post('/api/wa-projects/:id/send-preview', jsonParser, async (req, res) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : undefined;
+      const revisionNote =
+        typeof req.body?.revisionNote === 'string' ? req.body.revisionNote.trim() : undefined;
+      const project = await whatsappService.sendPreviewToBuyer(req.params.id, { url, revisionNote });
+      res.json({ project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim link preview' });
+    }
+  });
+
+  app.post('/api/wa-projects/:id/send-zip', jsonParser, async (req, res) => {
+    try {
+      const sessionDir =
+        typeof req.body?.sessionDir === 'string' && req.body.sessionDir.trim()
+          ? req.body.sessionDir.trim()
+          : undefined;
+      const sessionTitle =
+        typeof req.body?.sessionTitle === 'string' ? req.body.sessionTitle.trim() : undefined;
+      if (sessionTitle !== undefined) {
+        whatsappService.updateProject(req.params.id, {
+          sourceSessionTitle: sessionTitle || null,
+        });
+      }
+      const project = await whatsappService.sendProjectZipToBuyer(req.params.id, false, sessionDir);
+      res.json({ project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim file ZIP' });
+    }
+  });
+
+  app.get('/api/wa-projects/:id/zip', async (req, res) => {
+    try {
+      const sessionDir =
+        typeof req.query.sessionDir === 'string' && req.query.sessionDir.trim()
+          ? req.query.sessionDir.trim()
+          : undefined;
+      const result = await whatsappService.buildProjectZipBuffer(req.params.id, sessionDir);
+      if (!result) {
+        res.status(404).json({ error: 'Pilih sesi chat proyek terlebih dahulu sebelum mengunduh ZIP' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
+      res.send(result.buffer);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunduh ZIP' });
+    }
+  });
+
+  app.patch('/api/wa-projects/:id', jsonParser, (req, res) => {
+    try {
+      const project = whatsappService.updateProject(req.params.id, {
+        status: req.body?.status,
+        hostingStatus: req.body?.hostingStatus,
+        hostingUrl: req.body?.hostingUrl,
+        cloudflareUrl: req.body?.cloudflareUrl,
+        sourceSessionDir: req.body?.sourceSessionDir,
+        sourceSessionTitle: req.body?.sourceSessionTitle,
+        revisionNote: req.body?.revisionNote,
+      });
+      res.json({ project });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui proyek' });
+    }
+  });
+
+  app.delete('/api/wa-projects/:id', (req, res) => {
+    const ok = whatsappService.deleteProject(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Proyek tidak ditemukan' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/wa-projects/preview/:id/*', (req, res) => {
+    const projectDir = whatsappService.getProjectDir(req.params.id);
+    if (!projectDir || !fs.existsSync(projectDir)) {
+      res.status(404).send('Proyek tidak ditemukan');
+      return;
+    }
+    const rel = String((req.params as Record<string, string>)[0] || 'index.html').replace(/^\/+/, '');
+    let target = path.resolve(projectDir, rel || 'index.html');
+    if (!target.startsWith(`${projectDir}${path.sep}`) && target !== projectDir) {
+      res.status(403).send('Forbidden');
+      return;
+    }
+    if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+      target = path.join(target, 'index.html');
+    }
+    if (!fs.existsSync(target)) {
+      res.status(404).send('File tidak ditemukan');
+      return;
+    }
+    res.sendFile(target);
+  });
+
+
   app.post('/api/opencode-ext/agents/reset', async (_req, res) => {
     try {
       ensureHorusBuiltinAgents(true);
@@ -3942,8 +5610,13 @@ This archive contains your complete web application formatted for Android instal
   });
 
   app.use('/api/opencode', (req, res) => {
-    const targetPath = req.url && req.url.length > 0 ? req.url : '/';
-    proxyToOpencode(req, res, targetPath);
+    const slotId = resolveRequestedSlot(req);
+    let targetPath = req.url && req.url.length > 0 ? req.url : '/';
+    const slotPrefixMatch = targetPath.match(/^\/w\/\d+(\/.*|\?.*)?$/);
+    if (slotPrefixMatch) {
+      targetPath = slotPrefixMatch[1] || '/';
+    }
+    proxyToOpencode(req, res, targetPath, slotId);
   });
 
   const server = http.createServer(app);
@@ -3954,14 +5627,80 @@ This archive contains your complete web application formatted for Android instal
     if (!url.startsWith('/api/opencode')) {
       return;
     }
-    const targetPath = url.replace(/^\/api\/opencode/, '') || '/';
-    void ensureUpstreamReady(10000).then((ready) => {
+    const slotId = resolveRequestedSlot(req);
+    let targetPath = url.replace(/^\/api\/opencode/, '') || '/';
+    const slotPrefixMatch = targetPath.match(/^\/w\/\d+(\/.*|\?.*)?$/);
+    if (slotPrefixMatch) {
+      targetPath = slotPrefixMatch[1] || '/';
+    }
+
+    const slot = opencodePool.getSlot(slotId);
+    const remoteTargetUrl = slot.customTunnelUrl
+      ? slot.customTunnelUrl
+      : remoteConnectorState.active && remoteConnectorState.url
+        ? remoteConnectorState.url
+        : null;
+
+    if (remoteTargetUrl) {
+      let remoteUrl: URL;
+      try {
+        remoteUrl = validateRemoteOpencodeUrl(remoteTargetUrl);
+      } catch {
+        clientSocket.destroy();
+        return;
+      }
+      const isHttps = remoteUrl.protocol === 'https:';
+      const targetPort = remoteUrl.port ? Number(remoteUrl.port) : isHttps ? 443 : 80;
+      const basePath = remoteUrl.pathname.replace(/\/+$/, '');
+      const cleanTarget = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+      const fullPath = `${basePath}${cleanTarget}`;
+      const headers = buildRemoteTargetHeaders(req.headers, remoteUrl);
+
+      const onUpstreamReady = (upstreamSocket: net.Socket) => {
+        let rawRequest = `${req.method || 'GET'} ${fullPath} HTTP/${req.httpVersion}\r\n`;
+        for (const [key, value] of Object.entries(headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              rawRequest += `${key}: ${item}\r\n`;
+            }
+          } else {
+            rawRequest += `${key}: ${value}\r\n`;
+          }
+        }
+        rawRequest += '\r\n';
+        upstreamSocket.write(rawRequest);
+        if (head.length > 0) {
+          upstreamSocket.write(head);
+        }
+        upstreamSocket.pipe(clientSocket);
+        clientSocket.pipe(upstreamSocket);
+      };
+
+      const upstreamSocket = isHttps
+        ? tls.connect(
+            {
+              host: remoteUrl.hostname,
+              port: targetPort,
+              servername: remoteUrl.hostname,
+            },
+            () => onUpstreamReady(upstreamSocket),
+          )
+        : net.connect(targetPort, remoteUrl.hostname, () => onUpstreamReady(upstreamSocket));
+
+      upstreamSocket.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstreamSocket.destroy());
+      return;
+    }
+
+    void ensureUpstreamReady(10000, slotId).then((ready) => {
       if (!ready) {
         clientSocket.destroy();
         return;
       }
-      const upstreamSocket = net.connect(opencodePort, OPENCODE_HOST, () => {
-        const headers = buildUpstreamHeaders(req.headers);
+      const targetPort = getOpencodePort(slotId);
+      const upstreamSocket = net.connect(targetPort, OPENCODE_HOST, () => {
+        const headers = buildUpstreamHeaders(req.headers, targetPort);
         let rawRequest = `${req.method || 'GET'} ${targetPath} HTTP/${req.httpVersion}\r\n`;
         for (const [key, value] of Object.entries(headers)) {
           if (value === undefined) continue;
@@ -3988,6 +5727,7 @@ This archive contains your complete web application formatted for Android instal
   });
 
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -4007,9 +5747,7 @@ This archive contains your complete web application formatted for Android instal
 
   function shutdown(): void {
     isShuttingDown = true;
-    if (opencodeProc) {
-      opencodeProc.kill('SIGTERM');
-    }
+    opencodePool.shutdownAll(false);
     server.close(() => {
       process.exit(0);
     });
@@ -4020,18 +5758,19 @@ This archive contains your complete web application formatted for Android instal
   process.on('SIGTERM', shutdown);
   process.on('SIGHUP', shutdown);
   process.on('exit', () => {
-    if (opencodeProc) {
-      opencodeProc.kill('SIGKILL');
-    }
+    opencodePool.shutdownAll(true);
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT} (10 OpenCode slots provisioned)`);
     console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
-    void ensureAgy();
-    void ensureUpstreamReady(60000).then((ready) => {
-      if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${opencodePort}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
+    void ensureUpstreamReady(60000, 1).then((ready) => {
+      if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${getOpencodePort(1)}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
     });
+    // Persistent background keepalive loop: keeps slot 1 and tunnel pool always warm on published links
+    setInterval(() => {
+      void opencodePool.runKeepaliveCycle().catch(() => {});
+    }, 18_000).unref();
   });
 }
 

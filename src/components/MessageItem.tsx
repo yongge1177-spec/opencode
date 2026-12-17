@@ -587,7 +587,7 @@ export function MessageItem({
       },
     );
 
-    cleanUserText = cleanUserText.trim();
+    cleanUserText = cleanUserText.replace(/\[(Gunakan plugin aktif|Panggil & delegasikan ke|Gunakan skill OpenCode|Lampiran tersimpan di|Gunakan tool analyze_file)[\s\S]*?\]/gi, '').trim();
 
     const displayFilesMap = new Map<string, { key: string; name: string; size?: number }>();
     for (const mf of metaFiles) {

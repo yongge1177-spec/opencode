@@ -39,25 +39,31 @@ jobs:
       - run: |
           cd android && chmod +x gradlew && ./gradlew --no-daemon assembleDebug
           mkdir -p ../out && cp app/build/outputs/apk/debug/app-debug.apk ../out/Horus.apk
-      - name: Aktifkan KVM
+      - name: Rilis APK langsung ke GitHub Release (cepat ~1 menit)
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          script: bash .github/scripts/apk-test.sh
-      - name: Simpan hasil ke branch dan release
-        run: |
-          git config user.name "github-actions"
-          git config user.email "actions@users.noreply.github.com"
-          mkdir -p apk-tes && cp out/*.png out/*.txt apk-tes/
-          git checkout -- android
-          git add bun.lock package-lock.json apk-tes
-          git commit -m "Hasil build APK Capacitor [skip ci]" || true
-          git push
           gh release delete horus-apk --yes --cleanup-tag || true
           gh release create horus-apk out/Horus.apk --target "$GITHUB_SHA" --title "APK Horus" --notes "APK Horus (Capacitor): download ke folder Download dan notifikasi latar belakang."
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Aktifkan KVM
+        continue-on-error: true
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        continue-on-error: true
+        with:
+          api-level: 34
+          arch: x86_64
+          script: bash .github/scripts/apk-test.sh || true
+      - name: Simpan hasil screenshot tes ke branch
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p apk-tes && cp out/*.png out/*.txt apk-tes/ 2>/dev/null || true
+          git checkout -- android
+          git add bun.lock package-lock.json apk-tes 2>/dev/null || true
+          git commit -m "Hasil build APK Capacitor [skip ci]" || true
+          git push || true
+

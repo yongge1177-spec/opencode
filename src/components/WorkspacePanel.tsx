@@ -5,6 +5,7 @@ import {
   Archive,
   Check,
   ChevronRight,
+  ClipboardList,
   Copy,
   Cpu,
   Download,
@@ -15,6 +16,7 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  MessageCircle,
   Minimize2,
   RefreshCw,
   Smartphone,
@@ -24,8 +26,10 @@ import {
 } from 'lucide-react';
 import { FileIcon } from './FileIcon';
 import { MascotEmptyState } from './MascotEmptyState';
+import { ProjectDashboardTab } from './ProjectDashboardTab';
 import { ProvidersTab } from './ProvidersTab';
 import { VirtualPcTab } from './VirtualPcTab';
+import { WhatsAppLinkTab } from './WhatsAppLinkTab';
 import {
   buildPreviewDocument,
   downloadArtifactsAsZip,
@@ -40,7 +44,14 @@ import {
   type ProviderListResponse,
 } from '../lib/opencode';
 
-export type WorkspaceTab = 'preview' | 'artifacts' | 'files' | 'providers' | 'virtual-pc';
+export type WorkspaceTab =
+  | 'preview'
+  | 'artifacts'
+  | 'files'
+  | 'providers'
+  | 'virtual-pc'
+  | 'whatsapp'
+  | 'dashboard';
 
 interface WorkspacePanelProps {
   activeTab: WorkspaceTab;
@@ -53,6 +64,9 @@ interface WorkspacePanelProps {
   onSelectArtifact: (id: string) => void;
   providerData: ProviderListResponse | null;
   onProvidersUpdated: () => void;
+  googleUser?: import('firebase/auth').User | null;
+  onGoogleLogin?: () => void;
+  onGoogleLogout?: () => void;
   workspaceRefreshKey: number;
   onQuickRevision?: (prompt: string) => void;
   isMobileFullscreen?: boolean;
@@ -87,6 +101,9 @@ export function WorkspacePanel({
   onSelectArtifact,
   providerData,
   onProvidersUpdated,
+  googleUser,
+  onGoogleLogin,
+  onGoogleLogout,
   workspaceRefreshKey,
   onQuickRevision,
   isMobileFullscreen = false,
@@ -317,6 +334,8 @@ export function WorkspacePanel({
     { id: 'preview', label: 'Preview', icon: Eye },
     { id: 'artifacts', label: 'Artifacts', icon: Layers, count: artifacts.length },
     { id: 'files', label: 'Files', icon: FolderOpen },
+    { id: 'whatsapp', label: 'Tautan WA', icon: MessageCircle },
+    { id: 'dashboard', label: 'Dashboard', icon: ClipboardList },
     { id: 'providers', label: 'Providers', icon: Cpu },
     { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
   ];
@@ -938,6 +957,9 @@ export function WorkspacePanel({
             <ProvidersTab
               providerData={providerData}
               onProvidersUpdated={onProvidersUpdated}
+              googleUser={googleUser}
+              onGoogleLogin={onGoogleLogin}
+              onGoogleLogout={onGoogleLogout}
             />
           </motion.div>
         )}
@@ -952,6 +974,35 @@ export function WorkspacePanel({
             className="flex-1 overflow-hidden"
           >
             <VirtualPcTab />
+          </motion.div>
+        )}
+
+        {activeTab === 'whatsapp' && (
+          <motion.div
+            key="ws-tab-whatsapp"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto flex flex-col"
+          >
+            <WhatsAppLinkTab onOpenDashboard={() => onTabChange('dashboard')} />
+          </motion.div>
+        )}
+
+        {activeTab === 'dashboard' && (
+          <motion.div
+            key="ws-tab-dashboard"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto flex flex-col"
+          >
+            <ProjectDashboardTab
+              googleUser={googleUser}
+              onOpenWhatsApp={() => onTabChange('whatsapp')}
+            />
           </motion.div>
         )}
         </AnimatePresence>

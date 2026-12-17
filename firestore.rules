@@ -1,0 +1,104 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything not explicitly allowed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gntengdirpi@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidWaProject(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'buyerName', 'buyerPhone', 'projectName',
+          'features', 'status', 'hostingStatus', 'zipSent', 'clientApprovedFinal',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'buyerName', 'buyerPhone', 'projectName',
+          'features', 'status', 'cloudflareUrl', 'hostingStatus', 'hostingUrl',
+          'zipSent', 'clientApprovedFinal', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+        && data.buyerPhone is string && data.buyerPhone.size() >= 4 && data.buyerPhone.size() <= 40
+        && data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 160
+        && data.features is list && data.features.size() <= 30
+        && (data.features.size() == 0 || (data.features[0] is string && data.features[0].size() <= 160))
+        && data.status in ['pending', 'proses', 'selesai']
+        && data.hostingStatus in ['belum', 'sudah']
+        && data.zipSent is bool
+        && data.clientApprovedFinal is bool
+        && (!('cloudflareUrl' in data) || (data.cloudflareUrl is string && data.cloudflareUrl.size() <= 500))
+        && (!('hostingUrl' in data) || (data.hostingUrl is string && data.hostingUrl.size() <= 500))
+        && (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /projects/{projectId} {
+      allow get: if isVerifiedUser() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(projectId) && isValidProject(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == projectId;
+      allow update: if isVerifiedUser() && isValidId(projectId) && isValidProject(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /wa_projects/{projectId} {
+      allow get: if isVerifiedUser() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(projectId) && isValidWaProject(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == projectId;
+      allow update: if isVerifiedUser() && isValidId(projectId) && isValidWaProject(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (existing().status != 'selesai' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'cloudflareUrl', 'hostingStatus', 'hostingUrl',
+              'zipSent', 'clientApprovedFinal', 'updatedAt'
+            ]))
+          || (existing().status == 'selesai' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostingStatus', 'hostingUrl', 'zipSent', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerifiedUser() && isValidId(projectId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

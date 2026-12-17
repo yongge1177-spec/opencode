@@ -16,6 +16,11 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  #root {
+    height: 100dvh;
+    overflow: clip;
+  }
+
   h1,
   h2,
   h3,
@@ -149,10 +154,4 @@
 @keyframes horusShimmer {
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
-}
-
-/* Halaman tidak boleh ikut tergulir; hanya area di dalam aplikasi yang bergulir */
-#root {
-  height: 100dvh;
-  overflow: clip;
 }

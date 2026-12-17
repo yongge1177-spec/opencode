@@ -55,7 +55,7 @@ export function detectProviderBrand(providerID: string): BrandId {
   if (p.includes('github-copilot') || p.includes('copilot')) return 'github-copilot';
   if (p.includes('openai') || p.includes('pollinations')) return 'openai';
   if (p.includes('anthropic') || p.includes('claude')) return 'anthropic';
-  if (p.includes('google') || p.includes('gemini')) return 'google';
+  if (p.includes('google') || p.includes('gemini') || p.includes('antigravity') || p.includes('agy')) return 'google';
   if (p.includes('deepseek')) return 'deepseek';
   if (p.includes('qwen') || p.includes('alibaba')) return 'qwen';
   if (p.includes('mistral')) return 'mistral';
@@ -75,7 +75,7 @@ export function detectProviderBrand(providerID: string): BrandId {
 export function detectModelBrand(providerID: string, modelID: string, modelName?: string): BrandId {
   const text = `${modelID || ''} ${modelName || ''}`.toLowerCase();
   if (text.includes('claude')) return 'anthropic';
-  if (text.includes('gemini') || text.includes('gemma')) return 'google';
+  if (text.includes('gemini') || text.includes('gemma') || text.includes('antigravity') || text.includes('agy')) return 'google';
   if (/\bgpt\b|gpt-|o1-|o3-|o4-|codex|chatgpt|luna|openai-fast/.test(text)) return 'openai';
   if (text.includes('grok')) return 'grok';
   if (text.includes('deepseek')) return 'deepseek';
@@ -119,35 +119,27 @@ export function BrandLogo({ brand, className = 'h-5 w-5' }: BrandLogoProps) {
         </svg>
       );
 
-    case 'google': {
-      const g0 = `${uid}-gem-0`;
-      const g1 = `${uid}-gem-1`;
-      const g2 = `${uid}-gem-2`;
-      const starPath =
-        'M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z';
+    case 'google':
       return (
-        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-          <path d={starPath} fill="#3186FF" />
-          <path d={starPath} fill={`url(#${g0})`} />
-          <path d={starPath} fill={`url(#${g1})`} />
-          <path d={starPath} fill={`url(#${g2})`} />
-          <defs>
-            <linearGradient gradientUnits="userSpaceOnUse" id={g0} x1="7" x2="11" y1="15.5" y2="12">
-              <stop stopColor="#08B962" />
-              <stop offset="1" stopColor="#08B962" stopOpacity="0" />
-            </linearGradient>
-            <linearGradient gradientUnits="userSpaceOnUse" id={g1} x1="8" x2="11.5" y1="5.5" y2="11">
-              <stop stopColor="#F94543" />
-              <stop offset="1" stopColor="#F94543" stopOpacity="0" />
-            </linearGradient>
-            <linearGradient gradientUnits="userSpaceOnUse" id={g2} x1="3.5" x2="17.5" y1="13.5" y2="12">
-              <stop stopColor="#FABC12" />
-              <stop offset=".46" stopColor="#FABC12" stopOpacity="0" />
-            </linearGradient>
-          </defs>
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="none">
+          <path
+            d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+            fill="#4285F4"
+          />
+          <path
+            d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+            fill="#34A853"
+          />
+          <path
+            d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+            fill="#FBBC05"
+          />
+          <path
+            d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+            fill="#EA4335"
+          />
         </svg>
       );
-    }
 
     case 'github-copilot':
       return (

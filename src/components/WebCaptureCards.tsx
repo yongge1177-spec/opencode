@@ -86,7 +86,7 @@ export function WebCaptureCards({ items }: { items: WebCapture[] }) {
   );
 }
 
-// Potong tengah jadi persegi 192px supaya pas untuk ikon dan ringan dikirim
+// Potong tengah jadi persegi 192px supaya pas untuk ikon dan ekspor ke JPEG
 async function toIconDataUrl(file: File): Promise<string> {
   const image = await createImageBitmap(file);
   const side = Math.min(image.width, image.height);
@@ -94,8 +94,10 @@ async function toIconDataUrl(file: File): Promise<string> {
   canvas.width = canvas.height = 192;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('canvas');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, 192, 192);
   context.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 192, 192);
-  return canvas.toDataURL('image/png');
+  return canvas.toDataURL('image/jpeg', 0.9);
 }
 
 function ApkFormCard({ item }: { item: WebCapture }) {

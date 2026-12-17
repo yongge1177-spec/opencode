@@ -10,13 +10,16 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
 import { BrandLogo, detectProviderBrand } from './BrandLogo';
-import { AntigravityCard } from './AntigravityCard';
 
 interface ProvidersTabProps {
   providerData: ProviderListResponse | null;
   onProvidersUpdated: () => void;
+  googleUser?: User | null;
+  onGoogleLogin?: () => void;
+  onGoogleLogout?: () => void;
 }
 
 interface ConsoleState {
@@ -66,6 +69,11 @@ interface OAuthCardMeta {
 }
 
 const CURATED_OAUTH_PROVIDERS: OAuthCardMeta[] = [
+  {
+    id: 'antigravity',
+    title: 'Google Antigravity (agy CLI)',
+    subtitle: 'Masuk dengan Akun Google via Firebase Auth untuk menjalankan remote sandbox CLI Antigravity di cloud Google.',
+  },
   {
     id: 'opencode',
     title: 'OpenCode Console',
@@ -133,7 +141,13 @@ function shouldShowPrompt(prompt: AuthPromptSpec, values: Record<string, string>
   return true;
 }
 
-export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabProps) {
+export function ProvidersTab({
+  providerData,
+  onProvidersUpdated,
+  googleUser,
+  onGoogleLogin,
+  onGoogleLogout,
+}: ProvidersTabProps) {
   const [consoleState, setConsoleState] = useState<ConsoleState | null>(null);
   const [opencodeConnected, setOpencodeConnected] = useState(false);
   const [authMap, setAuthMap] = useState<ProviderAuthMap>({});
@@ -569,7 +583,6 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
-      <AntigravityCard onConnected={onProvidersUpdated} />
       {/* Feedback Banners */}
       <AnimatePresence>
         {oauthMessage && (
@@ -698,9 +711,14 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
 
         {oauthCards.map((card) => {
           const isOpenCode = card.id === 'opencode';
-          const isConnected = isOpenCode ? isConsoleActive : connectedSet.has(card.id);
+          const isAntigravity = card.id === 'antigravity';
+          const isConnected = isAntigravity
+            ? Boolean(googleUser)
+            : isOpenCode
+              ? isConsoleActive
+              : connectedSet.has(card.id);
           const providerInfo = providerById.get(card.id);
-          const modelCount = Object.keys(providerInfo?.models || {}).length;
+          const modelCount = isAntigravity ? 1 : Object.keys(providerInfo?.models || {}).length;
           const brand = detectProviderBrand(card.id);
 
           const methods = authMap[card.id] || [];
@@ -757,14 +775,16 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
                       </p>
                       {isConnected && (
                         <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          {isOpenCode && consoleState?.activeOrgName
-                            ? consoleState.activeOrgName
-                            : 'Terhubung'}
+                          {isAntigravity && googleUser
+                            ? `Terhubung (${googleUser.email || googleUser.displayName || 'Google'})`
+                            : isOpenCode && consoleState?.activeOrgName
+                              ? consoleState.activeOrgName
+                              : 'Terhubung'}
                         </span>
                       )}
                       {modelCount > 0 && (
                         <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                          · {modelCount} model
+                          · {isAntigravity ? 'agy CLI remote agent' : `${modelCount} model`}
                         </span>
                       )}
                     </div>
@@ -774,6 +794,20 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
                   </div>
                 </div>
               </div>
+
+              {isAntigravity && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-700 dark:text-blue-300 font-mono text-[11px] font-semibold">
+                    $ agy run
+                  </span>
+                  <span className="rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                    antigravity-preview-09-2026
+                  </span>
+                  <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">
+                    Remote Sandbox · Code Execution · Search
+                  </span>
+                </div>
+              )}
 
               {/* Multiple OAuth method selector (e.g., ChatGPT Pro/Plus Headless vs Browser) */}
               {!isOpenCode && oauthMethods.length > 1 && (
@@ -872,21 +906,48 @@ export function ProvidersTab({ providerData, onProvidersUpdated }: ProvidersTabP
                 <button
                   type="button"
                   disabled={oauthBusy}
-                  onClick={() =>
-                    isOpenCode
-                      ? void handleLoginOpenCodeConsole()
-                      : void handleStartGenericOAuth(card)
-                  }
+                  onClick={() => {
+                    if (isAntigravity) {
+                      onGoogleLogin?.();
+                    } else if (isOpenCode) {
+                      void handleLoginOpenCodeConsole();
+                    } else {
+                      void handleStartGenericOAuth(card);
+                    }
+                  }}
                   className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
                 >
-                  <LogIn className="h-3.5 w-3.5" />
-                  <span>{isConnected ? `Login Ulang ${card.title}` : `Login ${card.title}`}</span>
+                  {isAntigravity ? (
+                    <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24">
+                      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.665-5.17 3.665-9.12z" />
+                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.03c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.13C3.26 21.36 7.33 24 12 24z" />
+                      <path fill="#FBBC05" d="M5.28 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.13z" />
+                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.13c.95-2.83 3.6-4.96 6.72-4.96z" />
+                    </svg>
+                  ) : (
+                    <LogIn className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isAntigravity
+                      ? isConnected
+                        ? 'Ganti Akun Google'
+                        : 'Login Akun Google'
+                      : isConnected
+                        ? `Login Ulang ${card.title}`
+                        : `Login ${card.title}`}
+                  </span>
                 </button>
                 {isConnected && (
                   <button
                     type="button"
-                    onClick={() => void handleDisconnectProvider(card.id)}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                    onClick={() => {
+                      if (isAntigravity) {
+                        onGoogleLogout?.();
+                      } else {
+                        void handleDisconnectProvider(card.id);
+                      }
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-red-50 dark:hover:bg-red-950/20 hover:text-red-600 transition-colors"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     <span>Putuskan</span>

@@ -1,24 +1,13 @@
-const QWEN_REMOTE_URL =
-  'https://8090-izpi1w8ijgxiq3rpx3gnc-376a0608.sg1.manus.computer';
-
 export interface LocalQwenMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
 export async function chatWithLocalQwen(messages: LocalQwenMessage[]): Promise<string> {
-  const response = await fetch(`${QWEN_REMOTE_URL}/v1/chat/completions`, {
+  const response = await fetch('/api/local-qwen', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'qwen3-local',
-      messages,
-      max_tokens: 768,
-      temperature: 0.7,
-      top_p: 0.9,
-      top_k: 40,
-      chat_template_kwargs: { enable_thinking: false },
-    }),
+    body: JSON.stringify({ messages }),
   });
 
   if (!response.ok) {

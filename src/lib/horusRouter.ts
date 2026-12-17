@@ -179,9 +179,9 @@ export function classifyTaskIntent(ctx: HorusRouteContext): HorusRouteIntent {
   }
   if (
     CODING_PROMPT_RE.test(prompt) ||
-    ctx.mode === 'build' ||
     ctx.mode === 'automation' ||
-    ctx.hasAgentOrPluginTags
+    ctx.hasAgentOrPluginTags ||
+    (ctx.mode === 'build' && prompt.length >= 160)
   ) {
     return 'coding';
   }
@@ -372,7 +372,7 @@ export function resolveHorusRoute(
   const intentLabel = getIntentLabel(intent);
   const tier = getHorusModelSpec(selectedModel);
 
-  if (!tier) {
+  if (!tier || (ctx.mode === 'build' && selectedModel !== 'horus/auto')) {
     const direct =
       pool.find((m) => modelKey(m) === selectedModel) ||
       pool[0] ||

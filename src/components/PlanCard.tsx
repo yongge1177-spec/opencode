@@ -64,7 +64,6 @@ export function PlanCard({
         ))}
       </div>
       <div className="max-h-[60dvh] overflow-y-auto px-4 py-3">{renderBody(current.body.join('\n'))}</div>
-
       {actions && (
         <div className="border-t border-zinc-100 dark:border-zinc-800 px-4 py-3">
           {decision === 'approved' ? (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Check, Cpu, Search, X } from 'lucide-react';
+import { Check, Cpu, LogOut, Search, Sparkles, User as UserIcon, X } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { HORUS_MODELS } from '../lib/horusRouter';
 import type { ModelOption } from '../lib/opencode';
 import { BrandLogo } from './BrandLogo';
@@ -16,6 +17,10 @@ interface ModelPickerSheetProps {
   onOpenProviders?: () => void;
   forceDark?: boolean;
   hideHorusTiers?: boolean;
+  googleUser?: User | null;
+  onGoogleLogin?: () => void;
+  onGoogleLogout?: () => void;
+  googleAuthLoading?: boolean;
 }
 
 export function ModelPickerSheet({
@@ -27,14 +32,18 @@ export function ModelPickerSheet({
   onOpenProviders,
   forceDark = false,
   hideHorusTiers = false,
+  googleUser,
+  onGoogleLogin,
+  onGoogleLogout,
+  googleAuthLoading = false,
 }: ModelPickerSheetProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeProviderFilter, setActiveProviderFilter] = useState<string>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'horus' | 'direct'>('all');
 
   useEffect(() => {
     if (!open) {
       setSearchQuery('');
-      setActiveProviderFilter('all');
+      setActiveTab('all');
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -44,48 +53,27 @@ export function ModelPickerSheet({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  const connectedProviders = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; count: number; brand: ModelOption['brand'] }>();
-    for (const m of modelOptions) {
-      const existing = map.get(m.providerID);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        map.set(m.providerID, {
-          id: m.providerID,
-          name: m.providerName,
-          count: 1,
-          brand: m.providerBrand,
-        });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.id === 'pollinations') return -1;
-      if (b.id === 'pollinations') return 1;
-      if (a.id !== 'opencode' && b.id === 'opencode') return -1;
-      if (a.id === 'opencode' && b.id !== 'opencode') return 1;
-      return a.name.localeCompare(b.name);
-    });
-  }, [modelOptions]);
+  const filteredHorusModels = useMemo(() => {
+    if (hideHorusTiers) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return HORUS_MODELS;
+    return HORUS_MODELS.filter(
+      (m) => m.name.toLowerCase().includes(q) || m.subtitle.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+    );
+  }, [hideHorusTiers, searchQuery]);
 
-  const directModels = useMemo(() => {
+  const filteredDirectModels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const sorted = [...modelOptions].sort((a, b) => {
       const aPollinations = a.providerID === 'pollinations' ? 0 : 1;
       const bPollinations = b.providerID === 'pollinations' ? 0 : 1;
       if (aPollinations !== bPollinations) return aPollinations - bPollinations;
-      const aExternalAccount = a.providerID !== 'opencode' ? 0 : 1;
-      const bExternalAccount = b.providerID !== 'opencode' ? 0 : 1;
-      if (aExternalAccount !== bExternalAccount) return aExternalAccount - bExternalAccount;
       if (a.providerID !== b.providerID) return a.providerName.localeCompare(b.providerName);
       if (a.isFree !== b.isFree) return a.isFree ? -1 : 1;
       return a.modelName.localeCompare(b.modelName);
     });
 
     return sorted.filter((m) => {
-      if (activeProviderFilter !== 'all' && m.providerID !== activeProviderFilter) {
-        return false;
-      }
       if (!q) return true;
       return (
         m.modelName.toLowerCase().includes(q) ||
@@ -94,7 +82,10 @@ export function ModelPickerSheet({
         m.providerID.toLowerCase().includes(q)
       );
     });
-  }, [modelOptions, searchQuery, activeProviderFilter]);
+  }, [modelOptions, searchQuery]);
+
+  const displayName = googleUser?.displayName || googleUser?.email?.split('@')[0] || '';
+  const photoUrl = googleUser?.photoURL;
 
   return (
     <AnimatePresence>
@@ -105,7 +96,7 @@ export function ModelPickerSheet({
           }`}
           role="dialog"
           aria-modal="true"
-          aria-label="Pilih Model Horus"
+          aria-label="Pilih Model AI"
         >
           {/* Smooth Backdrop */}
           <motion.div
@@ -140,14 +131,14 @@ export function ModelPickerSheet({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    {hideHorusTiers ? 'Pilih Model AI' : 'Model'}
+                    {hideHorusTiers ? 'Pilih Model AI' : 'Pilih Model'}
                   </span>
                   {!hideHorusTiers && <HorusTitleImage size="sm" />}
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                   {hideHorusTiers
                     ? 'Model AI langsung untuk pembuatan 3D realtime'
-                    : 'Pilih router otomatis atau semua model terhubung'}
+                    : 'Pilih router cerdas Horus atau model langsung'}
                 </p>
               </div>
               <motion.button
@@ -163,84 +154,233 @@ export function ModelPickerSheet({
               </motion.button>
             </div>
 
-            {/* Scrollable Models List */}
-            <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
-              {/* Smart Horus Tiers (hidden in 3D Lab when hideHorusTiers=true) */}
-              {!hideHorusTiers && (
-              <div className="space-y-2.5">
-                {HORUS_MODELS.map((spec, idx) => {
-                  const isSelected = selectedModel === spec.id;
-
-                  return (
-                    <motion.button
-                      key={spec.id}
-                      type="button"
-                      initial={{ opacity: 0, y: 18, scale: 0.94 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{
-                        delay: 0.04 + idx * 0.04,
-                        type: 'spring',
-                        stiffness: 340,
-                        damping: 22,
-                      }}
-                      whileHover={{ scale: 1.015, y: -1 }}
-                      whileTap={{ scale: 0.965 }}
-                      onClick={() => {
-                        onSelectModel(spec.id);
-                        onClose();
-                      }}
-                      className={`group relative flex min-h-[60px] w-full items-center gap-3 rounded-2xl border px-4 py-2.5 text-left transition-colors ${
-                        isSelected
-                          ? `${spec.activeBorderClass} ${spec.activeBgClass}`
-                          : 'border-zinc-200/75 dark:border-zinc-800/90 bg-zinc-50/70 dark:bg-zinc-900/55 hover:bg-zinc-100/80 dark:hover:bg-zinc-900'
-                      }`}
-                    >
-                      {isSelected && (
-                        <motion.span
-                          layoutId={forceDark ? 'horus-sheet-active-outline-lab' : 'horus-sheet-active-outline'}
-                          transition={{ type: 'spring', stiffness: 400, damping: 26 }}
-                          className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/5 dark:ring-white/10"
+            {/* Google Account Widget inside Provider Picker */}
+            {onGoogleLogin && onGoogleLogout && (
+              <div className="px-3.5 pt-3">
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 p-3">
+                  {googleUser ? (
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {photoUrl ? (
+                        <img
+                          src={photoUrl}
+                          alt={displayName}
+                          className="h-8 w-8 rounded-full object-cover ring-1 ring-blue-500/40 shrink-0"
+                          referrerPolicy="no-referrer"
                         />
-                      )}
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <HorusModelWordmark
-                            name={spec.name}
-                            modelId={spec.id}
-                            className="text-[14.5px] text-zinc-950 dark:text-white"
-                          />
-                          <AnimatePresence>
-                            {isSelected && (
-                              <motion.span
-                                initial={{ scale: 0.25, rotate: -40, opacity: 0 }}
-                                animate={{ scale: 1, rotate: 0, opacity: 1 }}
-                                exit={{ scale: 0.25, rotate: 40, opacity: 0 }}
-                                transition={{ type: 'spring', stiffness: 480, damping: 20 }}
-                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </motion.span>
-                            )}
-                          </AnimatePresence>
+                      ) : (
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-white font-bold text-xs shrink-0">
+                          {displayName.charAt(0).toUpperCase()}
                         </div>
-
-                        <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
-                          {spec.subtitle}
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold truncate text-zinc-900 dark:text-white">
+                          {displayName}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          {googleUser.email}
                         </p>
                       </div>
-                    </motion.button>
-                  );
-                })}
+                      <button
+                        type="button"
+                        onClick={onGoogleLogout}
+                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2.5 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 transition-colors"
+                      >
+                        <LogOut className="h-3 w-3" />
+                        <span>Keluar</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3 w-full">
+                      <div className="flex items-center gap-2">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                          <UserIcon className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-semibold text-zinc-900 dark:text-white">
+                            Akun Cloud &amp; Sync
+                          </p>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Login Google untuk simpan data
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={googleAuthLoading}
+                        onClick={onGoogleLogin}
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white px-3 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50"
+                      >
+                        {googleAuthLoading ? (
+                          <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                        ) : (
+                          <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24">
+                            <path
+                              fill="#4285F4"
+                              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.665-5.17 3.665-9.12z"
+                            />
+                            <path
+                              fill="#34A853"
+                              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.03c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.13C3.26 21.36 7.33 24 12 24z"
+                            />
+                            <path
+                              fill="#FBBC05"
+                              d="M5.28 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.13z"
+                            />
+                            <path
+                              fill="#EA4335"
+                              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.13c.95-2.83 3.6-4.96 6.72-4.96z"
+                            />
+                          </svg>
+                        )}
+                        <span>Login Google</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
+            )}
+
+            {/* Filter Tabs & Search Bar */}
+            <div className="px-3.5 pt-3 pb-2 space-y-2 border-b border-zinc-100 dark:border-zinc-800/80">
+              {!hideHorusTiers && modelOptions.length > 0 && (
+                <div className="flex items-center gap-1.5 rounded-2xl bg-zinc-100 dark:bg-zinc-800/60 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('all')}
+                    className={`flex-1 rounded-xl py-1.5 text-xs font-semibold transition-colors ${
+                      activeTab === 'all'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                    }`}
+                  >
+                    Semua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('horus')}
+                    className={`flex-1 rounded-xl py-1.5 text-xs font-semibold transition-colors ${
+                      activeTab === 'horus'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                    }`}
+                  >
+                    Router Horus ({filteredHorusModels.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('direct')}
+                    className={`flex-1 rounded-xl py-1.5 text-xs font-semibold transition-colors ${
+                      activeTab === 'direct'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                    }`}
+                  >
+                    Akun &amp; API ({filteredDirectModels.length})
+                  </button>
+                </div>
               )}
 
-              {/* ALL Direct Connected Models (GPT-6 Luna Free + Every Logged-in OAuth & API Key Model) */}
-              {modelOptions.length > 0 && (
-                <div className={`${hideHorusTiers ? '' : 'pt-1 border-t border-zinc-100 dark:border-zinc-800/80'} space-y-2.5`}>
-                  <div className="flex items-center justify-between gap-2 px-1 pt-1">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari model (mis. Horus Auto, Qwen, Claude, GPT)..."
+                  className="h-9 w-full rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-8 pr-3 text-xs placeholder:text-zinc-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Scrollable Unified Models List */}
+            <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
+              {/* Horus Tiers Section */}
+              {!hideHorusTiers && (activeTab === 'all' || activeTab === 'horus') && filteredHorusModels.length > 0 && (
+                <div className="space-y-2">
+                  {activeTab === 'all' && (
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Router Cerdas Horus
+                      </span>
+                    </div>
+                  )}
+                  <div className="space-y-2">
+                    {filteredHorusModels.map((spec, idx) => {
+                      const isSelected = selectedModel === spec.id;
+
+                      return (
+                        <motion.button
+                          key={spec.id}
+                          type="button"
+                          initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          transition={{
+                            delay: Math.min(idx * 0.03, 0.2),
+                            type: 'spring',
+                            stiffness: 360,
+                            damping: 24,
+                          }}
+                          whileHover={{ scale: 1.012, y: -1 }}
+                          whileTap={{ scale: 0.975 }}
+                          onClick={() => {
+                            onSelectModel(spec.id);
+                            onClose();
+                          }}
+                          className={`group relative flex min-h-[56px] w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
+                            isSelected
+                              ? `${spec.activeBorderClass} ${spec.activeBgClass}`
+                              : 'border-zinc-200/75 dark:border-zinc-800/90 bg-zinc-50/70 dark:bg-zinc-900/55 hover:bg-zinc-100/80 dark:hover:bg-zinc-900'
+                          }`}
+                        >
+                          {isSelected && (
+                            <motion.span
+                              layoutId={forceDark ? 'horus-sheet-active-outline-lab' : 'horus-sheet-active-outline'}
+                              transition={{ type: 'spring', stiffness: 400, damping: 26 }}
+                              className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/5 dark:ring-white/10"
+                            />
+                          )}
+
+
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <HorusModelWordmark
+                                name={spec.name}
+                                modelId={spec.id}
+                                className="text-[13.5px] font-semibold text-zinc-950 dark:text-white"
+                              />
+                              <AnimatePresence>
+                                {isSelected && (
+                                  <motion.span
+                                    initial={{ scale: 0.25, rotate: -40, opacity: 0 }}
+                                    animate={{ scale: 1, rotate: 0, opacity: 1 }}
+                                    exit={{ scale: 0.25, rotate: 40, opacity: 0 }}
+                                    transition={{ type: 'spring', stiffness: 480, damping: 20 }}
+                                    className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900"
+                                  >
+                                    <Check className="h-3 w-3" />
+                                  </motion.span>
+                                )}
+                              </AnimatePresence>
+                            </div>
+
+                            <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {spec.subtitle}
+                            </p>
+                          </div>
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Direct / Connected Models Section */}
+              {(activeTab === 'all' || activeTab === 'direct') && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-1">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                      Semua Model Akun &amp; API Key ({directModels.length}/{modelOptions.length})
+                      Model Langsung / Akun ({filteredDirectModels.length})
                     </span>
                     {onOpenProviders && (
                       <button
@@ -252,70 +392,22 @@ export function ModelPickerSheet({
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:underline"
                       >
                         <Cpu className="h-3 w-3" />
-                        Login Akun
+                        Kelola Provider
                       </button>
                     )}
                   </div>
 
-                  {/* Provider filter chips when multiple providers are connected */}
-                  {connectedProviders.length > 1 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setActiveProviderFilter('all')}
-                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                          activeProviderFilter === 'all'
-                            ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        Semua ({modelOptions.length})
-                      </button>
-                      {connectedProviders.map((prov) => {
-                        const active = activeProviderFilter === prov.id;
-                        return (
-                          <button
-                            key={prov.id}
-                            type="button"
-                            onClick={() => setActiveProviderFilter(prov.id)}
-                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                              active
-                                ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                            }`}
-                          >
-                            <BrandLogo brand={prov.brand} className="h-3 w-3" />
-                            <span>{prov.name}</span>
-                            <span className="opacity-70">({prov.count})</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {modelOptions.length > 6 && (
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Cari model (mis. GPT-6 Luna, Claude, Grok)..."
-                        className="h-9 w-full rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-8 pr-3 text-xs placeholder:text-zinc-400 focus:outline-none"
-                      />
-                    </div>
-                  )}
-
-                  {directModels.length === 0 ? (
+                  {filteredDirectModels.length === 0 ? (
                     <p className="py-4 text-center text-xs text-zinc-400">
                       Tidak ada model yang cocok dengan pencarian &ldquo;{searchQuery}&rdquo;.
                     </p>
                   ) : (
                     <div className="space-y-1.5">
-                      {directModels.map((opt, idx) => {
+                      {filteredDirectModels.map((opt, idx) => {
                         const key = `${opt.providerID}/${opt.modelID}`;
                         const isSelected = selectedModel === key;
                         const isLuna = opt.providerID === 'pollinations' && opt.modelID === 'openai-fast';
+                        const isQwenLocal = opt.providerID === 'local';
 
                         return (
                           <motion.button
@@ -324,7 +416,7 @@ export function ModelPickerSheet({
                             initial={{ opacity: 0, y: 12, scale: 0.96 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
                             transition={{
-                              delay: Math.min(idx * 0.025, 0.25),
+                              delay: Math.min(idx * 0.02, 0.2),
                               type: 'spring',
                               stiffness: 360,
                               damping: 24,
@@ -338,7 +430,7 @@ export function ModelPickerSheet({
                             className={`flex min-h-[56px] w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left transition-colors ${
                               isSelected
                                 ? 'border-sky-500/60 dark:border-sky-400/60 bg-sky-50/70 dark:bg-sky-950/30 shadow-xs'
-                                : isLuna
+                                : isLuna || isQwenLocal
                                   ? 'border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/35'
                                   : 'border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-900/45 hover:bg-zinc-100/70 dark:hover:bg-zinc-900'
                             }`}
@@ -381,27 +473,6 @@ export function ModelPickerSheet({
                         );
                       })}
                     </div>
-                  )}
-                </div>
-              )}
-
-              {hideHorusTiers && modelOptions.length === 0 && (
-                <div className="rounded-2xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50 dark:bg-zinc-900/50 p-5 text-center space-y-2">
-                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                    Belum ada model AI yang terhubung.
-                  </p>
-                  {onOpenProviders && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenProviders();
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-3.5 py-1.5 text-xs font-semibold text-white dark:text-zinc-900"
-                    >
-                      <Cpu className="h-3.5 w-3.5" />
-                      Hubungkan Provider
-                    </button>
                   )}
                 </div>
               )}
