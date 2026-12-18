@@ -16,9 +16,12 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.animation.OvershootInterpolator;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -42,11 +45,16 @@ final class VoiceMode {
     private final Runnable onClosed;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private LinearLayout card;
-    private WindowManager.LayoutParams cardParams;
+    private static int savedX = Integer.MIN_VALUE;
+    private static int savedY = Integer.MIN_VALUE;
+
+    private FrameLayout box;            // karakter yang melayang dan bisa digeser
+    private WindowManager.LayoutParams boxParams;
     private VoiceFace face;
-    private TextView caption;
-    private TextView hint;
+    private TextView bubble;            // gelembung ucapan di atas/bawah karakter
+    private WindowManager.LayoutParams bubbleParams;
+    private boolean bubbleShown;
+    private int size;
     private SpeechRecognizer recognizer;
     private TextToSpeech tts;
     private boolean ttsReady;
@@ -73,11 +81,11 @@ final class VoiceMode {
     }
 
     boolean isOpen() {
-        return card != null;
+        return box != null;
     }
 
     void open() {
-        if (card != null) return;
+        if (box != null) return;
         if (ContextCompat.checkSelfPermission(service, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             flash.accept("Izinkan mikrofon dulu");
             VoicePermissionActivity.ask(service, granted -> main.post(() -> {
@@ -100,93 +108,170 @@ final class VoiceMode {
     }
 
     private void build() {
-        card = new LinearLayout(service);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(px(18), px(10), px(18), px(14));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
-        bg.setCornerRadius(px(30));
-        bg.setStroke(px(1), 0x1A000000);
-        card.setBackground(bg);
-        card.setElevation(px(16));
+        size = px(190);
+        box = new FrameLayout(service);
+        face = new VoiceFace(service);
+        box.addView(face, new FrameLayout.LayoutParams(size, size));
 
-        LinearLayout head = new LinearLayout(service);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label("Horus · Suara", 13, 0xFF6B7280);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView close = label("✕", 18, 0xFF6B7280);
-        close.setPadding(px(14), px(6), px(4), px(6));
+        TextView close = label("✕", 13, 0xFFFFFFFF);
+        close.setGravity(Gravity.CENTER);
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setColor(0x66000000);
+        cbg.setShape(GradientDrawable.OVAL);
+        close.setBackground(cbg);
         close.setContentDescription("Tutup suara");
         close.setOnClickListener(v -> close());
-        head.addView(close);
-        card.addView(head, new LinearLayout.LayoutParams(-1, -2));
-
-        face = new VoiceFace(service);
-        face.setOnClickListener(v -> onFaceTap());
-        face.setContentDescription("Wajah asisten. Ketuk untuk bicara");
-        card.addView(face, new LinearLayout.LayoutParams(px(250), px(130)));
-
-        caption = label("", 15, 0xFF111827);
-        caption.setGravity(Gravity.CENTER);
-        caption.setMinLines(2);
-        caption.setMaxLines(4);
-        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        card.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-
-        hint = label("Ketuk wajahku untuk bicara atau menyela", 11, 0xFF9CA3AF);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
-        hp.topMargin = px(6);
-        card.addView(hint, hp);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(px(26), px(26), Gravity.TOP | Gravity.END);
+        cp.topMargin = px(14);
+        cp.rightMargin = px(14);
+        box.addView(close, cp);
 
         int sw = service.getResources().getDisplayMetrics().widthPixels;
-        cardParams = new WindowManager.LayoutParams(
-                Math.min(sw - px(24), px(420)), WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-        cardParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        cardParams.y = px(20);
-        windows.addView(card, cardParams);
-        card.setTranslationY(px(90));
-        card.setAlpha(0f);
-        card.animate().translationY(0).alpha(1f).setDuration(320).setInterpolator(new OvershootInterpolator(1.1f)).start();
+        int sh = service.getResources().getDisplayMetrics().heightPixels;
+        boxParams = new WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT);
+        boxParams.gravity = Gravity.TOP | Gravity.START;
+        boxParams.x = savedX != Integer.MIN_VALUE ? savedX : sw - size + px(10);
+        boxParams.y = savedY != Integer.MIN_VALUE ? savedY : (int) (sh * 0.5f);
+
+        final int slop = ViewConfiguration.get(service).getScaledTouchSlop();
+        face.setOnTouchListener(new View.OnTouchListener() {
+            private float downX, downY;
+            private int startX, startY;
+            private boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        startX = boxParams.x;
+                        startY = boxParams.y;
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downX;
+                        float dy = e.getRawY() - downY;
+                        if (!moved && Math.hypot(dx, dy) > slop) {
+                            moved = true;
+                            if (face != null) face.setGrabbed(true);
+                        }
+                        if (moved && box != null) {
+                            boxParams.x = (int) Math.max(-px(50), Math.min(sw - size + px(50), startX + dx));
+                            boxParams.y = (int) Math.max(-px(20), Math.min(sh - size + px(30), startY + dy));
+                            windows.updateViewLayout(box, boxParams);
+                            positionBubble();
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (moved) {
+                            if (face != null) face.setGrabbed(false);
+                            savedX = boxParams.x;
+                            savedY = boxParams.y;
+                        } else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                            if (face != null) face.poke();
+                            onFaceTap();
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+
+        windows.addView(box, boxParams);
+        box.setScaleX(0.2f);
+        box.setScaleY(0.2f);
+        box.setAlpha(0f);
+        box.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420).setInterpolator(new OvershootInterpolator(1.8f)).start();
     }
 
     // ---------- keadaan ----------
     void setState(int s) {
         state = s;
-        if (card == null) return;
+        if (box == null) return;
         face.setState(s);
-        boolean thinking = s == VoiceFace.THINKING;
-        // saat agent bekerja: kartu mengecil dan sentuhan menembus supaya tidak menghalangi layar
-        hint.setVisibility(thinking ? View.GONE : View.VISIBLE);
-        LinearLayout.LayoutParams fp = (LinearLayout.LayoutParams) face.getLayoutParams();
-        int want = px(thinking ? 84 : 130);
-        if (fp.height != want) {
-            fp.height = want;
-            face.setLayoutParams(fp);
-        }
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | (thinking ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
-        if (cardParams.flags != flags) {
-            cardParams.flags = flags;
-            windows.updateViewLayout(card, cardParams);
+        // saat agent bekerja sentuhan menembus karakter supaya tidak menghalangi layar
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | (s == VoiceFace.THINKING ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
+        if (boxParams.flags != flags) {
+            boxParams.flags = flags;
+            windows.updateViewLayout(box, boxParams);
         }
     }
 
+    /** Gelembung ucapan: di atas karakter kalau karakter di bawah layar, selain itu di bawahnya. */
     private void setCaption(String value) {
-        if (caption != null) caption.setText(value);
+        if (box == null) return;
+        if (value == null || value.trim().isEmpty()) {
+            hideBubble();
+            return;
+        }
+        if (bubble == null) {
+            bubble = label("", 14, 0xFF2B1608);
+            bubble.setMaxWidth(px(250));
+            bubble.setPadding(px(14), px(9), px(14), px(9));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xFFFFFFFF);
+            bg.setCornerRadius(px(18));
+            bg.setStroke(px(1), 0x22000000);
+            bubble.setBackground(bg);
+            bubble.setElevation(px(8));
+            bubbleParams = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            bubbleParams.gravity = Gravity.TOP | Gravity.START;
+        }
+        bubble.setText(value);
+        if (!bubbleShown) {
+            windows.addView(bubble, bubbleParams);
+            bubbleShown = true;
+            bubble.setAlpha(0f);
+            bubble.animate().alpha(1f).setDuration(160).start();
+        }
+        positionBubble();
+    }
+
+    private void positionBubble() {
+        if (!bubbleShown || bubble == null || box == null) return;
+        int sw = service.getResources().getDisplayMetrics().widthPixels;
+        int sh = service.getResources().getDisplayMetrics().heightPixels;
+        bubble.measure(View.MeasureSpec.makeMeasureSpec(px(250) + px(28), View.MeasureSpec.AT_MOST), View.MeasureSpec.UNSPECIFIED);
+        int bw = bubble.getMeasuredWidth();
+        int bh = bubble.getMeasuredHeight();
+        bubbleParams.x = Math.max(px(8), Math.min(sw - bw - px(8), boxParams.x + size / 2 - bw / 2));
+        boolean above = boxParams.y > sh * 0.45f;
+        bubbleParams.y = above ? boxParams.y + (int) (size * 0.1f) - bh - px(2) : boxParams.y + (int) (size * 0.93f);
+        try {
+            windows.updateViewLayout(bubble, bubbleParams);
+        } catch (Exception ignored) {
+            // belum terpasang
+        }
+    }
+
+    private void hideBubble() {
+        if (bubbleShown && bubble != null) {
+            try {
+                windows.removeView(bubble);
+            } catch (Exception ignored) {
+                // sudah terlepas
+            }
+        }
+        bubbleShown = false;
     }
 
     /** Label langkah agent ("Membuka WhatsApp") ditampilkan selama menunggu. */
     void step(String label) {
-        if (card != null && state == VoiceFace.THINKING && label != null && !label.isEmpty()) setCaption(label);
+        if (box != null && state == VoiceFace.THINKING && label != null && !label.isEmpty()) setCaption(label);
     }
 
     /** Agent selesai tanpa jawaban lisan (misalnya dihentikan). */
     void workDone() {
-        if (card != null && state == VoiceFace.THINKING) {
+        if (box != null && state == VoiceFace.THINKING) {
             face.express(VoiceFace.NEUTRAL, 0);
             setState(VoiceFace.IDLE);
             setCaption("Ketuk aku kalau mau bicara lagi");
@@ -230,7 +315,7 @@ final class VoiceMode {
     }
 
     private void listen() {
-        if (card == null) return;
+        if (box == null) return;
         stopListening();
         if (!SpeechRecognizer.isRecognitionAvailable(service)) {
             setState(VoiceFace.IDLE);
@@ -277,7 +362,7 @@ final class VoiceMode {
                 } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && silent < 2) {
                     silent++;
                     main.postDelayed(() -> {
-                        if (my == gen && card != null) listen();
+                        if (my == gen && box != null) listen();
                     }, 600);
                 } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     setState(VoiceFace.IDLE);
@@ -329,7 +414,7 @@ final class VoiceMode {
         setState(VoiceFace.THINKING);
         face.express(VoiceFace.FOCUSED, 0);
         main.postDelayed(() -> {
-            if (card != null && state == VoiceFace.THINKING) setCaption(PhoneAgentService.pick(new String[] {"Hmm, bentar ya…", "Oke, kucek dulu…", "Sebentar, kupikirin…"}));
+            if (box != null && state == VoiceFace.THINKING) setCaption(PhoneAgentService.pick(new String[] {"Hmm, bentar ya…", "Oke, kucek dulu…", "Sebentar, kupikirin…"}));
         }, 700);
         send.accept(text);
     }
@@ -353,7 +438,7 @@ final class VoiceMode {
                 @Override
                 public void onStart(String id) {
                     main.post(() -> {
-                        if (card != null && isCurrent(id)) setState(VoiceFace.SPEAKING);
+                        if (box != null && isCurrent(id)) setState(VoiceFace.SPEAKING);
                     });
                 }
 
@@ -409,7 +494,7 @@ final class VoiceMode {
     private void finished(String id) {
         if (id == null || !id.endsWith("_L")) return;
         main.post(() -> {
-            if (card != null && isCurrent(id)) {
+            if (box != null && isCurrent(id)) {
                 silent = 0;
                 listen();
             }
@@ -445,7 +530,7 @@ final class VoiceMode {
 
     /** Dipanggil agent: ucapkan jawaban/pertanyaan, lalu otomatis mendengar lagi. */
     void say(String text) {
-        if (card == null) return;
+        if (box == null) return;
         final int my = ++gen;
         stopListening();
         setState(VoiceFace.SPEAKING);
@@ -458,7 +543,7 @@ final class VoiceMode {
         String clean = forSpeech(text);
         if (clean.isEmpty()) {
             main.postDelayed(() -> {
-                if (my == gen && card != null) listen();
+                if (my == gen && box != null) listen();
             }, 800);
             return;
         }
@@ -472,7 +557,7 @@ final class VoiceMode {
                 flash.accept("Suara Indonesia belum terpasang. Cek Pengaturan > Teks-ke-ucapan.");
             }
             main.postDelayed(() -> {
-                if (my == gen && card != null) listen();
+                if (my == gen && box != null) listen();
             }, 2500);
             return;
         }
@@ -499,7 +584,7 @@ final class VoiceMode {
     }
 
     void close() {
-        if (card == null) return;
+        if (box == null) return;
         gen++;
         stopListening();
         if (tts != null) {
@@ -513,12 +598,11 @@ final class VoiceMode {
         }
         ttsReady = false;
         pendingSay = null;
-        final View c = card;
-        card = null;
+        hideBubble();
+        final View c = box;
+        box = null;
         face = null;
-        caption = null;
-        hint = null;
-        c.animate().alpha(0f).translationY(px(60)).setDuration(180).withEndAction(() -> {
+        c.animate().alpha(0f).scaleX(0.2f).scaleY(0.2f).setDuration(220).withEndAction(() -> {
             try {
                 windows.removeView(c);
             } catch (Exception ignored) {
@@ -530,7 +614,7 @@ final class VoiceMode {
 
     /** Hanya untuk uji di emulator. */
     void debug(String what) {
-        if (card == null) return;
+        if (box == null) return;
         switch (what) {
             case "happy": case "excited": case "surprised": case "sad": case "curious": case "focused": case "wink": case "love":
                 face.express(VoiceFace.emotionOf(what), 0); break;
