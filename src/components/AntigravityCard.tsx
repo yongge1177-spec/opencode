@@ -7,6 +7,7 @@ interface AgyStatus {
   installing: boolean;
   version: string;
   error: string;
+  log?: string;
   signedIn: boolean | null;
   signInDetail: string;
 }
@@ -123,15 +124,28 @@ export function AntigravityCard({ onConnected }: { onConnected: () => void }) {
           ) : (
             <>
               <div>{status.error ? `Pemasangan gagal: ${status.error}` : 'agy belum terpasang di server.'}</div>
+              {status.log && (
+                <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-100 dark:bg-zinc-800 p-2 text-[10px] leading-snug text-zinc-600 dark:text-zinc-300">
+                  {status.log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').slice(-700)}
+                </pre>
+              )}
               <button
                 type="button"
+                disabled={busy}
                 onClick={async () => {
-                  await fetch('/api/antigravity/install', { method: 'POST' });
+                  setBusy(true);
+                  try {
+                    await fetch('/api/antigravity/install', { method: 'POST' });
+                    await new Promise((r) => setTimeout(r, 1200));
+                  } catch {
+                    setError('Server tidak terjangkau.');
+                  }
+                  setBusy(false);
                   void load(false);
                 }}
-                className="min-h-[40px] rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900"
+                className="min-h-[44px] rounded-full bg-zinc-900 dark:bg-white px-5 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
               >
-                Pasang sekarang
+                {busy ? 'Memasang…' : 'Pasang sekarang'}
               </button>
             </>
           )}

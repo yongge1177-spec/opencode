@@ -15,8 +15,33 @@ let installing = false;
 let lastError = '';
 let installLog = '';
 
+let foundBin = '';
+
+/** Lokasi yang mungkin dipakai installer (HOME di Railway bisa beda dari yang diduga). */
+function agyCandidates(): string[] {
+  const home = os.homedir();
+  return [
+    AGY_BIN,
+    foundBin,
+    path.join(process.env.HOME || home, '.local', 'bin', 'agy'),
+    '/root/.local/bin/agy',
+    '/app/.local/bin/agy',
+    '/usr/local/bin/agy',
+    '/usr/bin/agy',
+    path.join(home, '.antigravity', 'bin', 'agy'),
+    path.join(home, 'bin', 'agy'),
+  ].filter(Boolean);
+}
+
 export function agyPath(): string | null {
-  return fs.existsSync(AGY_BIN) ? AGY_BIN : null;
+  for (const c of agyCandidates()) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      /* lanjut */
+    }
+  }
+  return null;
 }
 
 function agyVersion(bin: string): Promise<string> {
@@ -37,7 +62,7 @@ export function ensureAgy(): Promise<void> {
     const child = spawn('bash', ['-lc', INSTALL_CMD], { stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), 240000);
     const keep = (d: Buffer) => {
-      installLog = (installLog + d.toString()).slice(-1500);
+      installLog = (installLog + d.toString()).slice(-4000);
     };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
@@ -47,7 +72,13 @@ export function ensureAgy(): Promise<void> {
     child.on('close', (code) => {
       clearTimeout(timer);
       installing = false;
-      if (!agyPath()) lastError = lastError || `Instalasi berhenti dengan kode ${code}`;
+      // Installer menulis "installed successfully at <path>" — pakai path itu kalau ada.
+      const m = installLog.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').match(/installed successfully at\s+(\S+)/i);
+      if (m && fs.existsSync(m[1])) foundBin = m[1];
+      if (!agyPath()) {
+        const tail = installLog.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '').trim().split('\n').slice(-4).join(' | ');
+        lastError = lastError || `Instalasi selesai (kode ${code}) tapi file agy tidak ditemukan. ${tail}`.slice(0, 400);
+      }
       console.log(agyPath() ? '[antigravity] agy terpasang' : `[antigravity] gagal memasang: ${lastError}`);
       resolve();
     });
