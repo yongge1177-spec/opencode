@@ -455,8 +455,11 @@ final class AgentOverlay {
                     service.setGeminiKey(key);
                     flash("Menguji kunci…");
                     service.checkKey((ok, message) -> {
-                        if (!ok) service.setGeminiKey("");
-                        flash(ok ? "✓ " + message : "✕ " + message);
+                        // Kunci hanya dibuang kalau Google benar-benar menolaknya. Gangguan jaringan atau
+                        // "terlalu sering" tidak boleh menghapus kunci yang sudah dimasukkan.
+                        boolean rejected = !ok && message != null && message.contains("ditolak");
+                        if (rejected) service.setGeminiKey("");
+                        flash(ok ? "✓ " + message : rejected ? "✕ " + message : "Kunci tersimpan, tapi belum bisa diuji: " + message);
                         openModelPicker();
                     });
                 });
