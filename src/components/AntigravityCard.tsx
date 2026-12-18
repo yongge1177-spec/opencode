@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, ExternalLink, Loader2, LogIn } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 interface AgyStatus {
   installed: boolean;
@@ -95,7 +96,8 @@ export function AntigravityCard({ onConnected }: { onConnected: () => void }) {
   return (
     <div className="rounded-3xl border border-zinc-200/90 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+        <BrandLogo brand="antigravity" className="mt-0.5 h-6 w-6 shrink-0" />
+        <div className="min-w-0 flex-1">
           <div className="font-display text-[15px] font-semibold text-zinc-950 dark:text-white">Antigravity (agy)</div>
           <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
             Masuk dengan akun Google, lalu pakai sebagai model di chat. Jatahnya ikut akun Google-mu.

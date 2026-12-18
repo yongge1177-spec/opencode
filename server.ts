@@ -60,6 +60,15 @@ import {
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
 import { runAntigravityInteraction } from './horus-antigravity.ts';
+import {
+  agyChatHandler,
+  agyModelsHandler,
+  agyStatus,
+  cancelAgyLogin,
+  ensureAgy,
+  startAgyLogin,
+  submitAgyCode,
+} from './horus-agy.ts';
 import { WhatsAppAgentService } from './horus-whatsapp.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -5222,6 +5231,37 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
+  // Antigravity CLI (agy) di server: login Google, status, dan jalur model untuk OpenCode.
+  app.get('/api/antigravity/status', async (req, res) => {
+    res.json(await agyStatus(req.query.check === '1'));
+  });
+
+  app.post('/api/antigravity/install', (_req, res) => {
+    void ensureAgy();
+    res.json({ started: true });
+  });
+
+  app.post('/api/antigravity/login/start', async (_req, res) => {
+    const result = await startAgyLogin();
+    res.status(result.error ? 502 : 200).json(result);
+  });
+
+  app.post('/api/antigravity/login/code', express.json({ limit: '20kb' }), async (req, res) => {
+    const result = await submitAgyCode(String(req.body?.code ?? ''));
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/antigravity/login/cancel', (_req, res) => {
+    cancelAgyLogin();
+    res.json({ ok: true });
+  });
+
+  // Jalur gaya OpenAI untuk OpenCode, hanya bisa dipanggil dari dalam server.
+  app.get('/api/agy/v1/models', agyModelsHandler);
+  app.post('/api/agy/v1/chat/completions', express.json({ limit: '8mb' }), (req, res) => {
+    void agyChatHandler(req, res, WORKSPACE_ROOT);
+  });
+
   app.post('/api/antigravity/run', jsonParser, async (req, res) => {
     try {
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -5773,6 +5813,7 @@ This archive contains your complete web application formatted for Android instal
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT} (10 OpenCode slots provisioned)`);
     console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
+    void ensureAgy();
     void ensureUpstreamReady(60000, 1).then((ready) => {
       if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${getOpencodePort(1)}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
     });

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { agyProviderConfig } from './horus-agy.ts';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -720,6 +721,7 @@ export class OpencodePoolManager {
           XDG_STATE_HOME: slot.xdgStateHome,
           XDG_CONFIG_HOME: slot.xdgConfigHome,
           OPENCODE_ENABLE_EXA: '1',
+          OPENCODE_CONFIG_CONTENT: agyProviderConfig(this.serverPort),
           HORUS_API_BASE: `http://127.0.0.1:${this.serverPort}`,
         },
         stdio: 'inherit',

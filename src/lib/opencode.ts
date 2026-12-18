@@ -167,8 +167,8 @@ function speedRank(modelID: string): number {
 }
 
 export function extractModelOptions(providerData: ProviderListResponse | null): ModelOption[] {
-  if (!providerData) return [LOCAL_QWEN_MODEL, ANTIGRAVITY_MODEL];
-  const options: ModelOption[] = [LOCAL_QWEN_MODEL, ANTIGRAVITY_MODEL];
+  if (!providerData) return [LOCAL_QWEN_MODEL];
+  const options: ModelOption[] = [LOCAL_QWEN_MODEL];
   const connectedSet = new Set(providerData.connected || []);
 
   for (const provider of providerData.all || []) {

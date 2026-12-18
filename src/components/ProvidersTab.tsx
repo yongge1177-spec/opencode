@@ -13,6 +13,7 @@ import {
 import type { User } from 'firebase/auth';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
 import { BrandLogo, detectProviderBrand } from './BrandLogo';
+import { AntigravityCard } from './AntigravityCard';
 
 interface ProvidersTabProps {
   providerData: ProviderListResponse | null;
@@ -69,11 +70,6 @@ interface OAuthCardMeta {
 }
 
 const CURATED_OAUTH_PROVIDERS: OAuthCardMeta[] = [
-  {
-    id: 'antigravity',
-    title: 'Google Antigravity (agy CLI)',
-    subtitle: 'Masuk dengan Akun Google via Firebase Auth untuk menjalankan remote sandbox CLI Antigravity di cloud Google.',
-  },
   {
     id: 'opencode',
     title: 'OpenCode Console',
@@ -583,6 +579,7 @@ export function ProvidersTab({
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <AntigravityCard onConnected={onProvidersUpdated} />
       {/* Feedback Banners */}
       <AnimatePresence>
         {oauthMessage && (
