@@ -211,6 +211,12 @@ public class PhoneAgentService extends AccessibilityService {
         return working;
     }
 
+    private static final String[] DONE_LINES = {"Beres, sudah kukerjain.", "Sip, udah selesai ya.", "Oke, udah beres nih.", "Done, udah kuurus."};
+
+    static String pick(String[] lines) {
+        return lines[(int) (Math.random() * lines.length)];
+    }
+
     boolean isWaitingReply() {
         return waitingReply;
     }
@@ -311,7 +317,7 @@ public class PhoneAgentService extends AccessibilityService {
                 String emotion = action.optString("emotion");
                 if (!emotion.isEmpty()) main.post(() -> overlay.voiceEmotion(emotion));
                 if (name.equals("done")) {
-                    finalText = action.optString("summary", note.isEmpty() ? "Selesai." : note);
+                    finalText = action.optString("summary", note.isEmpty() ? pick(DONE_LINES) : note);
                     break;
                 }
                 if (name.equals("ask")) {

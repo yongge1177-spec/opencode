@@ -239,7 +239,7 @@ final class VoiceMode {
         }
         final int my = ++gen;
         setState(VoiceFace.LISTENING);
-        setCaption("Aku dengarkan…");
+        setCaption(PhoneAgentService.pick(new String[] {"Aku dengerin…", "Iya, kenapa?", "Ngomong aja, aku dengerin."}));
         recognizer = SpeechRecognizer.createSpeechRecognizer(service);
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle params) { }
@@ -319,17 +319,17 @@ final class VoiceMode {
         String low = text.toLowerCase(Locale.ROOT);
         if (low.matches(".*\\b(berhenti|stop|batalkan|batal)\\b.*")) {
             if (service.isWorking()) service.stopTask();
-            say("Oke, aku berhenti.");
+            say(PhoneAgentService.pick(new String[] {"Oke, aku berhenti.", "Siap, kuhentikan.", "Oke, stop dulu ya."}));
             return;
         }
         if (service.isWorking() && !service.isWaitingReply()) {
-            say("Sebentar ya, aku masih bekerja.");
+            say(PhoneAgentService.pick(new String[] {"Sebentar ya, aku masih ngerjain yang tadi.", "Tunggu dulu ya, belum kelar nih.", "Bentar, yang tadi masih jalan."}));
             return;
         }
         setState(VoiceFace.THINKING);
         face.express(VoiceFace.FOCUSED, 0);
         main.postDelayed(() -> {
-            if (card != null && state == VoiceFace.THINKING) setCaption("Memikirkan…");
+            if (card != null && state == VoiceFace.THINKING) setCaption(PhoneAgentService.pick(new String[] {"Hmm, bentar ya…", "Oke, kucek dulu…", "Sebentar, kupikirin…"}));
         }, 700);
         send.accept(text);
     }
