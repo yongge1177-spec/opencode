@@ -58,6 +58,7 @@ final class AgentOverlay {
     private View scrim;
     private View modelPanel;
     private Runnable autoCollapse;
+    private VoiceMode voice;
     private View panel;
     private LinearLayout chatList;
     private ScrollView chatScroll;
@@ -286,11 +287,11 @@ final class AgentOverlay {
             closeMenu();
             service.captureScreen();
         });
-        View model = menuPill(R.drawable.ic_model, "Model · " + service.modelLabel(), 0xFF7C3AED, () -> {
+        View talk = menuPill(R.drawable.ic_mic, "Bicara", 0xFFEC4899, () -> {
             closeMenu();
-            openModelPicker();
+            openVoice();
         });
-        View[] items = {shot, model, chat}; // dari yang terdekat ke ikon
+        View[] items = {shot, talk, chat}; // dari yang terdekat ke ikon
         int step = px(58) + px(10);
         for (int i = 0; i < items.length; i++) {
             View item = items[i];
@@ -736,9 +737,44 @@ final class AgentOverlay {
     }
 
     // ---------- status saat bekerja ----------
+    // ---------- mode suara ----------
+    void openVoice() {
+        closeMenu();
+        if (voice == null) {
+            voice = new VoiceMode(service, windows, dp, this::flash, text -> {
+                addMessage(true, text);
+                service.submit(text);
+            }, () -> voice = null);
+        }
+        voice.open();
+    }
+
+    void voiceEmotion(String name) {
+        if (voice != null) voice.emotion(name);
+    }
+
+    boolean voiceActive() {
+        return voice != null && voice.isOpen();
+    }
+
+    void voiceSay(String text) {
+        if (voice != null) voice.say(text);
+    }
+
+    /** Hanya untuk uji di emulator. */
+    void debugVoice(String what) {
+        if (what.equals("open")) openVoice();
+        else if (what.startsWith("level")) { if (voice != null) voice.debugLevel(0.8f); }
+        else if (voice != null) voice.debug(what);
+    }
+
     void setWorking(boolean on, String label) {
         working = on;
         if (bubble == null) return;
+        if (voice != null) {
+            if (on) voice.step(label);
+            else voice.workDone();
+        }
         ring.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
         ring.animate().cancel();
         if (on) {
@@ -874,6 +910,7 @@ final class AgentOverlay {
 
     void destroy() {
         setWorking(false, "");
+        if (voice != null) voice.close();
         closeMenu();
         closeModelPicker();
         closePanel();
