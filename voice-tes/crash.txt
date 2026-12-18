@@ -1,0 +1,15 @@
+--------- beginning of main
+12-18 10:38:20.436  1836  1836 I HorusTest: service=true
+12-18 10:38:27.074  1836  1836 I HorusTest: service=true
+12-18 10:38:31.604  1836  1836 I HorusTest: service=true
+12-18 10:38:36.471  1836  1836 I HorusTest: service=true
+12-18 10:38:40.717  1836  1836 I HorusTest: service=true
+12-18 10:38:59.407  1836  1836 I HorusTest: service=true
+12-18 10:39:03.993  1836  1836 I HorusTest: service=true
+12-18 10:39:08.422  1836  1836 I HorusTest: service=true
+12-18 10:39:12.840  1836  1836 I HorusTest: service=true
+12-18 10:39:17.219  1836  1836 I HorusTest: service=true
+12-18 10:39:21.737  1836  1836 I HorusTest: service=true
+12-18 10:39:26.110  1836  1836 I HorusTest: service=true
+12-18 10:39:30.540  1836  1836 I HorusTest: service=true
+12-18 10:39:35.180  1836  1836 I HorusTest: service=true
