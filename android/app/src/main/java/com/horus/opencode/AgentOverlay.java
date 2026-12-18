@@ -40,7 +40,7 @@ import java.util.function.Consumer;
 
 /** Semua tampilan melayang: ikon Horus, menu, panel chat, status, dan titik sentuhan. */
 final class AgentOverlay {
-    private static final int BLUE = 0xFF2F7BF6;
+    private static final int BLUE = 0xFFF94D3B;
     private static final int INK = 0xFF111827;
 
     private final PhoneAgentService service;
@@ -52,6 +52,7 @@ final class AgentOverlay {
 
     private FrameLayout bubble;
     private Ring ring;
+    private VoiceFace miniFace;
     private ObjectAnimator breathe;
     private WindowManager.LayoutParams bubbleAt;
     private final List<View> menuItems = new ArrayList<>();
@@ -144,21 +145,17 @@ final class AgentOverlay {
         bubble = new FrameLayout(service);
         ring = new Ring(service);
         ring.setVisibility(View.INVISIBLE);
-        bubble.addView(ring, new FrameLayout.LayoutParams(px(64), px(64)));
+        bubble.addView(ring, new FrameLayout.LayoutParams(px(94), px(62)));
 
-        ImageView icon = new ImageView(service);
-        icon.setImageResource(R.drawable.horus_mascot_vector);
-        icon.setPadding(px(9), px(9), px(9), px(9));
-        GradientDrawable white = shape(Color.WHITE, 999);
-        white.setStroke(px(1), 0x22000000);
-        icon.setBackground(white);
-        icon.setElevation(px(8));
-        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(px(52), px(52), Gravity.CENTER);
-        bubble.addView(icon, middle);
+        miniFace = new VoiceFace(service);
+        miniFace.setState(VoiceFace.IDLE);
+        miniFace.express(VoiceFace.HAPPY, 0);
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(px(92), px(58), Gravity.CENTER);
+        bubble.addView(miniFace, middle);
         bubble.setContentDescription("Horus");
 
-        bubbleAt = params(px(64), px(64), PASSIVE);
-        bubbleAt.x = service.getResources().getDisplayMetrics().widthPixels - px(70);
+        bubbleAt = params(px(94), px(62), PASSIVE);
+        bubbleAt.x = service.getResources().getDisplayMetrics().widthPixels - px(100);
         bubbleAt.y = service.getResources().getDisplayMetrics().heightPixels / 3;
 
         bubble.setOnTouchListener(new View.OnTouchListener() {
@@ -174,7 +171,7 @@ final class AgentOverlay {
                     startX = bubbleAt.x;
                     startY = bubbleAt.y;
                     moved = false;
-                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(80).start();
+                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start();
                 } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
                     if (Math.abs(dx) + Math.abs(dy) > ViewConfiguration.get(service).getScaledTouchSlop()) moved = true;
@@ -193,32 +190,17 @@ final class AgentOverlay {
             }
         });
         windows.addView(bubble, bubbleAt);
-        pop(icon);
-        main.postDelayed(() -> {
-            if (bubble == null) return;
-            android.animation.PropertyValuesHolder sx = android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.08f);
-            android.animation.PropertyValuesHolder sy = android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.08f);
-            ObjectAnimator pulse = ObjectAnimator.ofPropertyValuesHolder(icon, sx, sy);
-            pulse.setDuration(1100);
-            pulse.setRepeatCount(ValueAnimator.INFINITE);
-            pulse.setRepeatMode(ValueAnimator.REVERSE);
-            pulse.start();
-        }, 500);
-        breathe = ObjectAnimator.ofFloat(icon, "translationY", 0f, -px(3));
-        breathe.setDuration(1600);
-        breathe.setRepeatCount(ValueAnimator.INFINITE);
-        breathe.setRepeatMode(ValueAnimator.REVERSE);
-        breathe.start();
+        pop(miniFace);
     }
 
     private boolean onLeft() {
-        return bubbleAt.x + px(32) < service.getResources().getDisplayMetrics().widthPixels / 2;
+        return bubbleAt.x + px(47) < service.getResources().getDisplayMetrics().widthPixels / 2;
     }
 
-    /** Menempel di tepi layar, bulat penuh dan tetap kelihatan. */
+    /** Menempel di tepi layar sebagai karakter asisten langsung. */
     private void snapToEdge() {
         int width = service.getResources().getDisplayMetrics().widthPixels;
-        slideTo(onLeft() ? px(6) : width - px(70), 320);
+        slideTo(onLeft() ? px(6) : width - px(100), 320);
     }
 
     private void slideTo(int target, long ms) {
@@ -287,7 +269,7 @@ final class AgentOverlay {
             closeMenu();
             service.captureScreen();
         });
-        View talk = menuPill(R.drawable.ic_mic, "Bicara", 0xFFEC4899, () -> {
+        View talk = menuPill(R.drawable.ic_mic, "Bicara", 0xFFF94D3B, () -> {
             closeMenu();
             openVoice();
         });
@@ -319,161 +301,9 @@ final class AgentOverlay {
         main.postDelayed(autoCollapse, 8000);
     }
 
-    private void modelRows(LinearLayout list, JSONArray options) {
-        list.removeAllViews();
-        String current = service.model();
-        for (int i = 0; i < options.length(); i++) {
-            JSONObject o = options.optJSONObject(i);
-            if (o == null) continue;
-            String id = o.optString("id");
-            boolean enabled = o.optBoolean("enabled", true);
-            boolean selected = id.equals(current);
-            LinearLayout row = new LinearLayout(service);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(px(10), px(10), px(10), px(10));
-            row.setBackground(shape(selected ? 0xFFEAF2FF : 0xFFF7F8FA, 16));
-            row.setAlpha(enabled ? 1f : 0.5f);
-            TextView mark = text(selected ? "◉" : "○", 18, selected ? BLUE : 0xFF9CA3AF);
-            row.addView(mark);
-            LinearLayout words = new LinearLayout(service);
-            words.setOrientation(LinearLayout.VERTICAL);
-            TextView name = text(o.optString("label"), 15, INK);
-            name.setTypeface(Typeface.DEFAULT_BOLD);
-            words.addView(name);
-            words.addView(text(o.optString("note"), 12, 0xFF6B7280));
-            LinearLayout.LayoutParams wordsAt = new LinearLayout.LayoutParams(0, -2, 1f);
-            wordsAt.leftMargin = px(12);
-            row.addView(words, wordsAt);
-            row.setOnClickListener(v -> {
-                if (!enabled) {
-                    Toast.makeText(service, o.optString("note"), Toast.LENGTH_LONG).show();
-                    return;
-                }
-                service.setModel(id);
-                Toast.makeText(service, "Model: " + service.modelLabel(), Toast.LENGTH_SHORT).show();
-                closeModelPicker();
-            });
-            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-1, -2);
-            at.topMargin = px(8);
-            list.addView(row, at);
-        }
-    }
-
+    // Model Gemini sudah tertanam langsung di server — tidak perlu pemilih model atau input API key di overlay.
     void openModelPicker() {
-        closeModelPicker();
-        LinearLayout card = new LinearLayout(service);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(px(16), px(14), px(16), px(16));
-        GradientDrawable white = shape(Color.WHITE, 26);
-        white.setStroke(px(1), 0x1A000000);
-        card.setBackground(white);
-        card.setElevation(px(16));
-
-        LinearLayout head = new LinearLayout(service);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Pilih model AI", 17, INK);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView close = text("✕", 18, 0xFF6B7280);
-        close.setPadding(px(10), px(4), px(4), px(4));
-        close.setContentDescription("Tutup");
-        close.setOnClickListener(v -> closeModelPicker());
-        head.addView(close);
-        card.addView(head);
-
-        LinearLayout list = new LinearLayout(service);
-        list.setOrientation(LinearLayout.VERTICAL);
-        card.addView(list, new LinearLayout.LayoutParams(-1, -2));
-
-        JSONArray fallback = new JSONArray();
-        try {
-            fallback.put(new JSONObject().put("id", "auto").put("label", "Otomatis").put("note", "Gemini kalau aktif, cadangan model gratis"));
-            fallback.put(new JSONObject().put("id", "gemini-flash").put("label", "Gemini Flash").put("note", "Cepat dan hemat"));
-            fallback.put(new JSONObject().put("id", "gemini-pro").put("label", "Gemini Pro").put("note", "Lebih pintar, lebih lambat"));
-            fallback.put(new JSONObject().put("id", "opencode-free").put("label", "Model gratis").put("note", "Gratis, sering kena batas"));
-        } catch (Exception ignored) {
-        }
-        modelRows(list, fallback);
-        service.fetchModels(options -> {
-            if (modelPanel != null) modelRows(list, options);
-        });
-
-        // kunci Gemini diisi di sini, disimpan di HP ini saja
-        LinearLayout keyRow = new LinearLayout(service);
-        keyRow.setGravity(Gravity.CENTER_VERTICAL);
-        keyRow.setPadding(px(12), px(10), px(12), px(10));
-        keyRow.setBackground(shape(0xFFF3EEFF, 16));
-        LinearLayout keyWords = new LinearLayout(service);
-        keyWords.setOrientation(LinearLayout.VERTICAL);
-        TextView keyTitle = text("Kunci API Gemini", 14, INK);
-        keyTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        keyWords.addView(keyTitle);
-        String saved = service.maskedKey();
-        keyWords.addView(text(saved.isEmpty() ? "Belum diisi · tap untuk mengisi" : "Tersimpan " + saved + " · tap untuk mengganti", 12, 0xFF6B7280));
-        keyRow.addView(keyWords, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView keyIcon = text("🔑", 18, INK);
-        keyRow.addView(keyIcon);
-        keyRow.setOnClickListener(v -> {
-            closeModelPicker();
-            askGeminiKey();
-        });
-        LinearLayout.LayoutParams keyAt = new LinearLayout.LayoutParams(-1, -2);
-        keyAt.topMargin = px(12);
-        card.addView(keyRow, keyAt);
-
-        int width = service.getResources().getDisplayMetrics().widthPixels;
-        WindowManager.LayoutParams p = params(width - px(32), WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
-        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        p.y = px(28);
-        modelPanel = card;
-        windows.addView(card, p);
-        card.setTranslationY(px(60));
-        card.setAlpha(0f);
-        card.animate().translationY(0).alpha(1f).setDuration(260).setInterpolator(new OvershootInterpolator(1.1f)).start();
-    }
-
-    private void askGeminiKey() {
-        EditText input = new EditText(service);
-        input.setHint("Tempel kunci di sini");
-        input.setSingleLine(true);
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout box = new LinearLayout(service);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(px(20), px(8), px(20), 0);
-        TextView help = text("Buat kunci gratis di aistudio.google.com/apikey lalu tempel di sini. Kunci disimpan di HP ini dan dikirim ke server Horus lewat HTTPS hanya saat Horus bekerja. Isi layar yang dikirim ke Gemini bisa dipakai Google untuk meningkatkan produknya di jalur gratis.", 12, 0xFF6B7280);
-        box.addView(help);
-        box.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog.Builder builder = new AlertDialog.Builder(service, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle("Kunci API Gemini")
-                .setView(box)
-                .setNegativeButton("Batal", null)
-                .setPositiveButton("Simpan & tes", (d, w) -> {
-                    String key = input.getText().toString().trim();
-                    if (key.isEmpty()) {
-                        flash("Kunci kosong");
-                        return;
-                    }
-                    service.setGeminiKey(key);
-                    flash("Menguji kunci…");
-                    service.checkKey((ok, message) -> {
-                        // Kunci hanya dibuang kalau Google benar-benar menolaknya. Gangguan jaringan atau
-                        // "terlalu sering" tidak boleh menghapus kunci yang sudah dimasukkan.
-                        boolean rejected = !ok && message != null && message.contains("ditolak");
-                        if (rejected) service.setGeminiKey("");
-                        flash(ok ? "✓ " + message : rejected ? "✕ " + message : "Kunci tersimpan, tapi belum bisa diuji: " + message);
-                        openModelPicker();
-                    });
-                });
-        if (!service.geminiKey().isEmpty()) {
-            builder.setNeutralButton("Hapus kunci", (d, w) -> {
-                service.setGeminiKey("");
-                flash("Kunci dihapus");
-                openModelPicker();
-            });
-        }
-        AlertDialog dialog = builder.create();
-        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-        dialog.show();
+        flash("Gemini sudah aktif otomatis dengan limit reset berkala");
     }
 
     void closeModelPicker() {
@@ -534,12 +364,8 @@ final class AgentOverlay {
             flash(on ? "Kendali layar ON" : "Kendali layar OFF: Horus cuma membaca");
         });
         head.addView(control);
-        TextView gear = text("  ⚙  ", 19, 0xFF6B7280);
-        gear.setContentDescription("Alamat server");
-        gear.setOnClickListener(v -> askServer());
-        head.addView(gear);
         TextView close = text("✕", 19, 0xFF6B7280);
-        close.setPadding(px(6), px(4), px(4), px(4));
+        close.setPadding(px(12), px(4), px(4), px(4));
         close.setContentDescription("Tutup");
         close.setOnClickListener(v -> closePanel());
         head.addView(close);
@@ -771,6 +597,7 @@ final class AgentOverlay {
     void setWorking(boolean on, String label) {
         working = on;
         if (bubble == null) return;
+        if (miniFace != null) miniFace.setState(on ? VoiceFace.THINKING : VoiceFace.IDLE);
         if (voice != null) {
             if (on) voice.step(label);
             else voice.workDone();

@@ -1,0 +1,895 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ExternalLink, Mic, MicOff, Send, X } from 'lucide-react';
+import {
+  HorusLivingFace,
+  type HorusLivingFaceHandle,
+  type LivingFaceEmotion,
+  type LivingFaceState,
+} from './HorusLivingFace';
+
+interface TradePlan {
+  symbol: string;
+  trend: 'uptrend' | 'downtrend' | 'sideways' | 'unclear';
+  action: 'BUY' | 'SELL' | 'WAIT' | 'HOLD' | 'STOP_LOSS' | 'TAKE_PROFIT';
+  entry: string;
+  stopLoss: string;
+  takeProfit: string;
+  riskReward: string;
+  riskPercent: string;
+  timeframe: string;
+  rationale: string;
+  needsConfirm: boolean;
+}
+
+interface QuotaInfo {
+  limit: number;
+  used: number;
+  remaining: number;
+  resetAt: number;
+  windowMinutes: number;
+}
+
+interface WaAction {
+  to: string;
+  message: string;
+}
+
+interface FloatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  emotion?: LivingFaceEmotion;
+  openUrl?: string;
+  tradePlan?: TradePlan;
+  waAction?: WaAction;
+  waStatus?: 'sending' | 'sent' | 'failed' | 'cancelled';
+  waFallbackUrl?: string;
+  waError?: string;
+  confirmed?: 'yes' | 'no';
+  error?: boolean;
+}
+
+interface HorusFloatWidgetProps {
+  pageContext?: string;
+  initialOpen?: boolean;
+}
+
+function getClientId(): string {
+  try {
+    const key = 'horus-float-client-id';
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = `hf_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return 'hf_default';
+  }
+}
+
+function cleanSpeechText(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' tautan ')
+    .replace(/[*_#>`~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickIndonesianVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id') || v.lang.toLowerCase().startsWith('in'));
+  if (!idVoices.length) return null;
+  return idVoices.find((v) => /google|natural|neural/i.test(v.name)) || idVoices[0];
+}
+
+export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloatWidgetProps) {
+  const [open, setOpen] = useState(initialOpen);
+  const [controlEnabled, setControlEnabled] = useState(true);
+  const [faceState, setFaceState] = useState<LivingFaceState>('idle');
+  const [emotion, setEmotion] = useState<LivingFaceEmotion>('happy');
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [input, setInput] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
+  const [quota, setQuota] = useState<QuotaInfo | null>(null);
+  const [messages, setMessages] = useState<FloatMessage[]>([]);
+
+  // Draggable bubble position
+  const [bubblePos, setBubblePos] = useState<{ x: number; y: number }>(() => {
+    if (typeof window === 'undefined') return { x: 24, y: 160 };
+    return {
+      x: Math.max(12, window.innerWidth - 84),
+      y: Math.max(96, Math.min(window.innerHeight - 200, Math.round(window.innerHeight * 0.3))),
+    };
+  });
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const faceRef = useRef<HorusLivingFaceHandle | null>(null);
+  const miniFaceRef = useRef<HorusLivingFaceHandle | null>(null);
+  const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioRafRef = useRef<number>(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const emotionTimerRef = useRef<number | null>(null);
+  const speakFallbackTimerRef = useRef<number | null>(null);
+  const clientId = useMemo(() => getClientId(), []);
+
+  useEffect(() => {
+    const onResize = () => {
+      setBubblePos((prev) => ({
+        x: Math.max(10, Math.min(window.innerWidth - 78, prev.x > window.innerWidth / 2 ? window.innerWidth - 82 : 12)),
+        y: Math.max(72, Math.min(window.innerHeight - 120, prev.y)),
+      }));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, open, liveTranscript]);
+
+  const fetchQuota = useCallback(async () => {
+    try {
+      const res = await fetch('/api/float/status', {
+        headers: { 'x-horus-client': clientId },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { quota?: QuotaInfo };
+        if (data.quota) setQuota(data.quota);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, [clientId]);
+
+  useEffect(() => {
+    if (open) {
+      void fetchQuota();
+    }
+  }, [open, fetchQuota]);
+
+  const setTempEmotion = useCallback((next: LivingFaceEmotion, ms = 4500) => {
+    setEmotion(next);
+    faceRef.current?.pulsePop();
+    miniFaceRef.current?.pulsePop();
+    if (emotionTimerRef.current) window.clearTimeout(emotionTimerRef.current);
+    if (ms > 0 && next !== 'neutral') {
+      emotionTimerRef.current = window.setTimeout(() => {
+        setEmotion('neutral');
+      }, ms);
+    }
+  }, []);
+
+  const stopAudioMeter = useCallback(() => {
+    if (audioRafRef.current) {
+      cancelAnimationFrame(audioRafRef.current);
+      audioRafRef.current = 0;
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      audioStreamRef.current = null;
+    }
+  }, []);
+
+  const stopListening = useCallback(() => {
+    try {
+      recognitionRef.current?.abort();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    stopAudioMeter();
+    setLiveTranscript('');
+  }, [stopAudioMeter]);
+
+  const stopSpeaking = useCallback(() => {
+    if (speakFallbackTimerRef.current) {
+      window.clearInterval(speakFallbackTimerRef.current);
+      speakFallbackTimerRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopListening();
+      stopSpeaking();
+      if (emotionTimerRef.current) window.clearTimeout(emotionTimerRef.current);
+    };
+  }, [stopListening, stopSpeaking]);
+
+  // Voice is ALWAYS active automatically when Horus responds
+  const speakText = useCallback(
+    (rawText: string, emo: LivingFaceEmotion) => {
+      const text = cleanSpeechText(rawText);
+      setTempEmotion(emo, 5500);
+      if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        setFaceState('idle');
+        return;
+      }
+
+      stopSpeaking();
+      setFaceState('speaking');
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'id-ID';
+      utterance.rate = 1.05;
+      utterance.pitch = 1.08;
+      const idVoice = pickIndonesianVoice();
+      if (idVoice) utterance.voice = idVoice;
+
+      let boundaryFired = false;
+      utterance.onboundary = (ev) => {
+        if (ev.name === 'word') {
+          boundaryFired = true;
+          const rest = text.slice(ev.charIndex);
+          const match = rest.match(/^\S+/);
+          if (match) {
+            faceRef.current?.speakWord(match[0], 1.05);
+            miniFaceRef.current?.speakWord(match[0], 1.05);
+          }
+        }
+      };
+
+      const words = text.split(/\s+/).filter(Boolean);
+      let wi = 0;
+      speakFallbackTimerRef.current = window.setInterval(() => {
+        if (!boundaryFired && wi < words.length) {
+          faceRef.current?.speakWord(words[wi], 1.05);
+          miniFaceRef.current?.speakWord(words[wi], 1.05);
+          wi += 1;
+        }
+      }, 240);
+
+      utterance.onend = () => {
+        if (speakFallbackTimerRef.current) {
+          window.clearInterval(speakFallbackTimerRef.current);
+          speakFallbackTimerRef.current = null;
+        }
+        setFaceState('idle');
+      };
+      utterance.onerror = () => {
+        if (speakFallbackTimerRef.current) {
+          window.clearInterval(speakFallbackTimerRef.current);
+          speakFallbackTimerRef.current = null;
+        }
+        setFaceState('idle');
+      };
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [stopSpeaking, setTempEmotion],
+  );
+
+  const openExternalSafe = useCallback((url: string) => {
+    try {
+      const parsed = new URL(url);
+      const allowed = new Set(['https:', 'http:', 'tel:', 'sms:', 'mailto:']);
+      if (!allowed.has(parsed.protocol)) return;
+      const a = document.createElement('a');
+      a.href = parsed.toString();
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      // ignore invalid URL
+    }
+  }, []);
+
+  const sendMessage = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || isBusy) return;
+      stopListening();
+      stopSpeaking();
+
+      const userMsg: FloatMessage = {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        text,
+      };
+      setMessages((prev) => [...prev.slice(-30), userMsg]);
+      setInput('');
+      setIsBusy(true);
+      setFaceState('thinking');
+      setEmotion('focused');
+
+      try {
+        const historyPayload = messages.slice(-8).map((m) => ({
+          role: m.role,
+          text: m.text,
+        }));
+        const res = await fetch('/api/float/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-horus-client': clientId,
+          },
+          body: JSON.stringify({
+            message: text,
+            history: historyPayload,
+            pageContext,
+          }),
+        });
+        const data = (await res.json()) as {
+          reply?: string;
+          emotion?: LivingFaceEmotion;
+          openUrl?: string;
+          tradePlan?: TradePlan;
+          waAction?: WaAction;
+          quota?: QuotaInfo;
+          error?: string;
+        };
+
+        if (data.quota) setQuota(data.quota);
+
+        if (!res.ok) {
+          const errText = data.error || `Gagal terhubung ke Gemini (${res.status}).`;
+          setMessages((prev) => [
+            ...prev,
+            { id: `e_${Date.now()}`, role: 'assistant', text: errText, emotion: 'sad', error: true },
+          ]);
+          setFaceState('idle');
+          setTempEmotion('sad', 5000);
+          return;
+        }
+
+        const reply = data.reply || 'Siap!';
+        const emo: LivingFaceEmotion = data.emotion || (data.tradePlan ? 'trading' : 'happy');
+        const assistantMsg: FloatMessage = {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text: reply,
+          emotion: emo,
+          openUrl: controlEnabled ? data.openUrl : undefined,
+          tradePlan: data.tradePlan,
+          waAction: data.waAction,
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+        speakText(reply, emo);
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : 'Koneksi terputus.';
+        setMessages((prev) => [
+          ...prev,
+          { id: `e_${Date.now()}`, role: 'assistant', text: errText, emotion: 'sad', error: true },
+        ]);
+        setFaceState('idle');
+        setTempEmotion('sad', 5000);
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [clientId, controlEnabled, isBusy, messages, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking],
+  );
+
+  const startListening = useCallback(async () => {
+    stopSpeaking();
+    stopListening();
+
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      setTempEmotion('sad', 3000);
+      return;
+    }
+
+    setFaceState('listening');
+    setEmotion('curious');
+
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioStreamRef.current = stream;
+        const audioCtx = new AudioContext();
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const meter = () => {
+          if (!audioStreamRef.current) return;
+          analyser.getByteFrequencyData(bins);
+          let sum = 0;
+          for (let i = 0; i < bins.length; i++) sum += bins[i];
+          const avg = sum / bins.length / 110;
+          faceRef.current?.setAudioLevel(avg);
+          miniFaceRef.current?.setAudioLevel(avg);
+          audioRafRef.current = requestAnimationFrame(meter);
+        };
+        meter();
+      }
+    } catch {
+      // SpeechRecognition works without analyser
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'id-ID';
+      rec.interimResults = true;
+      rec.continuous = false;
+      let finalTranscript = '';
+
+      rec.onresult = (event: any) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) finalTranscript += piece;
+          else interim += piece;
+        }
+        setLiveTranscript((finalTranscript || interim).trim());
+      };
+
+      rec.onerror = () => {
+        stopAudioMeter();
+        setLiveTranscript('');
+        setFaceState('idle');
+      };
+
+      rec.onend = () => {
+        stopAudioMeter();
+        recognitionRef.current = null;
+        const spoken = finalTranscript.trim();
+        setLiveTranscript('');
+        if (spoken) {
+          void sendMessage(spoken);
+        } else {
+          setFaceState('idle');
+        }
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+    } catch {
+      stopAudioMeter();
+      setLiveTranscript('');
+      setFaceState('idle');
+    }
+  }, [sendMessage, setTempEmotion, stopAudioMeter, stopListening, stopSpeaking]);
+
+  const handleFaceClick = useCallback(() => {
+    if (faceState === 'speaking') {
+      stopSpeaking();
+      void startListening();
+    } else if (faceState === 'listening') {
+      stopListening();
+      setFaceState('idle');
+    } else if (faceState === 'idle') {
+      void startListening();
+    }
+  }, [faceState, startListening, stopListening, stopSpeaking]);
+
+  const handleConfirmTrade = useCallback(
+    (msgId: string, approved: boolean) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, confirmed: approved ? 'yes' : 'no' } : m)),
+      );
+      if (approved) {
+        const note = 'Oke, rencana dikonfirmasi. Eksekusi langsung di aplikasi tradingmu sesuai Entry, Stop Loss, dan Take Profit.';
+        setMessages((prev) => [...prev, { id: `tc_${Date.now()}`, role: 'assistant', text: note, emotion: 'happy' }]);
+        speakText(note, 'happy');
+      } else {
+        setTempEmotion('wink', 3000);
+      }
+    },
+    [setTempEmotion, speakText],
+  );
+
+  const handleCancelWa = useCallback(
+    (msgId: string) => {
+      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, waStatus: 'cancelled' } : m)));
+      setTempEmotion('wink', 2500);
+    },
+    [setTempEmotion],
+  );
+
+  const handleSendWa = useCallback(
+    async (msgId: string, waAction: WaAction) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, waStatus: 'sending', waError: undefined } : m)),
+      );
+      setFaceState('thinking');
+      setEmotion('focused');
+
+      try {
+        const res = await fetch('/api/float/wa-send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to: waAction.to, message: waAction.message }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          recipient?: string;
+          error?: string;
+          fallbackUrl?: string;
+        };
+
+        if (!res.ok || !data.ok) {
+          const errMsg = data.error || 'WhatsApp belum tersambung.';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === msgId
+                ? { ...m, waStatus: 'failed', waError: errMsg, waFallbackUrl: data.fallbackUrl }
+                : m,
+            ),
+          );
+          setFaceState('idle');
+          setTempEmotion('sad', 4000);
+          return;
+        }
+
+        const recipient = data.recipient || waAction.to;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msgId ? { ...m, waStatus: 'sent', waError: undefined } : m)),
+        );
+        speakText(`Pesan WA ke ${recipient} sudah terkirim di latar belakang.`, 'happy');
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Gagal mengirim pesan WA.';
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msgId ? { ...m, waStatus: 'failed', waError: errMsg } : m)),
+        );
+        setFaceState('idle');
+        setTempEmotion('sad', 4000);
+      }
+    },
+    [setTempEmotion, speakText],
+  );
+
+  // Draggable handlers for the floating bubble
+  const handleBubblePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: bubblePos.x,
+      origY: bubblePos.y,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 6) dragRef.current.moved = true;
+    if (dragRef.current.moved) {
+      setBubblePos({
+        x: Math.max(8, Math.min(window.innerWidth - 78, dragRef.current.origX + dx)),
+        y: Math.max(64, Math.min(window.innerHeight - 104, dragRef.current.origY + dy)),
+      });
+    }
+  };
+
+  const handleBubblePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const info = dragRef.current;
+    dragRef.current = null;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    if (!info) return;
+    if (info.moved) {
+      const snapRight = bubblePos.x + 34 > window.innerWidth / 2;
+      setBubblePos((prev) => ({
+        x: snapRight ? window.innerWidth - 82 : 12,
+        y: prev.y,
+      }));
+    } else {
+      setOpen((v) => !v);
+      setTempEmotion('happy', 3000);
+    }
+  };
+
+  const showLimitNotice = quota && quota.remaining <= 3;
+
+  return (
+    <>
+      {/* Draggable Living Assistant Directly (no icon box/frame!) */}
+      <motion.div
+        initial={{ scale: 0.6, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1, x: bubblePos.x, y: bubblePos.y }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+        onPointerDown={handleBubblePointerDown}
+        onPointerMove={handleBubblePointerMove}
+        onPointerUp={handleBubblePointerUp}
+        className="fixed left-0 top-0 z-[90] touch-none select-none cursor-grab active:cursor-grabbing"
+        title="Horus"
+      >
+        <HorusLivingFace
+          ref={miniFaceRef}
+          state={faceState}
+          emotion={emotion}
+          width={92}
+          height={58}
+          showTopDots
+          ariaLabel="Horus"
+        />
+      </motion.div>
+
+      {/* Clean Minimal Floating Chat Card (matches reference screenshot!) */}
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: 26, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+            className="fixed bottom-3 left-2.5 right-2.5 sm:left-auto sm:right-4 sm:w-[372px] z-[95] flex flex-col rounded-[28px] bg-white dark:bg-[#111520] border border-zinc-200/80 dark:border-zinc-800 shadow-[0_18px_56px_rgba(15,23,42,0.2)] overflow-hidden"
+          >
+            {/* Minimal Header: Horus + Gerak toggle + Close */}
+            <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
+              <span className="font-display text-[17px] font-bold tracking-tight text-zinc-900 dark:text-white">
+                Horus
+              </span>
+              <div className="flex items-center gap-3.5">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <span className="text-[14px] font-medium text-zinc-800 dark:text-zinc-200">
+                    Gerak
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={controlEnabled}
+                    onClick={() => setControlEnabled((v) => !v)}
+                    className={`relative inline-flex h-[24px] w-[44px] shrink-0 items-center rounded-full transition-colors ${
+                      controlEnabled ? 'bg-[#6D4C91]' : 'bg-zinc-300 dark:bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow transition-transform ${
+                        controlEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopListening();
+                    stopSpeaking();
+                    setOpen(false);
+                  }}
+                  aria-label="Tutup"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Clean Chat Body with Living Character Always Present */}
+            <div className="flex flex-col px-4 pb-2 pt-1 min-h-[240px] max-h-[50dvh] overflow-y-auto">
+              {/* Living Coral-Red Pill Character (tap to talk/interrupt!) */}
+              <div className="flex flex-col items-center justify-center py-2">
+                <HorusLivingFace
+                  ref={faceRef}
+                  state={faceState}
+                  emotion={emotion}
+                  width={186}
+                  height={102}
+                  showTopDots
+                  onClick={handleFaceClick}
+                  ariaLabel="Ketuk wajah Horus untuk bicara"
+                />
+                {liveTranscript && (
+                  <p className="mt-1 text-center text-[13px] font-medium text-zinc-600 dark:text-zinc-300 max-w-[90%]">
+                    “{liveTranscript}”
+                  </p>
+                )}
+              </div>
+
+              {/* Conversation Messages */}
+              {messages.length > 0 && (
+                <div className="mt-1 space-y-2 pb-1">
+                  {messages.map((m) => (
+                    <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+                      <div
+                        className={`max-w-[88%] rounded-[18px] px-3.5 py-2 text-[14px] leading-snug ${
+                          m.role === 'user'
+                            ? 'bg-[#0F172A] text-white dark:bg-white dark:text-zinc-900'
+                            : m.error
+                              ? 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                              : 'bg-[#F1F3F6] text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100'
+                        }`}
+                      >
+                        {m.text}
+                      </div>
+
+                      {m.openUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalSafe(m.openUrl!)}
+                          className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#F1F3F6] dark:bg-zinc-800 px-3 py-1 text-[12px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                        >
+                          <span>
+                            {m.openUrl.startsWith('tel:')
+                              ? 'Telepon'
+                              : m.openUrl.startsWith('sms:')
+                                ? 'Kirim SMS'
+                                : m.openUrl.startsWith('mailto:')
+                                  ? 'Buka Email'
+                                  : 'Buka tautan'}
+                          </span>
+                          <ExternalLink className="h-3 w-3 opacity-60" />
+                        </button>
+                      )}
+
+                      {m.waAction && (
+                        <div className="mt-1.5 w-full rounded-[16px] bg-[#F6F7F9] dark:bg-zinc-800/70 p-2.5 text-[12px] space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-zinc-900 dark:text-white truncate">
+                              WA ke {m.waAction.to}
+                            </span>
+                            {m.waStatus === 'sent' && (
+                              <span className="text-[11px] font-medium text-emerald-600 shrink-0">
+                                Terkirim
+                              </span>
+                            )}
+                            {m.waStatus === 'cancelled' && (
+                              <span className="text-[11px] text-zinc-400 shrink-0">Dibatalkan</span>
+                            )}
+                          </div>
+                          <p className="text-zinc-700 dark:text-zinc-200 leading-snug break-words">
+                            “{m.waAction.message}”
+                          </p>
+                          {m.waError && (
+                            <p className="text-[11px] text-red-600 dark:text-red-400 leading-snug">
+                              {m.waError}
+                            </p>
+                          )}
+                          {(!m.waStatus || m.waStatus === 'sending') && (
+                            <div className="flex justify-end gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={m.waStatus === 'sending'}
+                                onClick={() => handleCancelWa(m.id)}
+                                className="rounded-full bg-white dark:bg-zinc-700 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-50"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={m.waStatus === 'sending'}
+                                onClick={() => void handleSendWa(m.id, m.waAction!)}
+                                className="rounded-full bg-[#0F172A] dark:bg-white px-3 py-1 text-[11px] font-medium text-white dark:text-zinc-900 disabled:opacity-50"
+                              >
+                                {m.waStatus === 'sending' ? 'Mengirim…' : 'Kirim'}
+                              </button>
+                            </div>
+                          )}
+                          {m.waStatus === 'failed' && m.waFallbackUrl && (
+                            <div className="flex justify-end gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => openExternalSafe(m.waFallbackUrl!)}
+                                className="inline-flex items-center gap-1 rounded-full bg-[#0F172A] dark:bg-white px-3 py-1 text-[11px] font-medium text-white dark:text-zinc-900"
+                              >
+                                <span>Buka WA</span>
+                                <ExternalLink className="h-3 w-3 opacity-80" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {m.tradePlan && (
+                        <div className="mt-1.5 w-full rounded-[16px] bg-[#F6F7F9] dark:bg-zinc-800/70 p-2.5 text-[12px] space-y-1.5">
+                          <div className="flex items-center justify-between font-semibold text-zinc-900 dark:text-white">
+                            <span>{m.tradePlan.symbol} · {m.tradePlan.timeframe}</span>
+                            <span
+                              className={
+                                m.tradePlan.action === 'BUY' || m.tradePlan.action === 'TAKE_PROFIT'
+                                  ? 'text-emerald-600'
+                                  : m.tradePlan.action === 'SELL' || m.tradePlan.action === 'STOP_LOSS'
+                                    ? 'text-red-600'
+                                    : 'text-amber-600'
+                              }
+                            >
+                              {m.tradePlan.action} ({m.tradePlan.trend})
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5 tabular-nums text-[11px]">
+                            <div>
+                              <span className="text-zinc-400 block">Entry</span>
+                              <span className="font-medium text-zinc-900 dark:text-white">{m.tradePlan.entry}</span>
+                            </div>
+                            <div>
+                              <span className="text-zinc-400 block">SL</span>
+                              <span className="font-medium text-red-600">{m.tradePlan.stopLoss}</span>
+                            </div>
+                            <div>
+                              <span className="text-zinc-400 block">TP</span>
+                              <span className="font-medium text-emerald-600">{m.tradePlan.takeProfit}</span>
+                            </div>
+                          </div>
+                          {m.tradePlan.needsConfirm && !m.confirmed && (
+                            <div className="flex justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmTrade(m.id, false)}
+                                className="rounded-full bg-white dark:bg-zinc-700 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-200"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmTrade(m.id, true)}
+                                className="rounded-full bg-[#0F172A] dark:bg-white px-3 py-1 text-[11px] font-medium text-white dark:text-zinc-900"
+                              >
+                                Konfirmasi
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {isBusy && (
+                    <div className="text-[12.5px] text-zinc-400 px-1">Berpikir…</div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+              )}
+
+              {showLimitNotice && (
+                <p className="mt-auto pt-1 text-center text-[11px] text-zinc-400 tabular-nums">
+                  Sisa {quota.remaining}/{quota.limit} · reset otomatis
+                </p>
+              )}
+            </div>
+
+            {/* Clean Bottom Input Row (matches reference screenshot!) */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!input.trim()) return;
+                void sendMessage(input);
+              }}
+              className="flex items-center gap-2 px-3.5 pb-3.5 pt-1"
+            >
+              <div className="flex flex-1 min-w-0 items-center rounded-full bg-[#F1F3F6] dark:bg-zinc-800 pl-4 pr-1.5 py-1">
+                <input
+                  type="text"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Suruh Horus apa?"
+                  className="flex-1 min-w-0 bg-transparent py-2 text-[15px] text-zinc-900 dark:text-white placeholder:text-[#9CA3AF] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleFaceClick}
+                  aria-label="Bicara"
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+                    faceState === 'listening'
+                      ? 'bg-[#F94D3B] text-white'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-white'
+                  }`}
+                >
+                  {faceState === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={isBusy || !input.trim()}
+                aria-label="Kirim"
+                className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full bg-[#111827] dark:bg-white text-white dark:text-zinc-900 disabled:opacity-70 transition-transform active:scale-95"
+              >
+                <Send className="h-[18px] w-[18px] translate-x-[1px]" />
+              </button>
+            </form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}

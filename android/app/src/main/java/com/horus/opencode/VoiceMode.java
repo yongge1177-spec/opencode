@@ -435,6 +435,7 @@ final class VoiceMode {
     /** Tebak ekspresi dari isi kalimat kalau agent tidak menyebutnya. */
     private static int inferEmotion(String text) {
         String s = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        if (s.matches("(?s).*(buy|sell|stop loss|take profit|uptrend|downtrend|support|resistance|btc|xau|forex|saham).*")) return VoiceFace.TRADING;
         if (s.matches("(?s).*(maaf|gagal|tidak bisa|belum bisa|error|sayang sekali).*")) return VoiceFace.SAD;
         if (s.matches("(?s).*(wah|hebat|keren|luar biasa|mantap|asyik).*")) return VoiceFace.EXCITED;
         if (s.matches("(?s).*(sudah|selesai|berhasil|beres|oke|siap).*")) return VoiceFace.HAPPY;

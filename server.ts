@@ -48,14 +48,18 @@ import {
 import { runAI3DJob } from './horus-3d-ai.ts';
 import { buildApk } from './horus-apk.ts';
 import {
+  askFloatAssistant,
   askPhoneModel,
   buildPhonePrompt,
   checkGeminiKey,
   cleanGeminiKey,
+  consumeFloatQuota,
+  getFloatQuota,
   normalizePhoneModel,
   phoneModelInfo,
   phoneModelOptions,
   warmPhoneAgent,
+  type FloatHistoryItem,
 } from './horus-phone.ts';
 import { phoneWebRead, phoneWebSearch } from './horus-phone-web.ts';
 import { searchMedia } from './horus-media.ts';
@@ -845,13 +849,14 @@ function proxyToOpencode(
     );
 
     proxyReq.on('error', (err) => {
-      console.error(`[opencode-proxy:${slot.slug}] HTTP proxy error:`, err.message);
+      console.warn(`[opencode-proxy:${slot.slug}] HTTP proxy error (${err.message}) — recovering slot`);
       slot.upstreamReady = false;
+      void opencodePool.ensureSlotReady(slot.id, 5000).catch(() => {});
       if (!res.headersSent) {
-        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.writeHead(503, { 'Content-Type': 'application/json' });
       }
       if (!res.writableEnded) {
-        res.end(JSON.stringify({ error: `OpenCode (${slot.name}) upstream unavailable` }));
+        res.end(JSON.stringify({ error: `OpenCode (${slot.name}) reconnecting, please retry shortly.` }));
       }
     });
 
@@ -3104,41 +3109,141 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Otak agent HP: menerima isi layar, menjawab satu langkah. HP yang memulai dan menjalankan.
+  // Status & limit auto-reset untuk floating assistant Gemini tertanam.
+  app.get('/api/float/status', (req, res) => {
+    const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
+    res.json({
+      ready: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      quota: getFloatQuota(clientKey),
+    });
+  });
+
+  // Otak floating assistant langsung lewat Gemini server-side (tanpa API key user).
+  app.post('/api/float/chat', express.json({ limit: '100kb' }), async (req, res) => {
+    try {
+      const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
+      const { message, history, pageContext } = req.body || {};
+      if (typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+        return;
+      }
+
+      const { allowed, quota } = consumeFloatQuota(clientKey);
+      if (!allowed) {
+        const waitMin = Math.max(1, Math.ceil((quota.resetAt - Date.now()) / 60000));
+        res.status(429).json({
+          error: `Limit pemakaian float tercapai (${quota.limit}/${quota.windowMinutes}m). Otomatis reset dalam ${waitMin} menit.`,
+          quota,
+        });
+        return;
+      }
+
+      const cleanHistory: FloatHistoryItem[] = Array.isArray(history)
+        ? history
+            .slice(-8)
+            .filter(
+              (item): item is FloatHistoryItem =>
+                Boolean(item) &&
+                (item.role === 'user' || item.role === 'assistant') &&
+                typeof item.text === 'string' &&
+                item.text.trim().length > 0,
+            )
+            .map((item) => ({ role: item.role, text: item.text.slice(0, 500) }))
+        : [];
+
+      const safePageContext = typeof pageContext === 'string' ? pageContext.slice(0, 600) : undefined;
+      let result = await askFloatAssistant({
+        message: message.trim(),
+        history: cleanHistory,
+        pageContext: safePageContext,
+      });
+
+      let searchedQuery: string | undefined;
+      if (result.searchQuery) {
+        searchedQuery = result.searchQuery;
+        try {
+          const searchContext = await phoneWebSearch(result.searchQuery);
+          result = await askFloatAssistant({
+            message: message.trim(),
+            history: cleanHistory,
+            pageContext: safePageContext,
+            searchContext,
+          });
+        } catch {
+          // keep initial result if web search fails transiently
+        }
+      }
+
+      res.json({
+        reply: result.reply,
+        emotion: result.emotion,
+        openUrl: result.openUrl,
+        searchedQuery,
+        tradePlan: result.tradePlan,
+        waAction: result.waAction,
+        quota,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi Gemini.';
+      const status = /RESOURCE_EXHAUSTED|429/i.test(msg)
+        ? 429
+        : /API_KEY|PERMISSION_DENIED|403|401/i.test(msg)
+          ? 503
+          : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // Kirim pesan WhatsApp di latar belakang lewat sesi WA tertaut (tanpa menggerakkan layar HP).
+  app.post('/api/float/wa-send', express.json({ limit: '50kb' }), async (req, res) => {
+    try {
+      const { to, message } = req.body || {};
+      if (typeof to !== 'string' || !to.trim() || typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: 'Tujuan dan isi pesan WA wajib diisi.' });
+        return;
+      }
+      const sent = await whatsappService.sendDirectMessage({ target: to.trim(), message: message.trim() });
+      res.json({ ok: true, ...sent });
+    } catch (err) {
+      const typed = err as Error & { code?: string; phone?: string };
+      const digits = (typed.phone || String(req.body?.to || '').replace(/\D/g, '')).replace(/^0/, '62');
+      const fallbackUrl =
+        digits.length >= 8
+          ? `https://wa.me/${digits}?text=${encodeURIComponent(String(req.body?.message || '').slice(0, 1000))}`
+          : undefined;
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        ok: false,
+        code: typed.code || 'WA_SEND_FAILED',
+        error: typed.message || 'Gagal mengirim pesan WhatsApp.',
+        fallbackUrl,
+      });
+    }
+  });
+
+  // Otak agent HP: menerima isi layar, menjawab satu langkah. Gemini tertanam di server dengan limit auto-reset.
   app.get('/api/phone/models', (req, res) => {
     res.json(phoneModelOptions(cleanGeminiKey(req.header('x-gemini-key'))));
   });
 
-  // Tes kunci Gemini dari menu Model di HP. Kunci tidak disimpan dan tidak dicatat di log.
-  const phoneKeyChecks = new Map<string, number[]>();
-  app.post('/api/phone/check-key', async (req, res) => {
-    const now = Date.now();
-    const ip = String(req.ip || 'x');
-    const recent = (phoneKeyChecks.get(ip) || []).filter((t) => now - t < 60000);
-    if (recent.length >= 10) {
-      res.status(429).json({ ok: false, message: 'Terlalu sering, tunggu semenit' });
-      return;
-    }
-    phoneKeyChecks.set(ip, [...recent, now]);
-    const key = cleanGeminiKey(req.header('x-gemini-key'));
-    if (!key) {
-      res.json({ ok: false, message: 'Format kunci tidak sesuai' });
-      return;
-    }
-    res.json(await checkGeminiKey(key));
+  app.post('/api/phone/check-key', async (_req, res) => {
+    res.json(await checkGeminiKey(''));
   });
 
   app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step, otpReady, model } = req.body || {};
-      const choice = normalizePhoneModel(model);
-      const userKey = cleanGeminiKey(req.header('x-gemini-key'));
+      const { task, screen, history, apps, control, step, otpReady } = req.body || {};
+      const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
       }
-      if (!(await ensureUpstreamReady(20000, 1))) {
-        res.status(503).json({ error: 'OpenCode belum siap, coba lagi' });
+      const { allowed, quota } = consumeFloatQuota(clientKey);
+      if (!allowed) {
+        const waitMin = Math.max(1, Math.ceil((quota.resetAt - Date.now()) / 60000));
+        res.status(429).json({
+          error: `Limit pemakaian tercapai. Reset otomatis dalam ${waitMin} menit.`,
+          quota,
+        });
         return;
       }
       const list = (value: unknown, max: number) =>
@@ -3156,7 +3261,7 @@ async function bootstrap(): Promise<void> {
           otpReady: otpReady === true,
         });
       const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
-      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), choice, userKey);
+      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), 'auto');
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
       for (let i = 0; i < 5 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
         const title =
@@ -3180,15 +3285,15 @@ async function bootstrap(): Promise<void> {
           result = `gagal: ${err instanceof Error ? err.message : 'tidak bisa dibuka'}`;
         }
         serverSteps.push({ title, detail, result: result.slice(0, 1500) });
-        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), choice, userKey);
+        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), 'auto');
       }
       if (action.action === 'web_search' || action.action === 'web_read') {
         action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
       }
       console.log(`[phone] langkah ${Number(step) || 1}: ${String(action.action)} (server ${serverSteps.length})`);
-      res.json(serverSteps.length ? { ...action, server_steps: serverSteps } : action);
+      res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota } : { ...action, quota });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Model tidak menjawab' });
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Gemini tidak menjawab' });
     }
   });
 

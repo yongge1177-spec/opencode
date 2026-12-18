@@ -291,7 +291,7 @@ public class PhoneAgentService extends AccessibilityService {
 
                 JSONObject action;
                 try {
-                    action = post(server() + "/api/phone/step", body, geminiKey());
+                    action = post(server() + "/api/phone/step", body, "");
                     failures = 0;
                 } catch (Exception e) {
                     if (++failures >= 4) throw e;
@@ -727,10 +727,23 @@ public class PhoneAgentService extends AccessibilityService {
         return "ok";
     }
 
+    void openBrowserHome() {
+        openUrl("https://www.google.com");
+    }
+
     private String openUrl(String url) {
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return "hanya alamat http/https";
+        if (url == null) return "alamat kosong";
+        String u = url.trim();
+        String lower = u.toLowerCase();
+        boolean allowed = lower.startsWith("https://")
+                || lower.startsWith("http://")
+                || lower.startsWith("tel:")
+                || lower.startsWith("sms:")
+                || lower.startsWith("mailto:");
+        if (!allowed) return "skema alamat tidak didukung";
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            String action = lower.startsWith("tel:") ? Intent.ACTION_DIAL : Intent.ACTION_VIEW;
+            startActivity(new Intent(action, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return "ok";
         } catch (Exception e) {
             return "tidak ada app untuk membuka alamat itu";

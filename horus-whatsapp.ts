@@ -1480,6 +1480,71 @@ Hanya kalau klien udah bener-bener fix / deal / gas / sepakat mau order, balas s
     });
   }
 
+  public async sendDirectMessage(opts: {
+    target: string;
+    message: string;
+  }): Promise<{ jid: string; recipient: string; phone: string }> {
+    const rawTarget = (opts.target || '').trim();
+    const text = (opts.message || '').trim();
+    if (!rawTarget) throw new Error('Tujuan WhatsApp belum diisi.');
+    if (!text) throw new Error('Isi pesan WhatsApp kosong.');
+
+    // Resolve recipient JID from recent chats, projects, or raw phone number
+    let matchedJid = '';
+    let recipientName = rawTarget;
+    const lowered = rawTarget.toLowerCase();
+
+    const fromChat = this.recentChats.find(
+      (c) =>
+        c.jid === rawTarget ||
+        (c.buyerName && c.buyerName.toLowerCase().includes(lowered)) ||
+        (c.phone && c.phone.includes(rawTarget.replace(/\D/g, '') || '__none__')),
+    );
+    if (fromChat) {
+      matchedJid = fromChat.jid;
+      recipientName = fromChat.buyerName || fromChat.phone || rawTarget;
+    }
+
+    if (!matchedJid) {
+      const fromProject = this.projects.find(
+        (p) =>
+          p.buyerJid === rawTarget ||
+          (p.buyerName && p.buyerName.toLowerCase().includes(lowered)) ||
+          (p.buyerPhone && p.buyerPhone.includes(rawTarget.replace(/\D/g, '') || '__none__')),
+      );
+      if (fromProject) {
+        matchedJid = fromProject.buyerJid;
+        recipientName = fromProject.buyerName || fromProject.buyerPhone || rawTarget;
+      }
+    }
+
+    if (!matchedJid) {
+      const digits = sanitizePhoneNumber(rawTarget);
+      if (digits.length >= 8 && digits.length <= 16) {
+        matchedJid = `${digits}@s.whatsapp.net`;
+        recipientName = digits;
+      }
+    }
+
+    const phone = matchedJid ? jidToPhone(matchedJid) : sanitizePhoneNumber(rawTarget);
+
+    if (!this.sock || this.status !== 'connected') {
+      const err = new Error(
+        'WhatsApp belum terhubung di Horus. Hubungkan dulu lewat menu WhatsApp, atau gunakan tautan langsung.',
+      ) as Error & { code?: string; phone?: string };
+      err.code = 'WA_NOT_CONNECTED';
+      err.phone = phone;
+      throw err;
+    }
+
+    if (!matchedJid) {
+      throw new Error(`Kontak "${rawTarget}" belum ditemukan. Sebutkan nomor WhatsApp lengkapnya.`);
+    }
+
+    await this.sock.sendMessage(matchedJid, { text: text.slice(0, 3000) });
+    return { jid: matchedJid, recipient: recipientName, phone };
+  }
+
   private resolveSafeZipSourceDir(dirPath?: string | null): string | null {
     if (!dirPath || typeof dirPath !== 'string') return null;
     const trimmed = dirPath.trim();
