@@ -287,15 +287,11 @@ final class AgentOverlay {
             closeMenu();
             service.captureScreen();
         });
-        View model = menuPill(R.drawable.ic_model, "Model · " + service.modelLabel(), 0xFF7C3AED, () -> {
-            closeMenu();
-            openModelPicker();
-        });
         View talk = menuPill(R.drawable.ic_mic, "Bicara", 0xFFEC4899, () -> {
             closeMenu();
             openVoice();
         });
-        View[] items = {shot, model, talk, chat}; // dari yang terdekat ke ikon
+        View[] items = {shot, talk, chat}; // dari yang terdekat ke ikon
         int step = px(58) + px(10);
         for (int i = 0; i < items.length; i++) {
             View item = items[i];
@@ -751,6 +747,10 @@ final class AgentOverlay {
             }, () -> voice = null);
         }
         voice.open();
+    }
+
+    void voiceEmotion(String name) {
+        if (voice != null) voice.emotion(name);
     }
 
     boolean voiceActive() {

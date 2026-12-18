@@ -14,7 +14,9 @@ final class SafetyRules {
     // Tombol yang akibatnya tidak bisa ditarik lagi: harus disetujui pemilik HP
     private static final Pattern RISKY = Pattern.compile(
             "(?i)(\\bsend\\b|kirim|bayar|\\bpay\\b|\\bbeli\\b|\\bbuy\\b|checkout|check out|pesan sekarang|buat pesanan|place order|delete|hapus|"
-                    + "transfer|\\bpost\\b|posting|publish|\\bcall\\b|panggil|telepon|uninstall|copot|\\breset\\b)");
+                    + "transfer|\\bpost\\b|posting|publish|\\bcall\\b|panggil|telepon|uninstall|copot|\\breset\\b|"
+                    + "\\bsell\\b|\\bjual\\b|\\bshort\\b|\\blong\\b|submit order|confirm order|konfirmasi order|kirim order|"
+                    + "market order|limit order|close position|tutup posisi|close all|tutup semua)");
 
     // App email: isinya tidak dikirim ke server. Kode OTP diambil lewat get_otp, yang membaca di HP saja.
     private static final Pattern EMAIL = Pattern.compile(

@@ -53,6 +53,8 @@ final class VoiceMode {
     private boolean langOk;
     private boolean noVoiceWarned;
     private String pendingSay;
+    private String pendingEmotion = "";
+    private final java.util.Map<String, String> chunkText = new java.util.HashMap<>();
     private int gen; // naik tiap mulai bicara/mendengar; callback lama diabaikan
     private int silent;
     private int state = VoiceFace.IDLE;
@@ -185,6 +187,7 @@ final class VoiceMode {
     /** Agent selesai tanpa jawaban lisan (misalnya dihentikan). */
     void workDone() {
         if (card != null && state == VoiceFace.THINKING) {
+            face.express(VoiceFace.NEUTRAL, 0);
             setState(VoiceFace.IDLE);
             setCaption("Ketuk aku kalau mau bicara lagi");
         }
@@ -324,6 +327,7 @@ final class VoiceMode {
             return;
         }
         setState(VoiceFace.THINKING);
+        face.express(VoiceFace.FOCUSED, 0);
         main.postDelayed(() -> {
             if (card != null && state == VoiceFace.THINKING) setCaption("Memikirkan…");
         }, 700);
@@ -350,6 +354,16 @@ final class VoiceMode {
                 public void onStart(String id) {
                     main.post(() -> {
                         if (card != null && isCurrent(id)) setState(VoiceFace.SPEAKING);
+                    });
+                }
+
+                @Override
+                public void onRangeStart(String id, int start, int end, int frame) {
+                    String text = chunkText.get(id);
+                    if (text == null || start < 0 || end > text.length() || start >= end) return;
+                    String word = text.substring(start, end);
+                    main.post(() -> {
+                        if (face != null && isCurrent(id)) face.speakWord(word, 1.04f);
                     });
                 }
 
@@ -411,12 +425,34 @@ final class VoiceMode {
         return s.replaceAll("\\s+", " ").trim();
     }
 
+    /** Ekspresi dari agent ("happy", "sad", ...) untuk jawaban berikutnya atau langsung. */
+    void emotion(String name) {
+        if (name == null || name.isEmpty()) return;
+        pendingEmotion = name;
+        if (face != null) face.express(VoiceFace.emotionOf(name), 2800);
+    }
+
+    /** Tebak ekspresi dari isi kalimat kalau agent tidak menyebutnya. */
+    private static int inferEmotion(String text) {
+        String s = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        if (s.matches("(?s).*(maaf|gagal|tidak bisa|belum bisa|error|sayang sekali).*")) return VoiceFace.SAD;
+        if (s.matches("(?s).*(wah|hebat|keren|luar biasa|mantap|asyik).*")) return VoiceFace.EXCITED;
+        if (s.matches("(?s).*(sudah|selesai|berhasil|beres|oke|siap).*")) return VoiceFace.HAPPY;
+        if (s.trim().endsWith("?")) return VoiceFace.CURIOUS;
+        if (s.contains("!")) return VoiceFace.EXCITED;
+        return VoiceFace.NEUTRAL;
+    }
+
     /** Dipanggil agent: ucapkan jawaban/pertanyaan, lalu otomatis mendengar lagi. */
     void say(String text) {
         if (card == null) return;
         final int my = ++gen;
         stopListening();
         setState(VoiceFace.SPEAKING);
+        int emo = pendingEmotion.isEmpty() ? inferEmotion(text) : VoiceFace.emotionOf(pendingEmotion);
+        pendingEmotion = "";
+        face.express(emo, 3500);
+        chunkText.clear();
         String shown = text == null ? "" : text.trim();
         setCaption(shown.length() > 220 ? shown.substring(0, 220) + "…" : shown);
         String clean = forSpeech(text);
@@ -457,6 +493,7 @@ final class VoiceMode {
         if (cur.length() > 0) chunks.add(cur.toString());
         for (int i = 0; i < chunks.size(); i++) {
             String id = "v" + my + "_" + i + (i == chunks.size() - 1 ? "_L" : "");
+            chunkText.put(id, chunks.get(i));
             tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, new Bundle(), id);
         }
     }
@@ -495,6 +532,19 @@ final class VoiceMode {
     void debug(String what) {
         if (card == null) return;
         switch (what) {
+            case "happy": case "excited": case "surprised": case "sad": case "curious": case "focused": case "wink": case "love":
+                face.express(VoiceFace.emotionOf(what), 0); break;
+            case "talk":
+                setState(VoiceFace.SPEAKING);
+                setCaption("Selamat pagi, ada yang bisa kubantu?");
+                String[] words = {"selamat", "pagi", "ada", "yang", "bisa", "kubantu"};
+                for (int i = 0; i < words.length; i++) {
+                    final String w = words[i];
+                    main.postDelayed(() -> {
+                        if (face != null) face.speakWord(w, 1f);
+                    }, 380L * i);
+                }
+                break;
             case "listening": setState(VoiceFace.LISTENING); setCaption("“buka whatsapp lalu kirim pesan ke zando”"); break;
             case "thinking": setState(VoiceFace.THINKING); setCaption("Membuka WhatsApp"); break;
             case "speaking": setState(VoiceFace.SPEAKING); setCaption("Sudah kukirim, besok sekolah ya."); break;

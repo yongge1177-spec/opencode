@@ -308,6 +308,8 @@ public class PhoneAgentService extends AccessibilityService {
                     }
                 }
 
+                String emotion = action.optString("emotion");
+                if (!emotion.isEmpty()) main.post(() -> overlay.voiceEmotion(emotion));
                 if (name.equals("done")) {
                     finalText = action.optString("summary", note.isEmpty() ? "Selesai." : note);
                     break;
