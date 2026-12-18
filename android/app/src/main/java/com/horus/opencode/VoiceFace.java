@@ -360,11 +360,12 @@ final class VoiceFace extends View {
         float y0 = cy + fh * 0.15f;
         float hw = fh * 0.13f * mouthW;
         float cu = fh * mouthSm * 2f;
-        float cl = cu + fh * 0.34f * mouthM;
+        float depth = cu * 0.5f + fh * 0.17f * mouthM; // kedalaman bibir bawah
+        float cl = depth / 0.75f;
         path.reset();
         path.moveTo(cx - hw, y0);
         path.quadTo(cx, y0 + cu, cx + hw, y0);
-        path.quadTo(cx, y0 + cl, cx - hw, y0);
+        path.cubicTo(cx + hw * 0.92f, y0 + cl, cx - hw * 0.92f, y0 + cl, cx - hw, y0); // mangkuk, bukan huruf V
         path.close();
         paint.setColor(INK);
         paint.setStyle(Paint.Style.FILL_AND_STROKE);
@@ -373,10 +374,13 @@ final class VoiceFace extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         c.drawPath(path, paint);
         paint.setStyle(Paint.Style.FILL);
-        if (mouthM > 0.45f) { // lidah di mulut yang terbuka lebar
+        if (mouthM > 0.4f && mouthSm >= 0f) { // lidah di mulut yang terbuka lebar, dipotong agar tetap di dalam mulut
+            c.save();
+            c.clipPath(path);
             paint.setColor(0xFFF87171);
-            tmp.set(cx - hw * 0.45f, y0 + cl * 0.5f + fh * 0.01f, cx + hw * 0.45f, y0 + cl * 0.5f + fh * 0.17f * mouthM);
+            tmp.set(cx - hw * 0.5f, y0 + depth * 0.72f, cx + hw * 0.5f, y0 + depth * 1.35f);
             c.drawOval(tmp, paint);
+            c.restore();
         }
         c.restore();
 
