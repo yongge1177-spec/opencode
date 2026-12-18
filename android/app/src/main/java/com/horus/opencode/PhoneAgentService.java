@@ -211,6 +211,15 @@ public class PhoneAgentService extends AccessibilityService {
         return working;
     }
 
+    boolean isWaitingReply() {
+        return waitingReply;
+    }
+
+    /** Hanya untuk uji di emulator. */
+    void debugVoice(String what) {
+        if (overlay != null) overlay.debugVoice(what);
+    }
+
     /** Dipanggil dari kolom chat: perintah baru, atau jawaban untuk pertanyaan agent. */
     void submit(String text) {
         if (waitingReply) {
@@ -335,7 +344,8 @@ public class PhoneAgentService extends AccessibilityService {
             overlay.setWorking(false, "");
             overlay.endSteps();
             overlay.addMessage(false, text);
-            overlay.openChat();
+            if (overlay.voiceActive()) overlay.voiceSay(text);
+            else overlay.openChat();
         });
     }
 
@@ -400,7 +410,8 @@ public class PhoneAgentService extends AccessibilityService {
         waitingReply = true;
         main.post(() -> {
             overlay.addMessage(false, question);
-            overlay.openChat();
+            if (overlay.voiceActive()) overlay.voiceSay(question);
+            else overlay.openChat();
         });
         String answer = replies.poll(10, TimeUnit.MINUTES);
         waitingReply = false;
