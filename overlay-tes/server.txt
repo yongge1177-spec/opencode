@@ -1,0 +1,10 @@
+[opencode-web] Server listening on http://0.0.0.0:3000 (10 OpenCode slots provisioned)
+[phone] otak agent HP: Gemini belum aktif (GEMINI_API_KEY belum diatur di server)
+[opencode-proxy] Downloading opencode-linux-x64@1.19.6...
+[opencode-proxy] Ready at /home/runner/.cache/horus-opencode/bin/opencode
+[opencode-pool] Starting opencode-01 on port 4096
+Warning: OPENCODE_SERVER_PASSWORD is not set; server is unsecured.
+opencode server listening on http://127.0.0.1:4096
+[opencode-pool] Downloading cloudflared from https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+[antigravity] agy terpasang
+[opencode-pool] opencode-01 Cloudflare Tunnel ready (anti-sleep active): https://animated-turning-hint-wan.trycloudflare.com
