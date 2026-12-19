@@ -3,6 +3,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  generateWithAntigravityQuota,
+  getAntigravityOAuthStatus,
+  type AntigravityQuotaSummary,
+} from './horus-antigravity-oauth.ts';
 
 /**
  * Antigravity CLI (`agy`) di server. Dipasang otomatis di latar belakang saat server menyala
@@ -94,24 +99,37 @@ export async function agyStatus(check = false): Promise<{
   signedIn: boolean | null;
   signInDetail: string;
   login: { status: string; url: string; error: string };
+  oauthConnected: boolean;
+  activeEmail: string | null;
+  accountCount: number;
+  quotaSummary: AntigravityQuotaSummary | null;
+  availableModels: string[];
+  source: 'opencode-antigravity-auth' | 'agy' | 'none';
 }> {
+  const oauth = await getAntigravityOAuthStatus(check).catch(() => null);
   const bin = agyPath();
-  let signedIn: boolean | null = cachedAuthed();
-  let signInDetail = '';
-  if (check && bin) {
+  let signedIn: boolean | null = oauth?.connected ? true : cachedAuthed();
+  let signInDetail = oauth?.connected ? `OAuth (${oauth.activeEmail || 'Google Antigravity'})` : '';
+  if (!oauth?.connected && check && bin) {
     const r = await agyAuthed(false);
     signedIn = r.ok;
     signInDetail = r.detail;
   }
   return {
-    installed: Boolean(bin),
+    installed: Boolean(oauth?.connected || bin),
     installing,
-    version: bin ? await agyVersion(bin) : '',
+    version: bin ? await agyVersion(bin) : 'opencode-antigravity-auth',
     error: lastError,
     log: lastError ? installLog : '',
     signedIn,
     signInDetail,
     login: agyLoginState(),
+    oauthConnected: Boolean(oauth?.connected),
+    activeEmail: oauth?.activeEmail ?? null,
+    accountCount: oauth?.accountCount ?? 0,
+    quotaSummary: oauth?.quotaSummary ?? null,
+    availableModels: oauth?.availableModels ?? [],
+    source: oauth?.connected ? 'opencode-antigravity-auth' : bin ? 'agy' : 'none',
   };
 }
 
@@ -360,16 +378,24 @@ export function agyModelsHandler(req: any, res: any): void {
 }
 
 /** Gaya OpenAI /chat/completions: OpenCode mengirim percakapan, agy mengerjakannya di folder kerja. */
-export async function agyChatHandler(req: any, res: any, workspaceRoot: string): Promise<void> {
-  if (!authorized(req)) return void res.status(401).json({ error: { message: 'unauthorized' } });
+export function agyChatHandler(req: any, res: any, workspaceRoot: string): Promise<void> {
+  if (!authorized(req)) {
+    res.status(401).json({ error: { message: 'unauthorized' } });
+    return Promise.resolve();
+  }
+  return handleAgyChatInner(req, res, workspaceRoot);
+}
+
+async function handleAgyChatInner(req: any, res: any, workspaceRoot: string): Promise<void> {
   const messages: Array<{ role?: string; content?: unknown }> = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const requestedModel = typeof req.body?.model === 'string' && req.body.model !== 'agy' ? req.body.model : '';
   const stream = Boolean(req.body?.stream);
 
   const system = messages.filter((m) => m.role === 'system').map((m) => textOf(m.content)).join('\n\n');
-  const convo = messages
+  const convoMessages = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && textOf(m.content).trim())
-    .slice(-24)
-    .map((m) => `${m.role === 'user' ? 'PENGGUNA' : 'ASISTEN'}: ${textOf(m.content).slice(0, 8000)}`);
+    .slice(-24);
+  const convo = convoMessages.map((m) => `${m.role === 'user' ? 'PENGGUNA' : 'ASISTEN'}: ${textOf(m.content).slice(0, 8000)}`);
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
 
   let cwd = workspaceRoot;
@@ -391,15 +417,15 @@ export async function agyChatHandler(req: any, res: any, workspaceRoot: string):
       if (error) {
         res.write(`data: ${JSON.stringify({ error: { message: error } })}\n\n`);
       } else {
-        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: 'agy', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: 'agy', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: requestedModel || 'agy', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: requestedModel || 'agy', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
       }
       res.write('data: [DONE]\n\n');
       res.end();
     } else if (error) {
       res.status(502).json({ error: { message: error } });
     } else {
-      res.json({ id, object: 'chat.completion', created, model: 'agy', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } });
+      res.json({ id, object: 'chat.completion', created, model: requestedModel || 'agy', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } });
     }
   };
 
@@ -410,13 +436,27 @@ export async function agyChatHandler(req: any, res: any, workspaceRoot: string):
     return send(textOf(lastUser?.content).replace(/\s+/g, ' ').trim().slice(0, 50) || 'Percakapan baru');
   }
 
-  const prompt =
-    (system ? `INSTRUKSI SISTEM (abaikan bagian tentang alat OpenCode yang tidak kamu punya):\n${system.slice(-20000)}\n\n` : '') +
-    `PERCAKAPAN:\n${convo.join('\n\n')}\n\n` +
-    'Jawab pesan pengguna yang terakhir. Kalau diminta membuat atau mengubah file, kerjakan langsung di folder kerja ini.';
-
   const beat = stream ? setInterval(() => res.write(': keep-alive\n\n'), 8000) : null;
   try {
+    const oauthStatus = await getAntigravityOAuthStatus(false).catch(() => null);
+    if (oauthStatus?.connected) {
+      const contents = convoMessages.map((m) => ({
+        role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+        parts: [{ text: textOf(m.content).slice(0, 16000) }],
+      }));
+      const generated = await generateWithAntigravityQuota({
+        systemInstruction: system ? system.slice(-20000) : undefined,
+        contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: 'Halo' }] }],
+        preferredModels: requestedModel ? [requestedModel] : undefined,
+      });
+      send(generated.text);
+      return;
+    }
+
+    const prompt =
+      (system ? `INSTRUKSI SISTEM (abaikan bagian tentang alat OpenCode yang tidak kamu punya):\n${system.slice(-20000)}\n\n` : '') +
+      `PERCAKAPAN:\n${convo.join('\n\n')}\n\n` +
+      'Jawab pesan pengguna yang terakhir. Kalau diminta membuat atau mengubah file, kerjakan langsung di folder kerja ini.';
     send(await runAgy(prompt, cwd, controller.signal));
   } catch (e) {
     send('', e instanceof Error ? e.message : 'Antigravity gagal');

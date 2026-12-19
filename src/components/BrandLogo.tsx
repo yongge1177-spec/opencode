@@ -77,8 +77,8 @@ export function detectProviderBrand(providerID: string): BrandId {
 
 export function detectModelBrand(providerID: string, modelID: string, modelName?: string): BrandId {
   const text = `${modelID || ''} ${modelName || ''}`.toLowerCase();
-  if (text.includes('claude')) return 'anthropic';
   if (text.includes('antigravity') || /\bagy\b/.test(text)) return 'antigravity';
+  if (text.includes('claude')) return 'anthropic';
   if (text.includes('gemini') || text.includes('gemma')) return 'google';
   if (/\bgpt\b|gpt-|o1-|o3-|o4-|codex|chatgpt|luna|openai-fast/.test(text)) return 'openai';
   if (text.includes('grok')) return 'grok';

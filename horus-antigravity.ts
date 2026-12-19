@@ -1,4 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
+import {
+  generateWithAntigravityQuota,
+  getAntigravityOAuthStatus,
+} from './horus-antigravity-oauth.ts';
 
 export interface AntigravityRunOptions {
   prompt: string;
@@ -20,15 +24,43 @@ export interface AntigravityRunResult {
 }
 
 export async function runAntigravityInteraction(options: AntigravityRunOptions): Promise<AntigravityRunResult> {
+  const oauthStatus = await getAntigravityOAuthStatus(false).catch(() => null);
+  if (oauthStatus?.connected) {
+    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+      { text: options.prompt },
+    ];
+    if (options.images && options.images.length > 0) {
+      for (const img of options.images) {
+        parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+      }
+    }
+    const generated = await generateWithAntigravityQuota({
+      contents: [{ role: 'user', parts }],
+      preferredModels: ['gemini-3.1-pro', 'gemini-3-flash', 'gemini-2.5-flash'],
+      googleSearch: true,
+      timeoutMs: 90000,
+    });
+    return {
+      interactionId: `ag_oauth_${Date.now()}`,
+      text: generated.text,
+      steps: [
+        {
+          type: 'thought',
+          text: `Dijawab langsung memakai jatah Antigravity (${generated.email} · ${generated.model}).`,
+        },
+      ],
+    };
+  }
+
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) {
     return {
       interactionId: `fallback_${Date.now()}`,
-      text: `[Info] Antigravity Agent memerlukan GEMINI_API_KEY di environment/secrets. Saat ini menggunakan model lokal Horus / Qwen untuk menjawab: "${options.prompt}"`,
+      text: 'Akun Google Antigravity belum terhubung. Buka tab Providers lalu login Google Antigravity pakai kode otorisasi.',
       steps: [
         {
           type: 'thought',
-          text: 'Menggunakan router lokal / Qwen karena GEMINI_API_KEY belum diatur di server.',
+          text: 'Menunggu koneksi OAuth Antigravity di tab Providers.',
         },
       ],
     };

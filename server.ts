@@ -52,12 +52,15 @@ import {
   askPhoneModel,
   buildPhonePrompt,
   checkGeminiKey,
+  claimPrewarmedVoice,
   cleanGeminiKey,
   consumeFloatQuota,
   getFloatQuota,
   normalizePhoneModel,
   phoneModelInfo,
   phoneModelOptions,
+  prewarmFloatVoice,
+  streamFloatVoice,
   synthesizeFloatVoice,
   warmPhoneAgent,
   type FloatHistoryItem,
@@ -71,9 +74,14 @@ import {
   agyStatus,
   cancelAgyLogin,
   ensureAgy,
-  startAgyLogin,
-  submitAgyCode,
 } from './horus-agy.ts';
+import {
+  cancelAntigravityOAuth,
+  completeAntigravityOAuth,
+  disconnectAntigravityOAuth,
+  getAntigravityOAuthStatus,
+  startAntigravityOAuth,
+} from './horus-antigravity-oauth.ts';
 import { WhatsAppAgentService } from './horus-whatsapp.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -3110,22 +3118,37 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Status & limit auto-reset untuk floating assistant Gemini tertanam.
-  app.get('/api/float/status', (req, res) => {
+  // Status & jatah akun Google Antigravity untuk floating assistant Horus.
+  app.get('/api/float/status', async (req, res) => {
     const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
+    const agStatus = await getAntigravityOAuthStatus(req.query.check === '1').catch(() => null);
     res.json({
-      ready: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      ready: Boolean(agStatus?.connected),
+      provider: 'antigravity',
+      accountEmail: agStatus?.activeEmail ?? null,
+      accountCount: agStatus?.accountCount ?? 0,
+      quotaSummary: agStatus?.quotaSummary ?? null,
+      availableModels: agStatus?.availableModels ?? [],
       quota: getFloatQuota(clientKey),
     });
   });
 
-  // Otak floating assistant langsung lewat Gemini server-side (tanpa API key user).
+  // Otak floating assistant langsung lewat jatah Google Antigravity (opencode-antigravity-auth).
   app.post('/api/float/chat', express.json({ limit: '100kb' }), async (req, res) => {
     try {
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
       const { message, history, pageContext } = req.body || {};
       if (typeof message !== 'string' || !message.trim()) {
         res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+        return;
+      }
+
+      const agStatus = await getAntigravityOAuthStatus(false).catch(() => null);
+      if (!agStatus?.connected) {
+        res.status(401).json({
+          code: 'ANTIGRAVITY_NOT_CONNECTED',
+          error: 'Akun Google Antigravity belum terhubung. Masuk pakai kode otorisasi dulu supaya Horus Float memakai jatah Antigravity-mu.',
+        });
         return;
       }
 
@@ -3175,6 +3198,12 @@ async function bootstrap(): Promise<void> {
         }
       }
 
+      const ttsToken = prewarmFloatVoice({
+        text: result.reply,
+        emotion: result.emotion,
+        voice: 'Puck',
+      });
+
       res.json({
         reply: result.reply,
         emotion: result.emotion,
@@ -3183,15 +3212,74 @@ async function bootstrap(): Promise<void> {
         tradePlan: result.tradePlan,
         waAction: result.waAction,
         quota,
+        model: result.model,
+        accountEmail: result.accountEmail,
+        ttsToken,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal menghubungi Gemini.';
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi Antigravity.';
       const status = /RESOURCE_EXHAUSTED|429/i.test(msg)
         ? 429
-        : /API_KEY|PERMISSION_DENIED|403|401/i.test(msg)
-          ? 503
+        : /belum terhubung|unauthorized|401/i.test(msg)
+          ? 401
           : 502;
       res.status(status).json({ error: msg });
+    }
+  });
+
+  // Streaming TTS real-time (24kHz mono 16-bit LE PCM chunks) agar suara langsung keluar tanpa menunggu file penuh.
+  app.post('/api/float/tts/stream', express.json({ limit: '50kb' }), async (req, res) => {
+    const { text, emotion, voice, ttsToken } = req.body || {};
+    if (typeof ttsToken !== 'string' && (typeof text !== 'string' || !text.trim())) {
+      res.status(400).json({ error: 'Teks tidak boleh kosong.' });
+      return;
+    }
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    if (typeof ttsToken === 'string' && ttsToken) {
+      const claimed = claimPrewarmedVoice(ttsToken, {
+        signal: abortController.signal,
+        onChunk: (buf) => {
+          if (!res.writableEnded && !abortController.signal.aborted) {
+            res.write(buf);
+          }
+        },
+        onDone: () => {
+          if (!res.writableEnded) res.end();
+        },
+        onError: () => {
+          if (!res.writableEnded) res.end();
+        },
+      });
+      if (claimed) return;
+    }
+
+    try {
+      if (typeof text !== 'string' || !text.trim()) {
+        res.end();
+        return;
+      }
+      for await (const chunk of streamFloatVoice({
+        text,
+        emotion,
+        voice,
+        signal: abortController.signal,
+      })) {
+        if (abortController.signal.aborted || res.writableEnded) break;
+        res.write(chunk);
+      }
+      if (!res.writableEnded) res.end();
+    } catch {
+      if (!res.writableEnded) res.end();
     }
   });
 
@@ -5358,7 +5446,7 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
-  // Antigravity CLI (agy) di server: login Google, status, dan jalur model untuk OpenCode.
+  // Antigravity Open-Source OAuth (opencode-antigravity-auth) + agy bridge untuk OpenCode & Horus Float.
   app.get('/api/antigravity/status', async (req, res) => {
     res.json(await agyStatus(req.query.check === '1'));
   });
@@ -5368,19 +5456,47 @@ This archive contains your complete web application formatted for Android instal
     res.json({ started: true });
   });
 
-  app.post('/api/antigravity/login/start', async (_req, res) => {
-    const result = await startAgyLogin();
-    res.status(result.error ? 502 : 200).json(result);
+  app.post('/api/antigravity/login/start', async (req, res) => {
+    try {
+      const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+      const result = await startAntigravityOAuth(projectId);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal memulai OAuth Antigravity.',
+      });
+    }
   });
 
   app.post('/api/antigravity/login/code', express.json({ limit: '20kb' }), async (req, res) => {
-    const result = await submitAgyCode(String(req.body?.code ?? ''));
-    res.status(result.ok ? 200 : 400).json(result);
+    try {
+      const result = await completeAntigravityOAuth(String(req.body?.code ?? ''));
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Kode otorisasi Antigravity tidak valid.',
+      });
+    }
   });
 
   app.post('/api/antigravity/login/cancel', (_req, res) => {
+    cancelAntigravityOAuth();
     cancelAgyLogin();
     res.json({ ok: true });
+  });
+
+  app.delete('/api/antigravity/auth', async (req, res) => {
+    try {
+      const email = typeof req.query.email === 'string' ? req.query.email : undefined;
+      const result = await disconnectAntigravityOAuth(email);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal memutuskan sesi Antigravity.',
+      });
+    }
   });
 
   // Jalur gaya OpenAI untuk OpenCode, hanya bisa dipanggil dari dalam server.

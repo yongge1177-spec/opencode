@@ -86,10 +86,10 @@ const LOCAL_QWEN_MODEL: ModelOption = {
 const ANTIGRAVITY_MODEL: ModelOption = {
   providerID: 'google',
   providerName: 'Google Antigravity',
-  providerBrand: 'google',
+  providerBrand: 'antigravity',
   modelID: 'antigravity-preview-09-2026',
-  modelName: 'Antigravity Agent (agy CLI)',
-  brand: 'google',
+  modelName: 'Antigravity (OAuth Quota)',
+  brand: 'antigravity',
   connected: true,
   isFree: false,
   status: 'agent-remote',

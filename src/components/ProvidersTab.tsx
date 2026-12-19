@@ -13,7 +13,6 @@ import {
 import type { User } from 'firebase/auth';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
 import { BrandLogo, detectProviderBrand } from './BrandLogo';
-import { AntigravityCard } from './AntigravityCard';
 
 interface ProvidersTabProps {
   providerData: ProviderListResponse | null;
@@ -69,11 +68,30 @@ interface OAuthCardMeta {
   subtitle: string;
 }
 
+interface AntigravityStatusSummary {
+  signedIn: boolean | null;
+  oauthConnected?: boolean;
+  activeEmail?: string | null;
+  accountCount?: number;
+  quotaSummary?: {
+    geminiFlashPct: number | null;
+    geminiProPct: number | null;
+    claudePct: number | null;
+    resetTime?: string;
+  } | null;
+  availableModels?: string[];
+}
+
 const CURATED_OAUTH_PROVIDERS: OAuthCardMeta[] = [
   {
     id: 'opencode',
     title: 'OpenCode Console',
     subtitle: 'Masuk dengan akun OpenCode Console (Zen / OpenCode Go) langsung lewat browser.',
+  },
+  {
+    id: 'antigravity',
+    title: 'Google Antigravity',
+    subtitle: 'Masuk via OAuth open-source (opencode-antigravity-auth) dengan kode otorisasi. Jatah akun Google-mu dipakai untuk Horus Float & OpenCode.',
   },
   {
     id: 'openai',
@@ -146,6 +164,7 @@ export function ProvidersTab({
 }: ProvidersTabProps) {
   const [consoleState, setConsoleState] = useState<ConsoleState | null>(null);
   const [opencodeConnected, setOpencodeConnected] = useState(false);
+  const [antigravityStatus, setAntigravityStatus] = useState<AntigravityStatusSummary | null>(null);
   const [authMap, setAuthMap] = useState<ProviderAuthMap>({});
 
   // Per-provider selected OAuth method index & form inputs
@@ -173,12 +192,13 @@ export function ProvidersTab({
   const pollTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const loadLoginStatus = useCallback(async () => {
+  const loadLoginStatus = useCallback(async (checkAntigravityQuota = false) => {
     try {
-      const [consoleRes, intRes, authRes] = await Promise.all([
+      const [consoleRes, intRes, authRes, agRes] = await Promise.all([
         fetch('/api/opencode/experimental/console'),
         fetch('/api/opencode/api/integration/opencode'),
         fetch('/api/opencode/provider/auth'),
+        fetch(`/api/antigravity/status${checkAntigravityQuota ? '?check=1' : ''}`),
       ]);
       if (consoleRes.ok) {
         const cData = (await consoleRes.json()) as ConsoleState;
@@ -192,6 +212,10 @@ export function ProvidersTab({
       if (authRes.ok) {
         const aData = (await authRes.json()) as ProviderAuthMap;
         setAuthMap(aData || {});
+      }
+      if (agRes.ok) {
+        const agData = (await agRes.json()) as AntigravityStatusSummary;
+        setAntigravityStatus(agData);
       }
     } catch {
       // ignore transient status fetch errors
@@ -224,11 +248,56 @@ export function ProvidersTab({
       } catch {
         // ignore cancel failure
       }
+    } else if (oauthFlow?.provider === 'antigravity') {
+      try {
+        await fetch('/api/antigravity/login/cancel', { method: 'POST' });
+      } catch {
+        // ignore cancel failure
+      }
     }
 
     setOauthFlow(null);
     setManualCodeInput('');
     setOauthBusy(false);
+  };
+
+  const handleLoginAntigravity = async () => {
+    await cancelOngoingFlow();
+    setOauthBusy(true);
+    setOauthError(null);
+    setOauthMessage(null);
+    setManualCodeInput('');
+
+    try {
+      const res = await fetch('/api/antigravity/login/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json()) as {
+        url?: string;
+        instructions?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.url) {
+        throw new Error(json.error || 'Gagal memulai login Google Antigravity.');
+      }
+      setOauthFlow({
+        provider: 'antigravity',
+        title: 'Login Google Antigravity',
+        methodIndex: 0,
+        methodType: 'code',
+        url: json.url,
+        code: '',
+        instructions:
+          json.instructions ||
+          'Buka halaman login Google, pilih akunmu, lalu klik Copy kode otorisasi di halaman Google Antigravity dan tempel di bawah.',
+      });
+    } catch (err) {
+      setOauthError(err instanceof Error ? err.message : 'Gagal memulai login Antigravity.');
+    } finally {
+      setOauthBusy(false);
+    }
   };
 
   const handleLoginOpenCodeConsole = async () => {
@@ -441,6 +510,27 @@ export function ProvidersTab({
     setOauthBusy(true);
     setOauthError(null);
     try {
+      if (oauthFlow.provider === 'antigravity') {
+        const res = await fetch('/api/antigravity/login/code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: manualCodeInput.trim() }),
+        });
+        const data = (await res.json()) as { ok?: boolean; email?: string; error?: string };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Kode otorisasi Antigravity tidak valid atau kedaluwarsa.');
+        }
+        setOauthFlow(null);
+        setManualCodeInput('');
+        setOauthBusy(false);
+        setOauthMessage(
+          `Berhasil login Google Antigravity${data.email ? ` (${data.email})` : ''}! Jatah Antigravity siap dipakai di Horus Float & OpenCode.`,
+        );
+        onProvidersUpdated();
+        void loadLoginStatus(false);
+        return;
+      }
+
       const cbRes = await fetch(
         `/api/opencode/provider/${encodeURIComponent(oauthFlow.provider)}/oauth/callback`,
         {
@@ -475,6 +565,13 @@ export function ProvidersTab({
     setOauthError(null);
     setOauthMessage(null);
     try {
+      if (providerId === 'antigravity') {
+        await fetch('/api/antigravity/auth', { method: 'DELETE' });
+        onProvidersUpdated();
+        void loadLoginStatus(false);
+        setOauthMessage('Sesi Google Antigravity berhasil diputuskan.');
+        return;
+      }
       await fetch(`/api/opencode/auth/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
       onProvidersUpdated();
       void loadLoginStatus();
@@ -579,7 +676,6 @@ export function ProvidersTab({
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
-      <AntigravityCard onConnected={onProvidersUpdated} />
       {/* Feedback Banners */}
       <AnimatePresence>
         {oauthMessage && (
@@ -710,12 +806,14 @@ export function ProvidersTab({
           const isOpenCode = card.id === 'opencode';
           const isAntigravity = card.id === 'antigravity';
           const isConnected = isAntigravity
-            ? Boolean(googleUser)
+            ? Boolean(antigravityStatus?.oauthConnected || antigravityStatus?.signedIn)
             : isOpenCode
               ? isConsoleActive
               : connectedSet.has(card.id);
           const providerInfo = providerById.get(card.id);
-          const modelCount = isAntigravity ? 1 : Object.keys(providerInfo?.models || {}).length;
+          const modelCount = isAntigravity
+            ? Math.max(4, antigravityStatus?.availableModels?.length || 0)
+            : Object.keys(providerInfo?.models || {}).length;
           const brand = detectProviderBrand(card.id);
 
           const methods = authMap[card.id] || [];
@@ -763,7 +861,7 @@ export function ProvidersTab({
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
                   <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
-                    <BrandLogo brand={brand} className="h-4.5 w-4.5" />
+                    <BrandLogo brand={brand} className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -772,8 +870,8 @@ export function ProvidersTab({
                       </p>
                       {isConnected && (
                         <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          {isAntigravity && googleUser
-                            ? `Terhubung (${googleUser.email || googleUser.displayName || 'Google'})`
+                          {isAntigravity
+                            ? `Terhubung${antigravityStatus?.activeEmail ? ` (${antigravityStatus.activeEmail})` : ''}`
                             : isOpenCode && consoleState?.activeOrgName
                               ? consoleState.activeOrgName
                               : 'Terhubung'}
@@ -781,7 +879,7 @@ export function ProvidersTab({
                       )}
                       {modelCount > 0 && (
                         <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                          · {isAntigravity ? 'agy CLI remote agent' : `${modelCount} model`}
+                          · {isAntigravity ? `${modelCount} model (OAuth)` : `${modelCount} model`}
                         </span>
                       )}
                     </div>
@@ -794,14 +892,26 @@ export function ProvidersTab({
 
               {isAntigravity && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-700 dark:text-blue-300 font-mono text-[11px] font-semibold">
-                    $ agy run
+                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                    opencode-antigravity-auth
                   </span>
-                  <span className="rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
-                    antigravity-preview-09-2026
-                  </span>
+                  {antigravityStatus?.quotaSummary?.geminiFlashPct != null && (
+                    <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Flash {antigravityStatus.quotaSummary.geminiFlashPct}%
+                    </span>
+                  )}
+                  {antigravityStatus?.quotaSummary?.geminiProPct != null && (
+                    <span className="rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                      Pro {antigravityStatus.quotaSummary.geminiProPct}%
+                    </span>
+                  )}
+                  {antigravityStatus?.quotaSummary?.claudePct != null && (
+                    <span className="rounded-md bg-zinc-200/70 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                      Claude {antigravityStatus.quotaSummary.claudePct}%
+                    </span>
+                  )}
                   <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">
-                    Remote Sandbox · Code Execution · Search
+                    OAuth Kode Otorisasi · Horus Float
                   </span>
                 </div>
               )}
@@ -905,7 +1015,7 @@ export function ProvidersTab({
                   disabled={oauthBusy}
                   onClick={() => {
                     if (isAntigravity) {
-                      onGoogleLogin?.();
+                      void handleLoginAntigravity();
                     } else if (isOpenCode) {
                       void handleLoginOpenCodeConsole();
                     } else {
@@ -915,30 +1025,34 @@ export function ProvidersTab({
                   className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
                 >
                   {isAntigravity ? (
-                    <BrandLogo brand="antigravity" className="h-3.5 w-3.5 shrink-0" />
+                    <BrandLogo brand="antigravity" className="h-4 w-4 shrink-0" />
                   ) : (
                     <LogIn className="h-3.5 w-3.5" />
                   )}
                   <span>
                     {isAntigravity
                       ? isConnected
-                        ? 'Ganti Akun Google'
-                        : 'Login Akun Google'
+                        ? 'Tambah / Login Ulang Antigravity'
+                        : 'Login Google Antigravity'
                       : isConnected
                         ? `Login Ulang ${card.title}`
                         : `Login ${card.title}`}
                   </span>
                 </button>
+                {isConnected && isAntigravity && (
+                  <button
+                    type="button"
+                    disabled={oauthBusy}
+                    onClick={() => void loadLoginStatus(true)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
+                  >
+                    <span>Cek Kuota</span>
+                  </button>
+                )}
                 {isConnected && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isAntigravity) {
-                        onGoogleLogout?.();
-                      } else {
-                        void handleDisconnectProvider(card.id);
-                      }
-                    }}
+                    onClick={() => void handleDisconnectProvider(card.id)}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-red-50 dark:hover:bg-red-950/20 hover:text-red-600 transition-colors"
                   >
                     <LogOut className="h-3.5 w-3.5" />

@@ -38,6 +38,7 @@ import {
   type OpenCodePluginItem,
 } from './components/ExtensionsSheet';
 import { BrandLogo, detectProviderBrand } from './components/BrandLogo';
+import { HorusFloatWidget } from './components/HorusFloatWidget';
 import { HorusLogo } from './components/HorusLogo';
 import { HorusModelWordmark } from './components/HorusModelAvatar';
 import { HorusTitleImage } from './components/HorusTitleImage';
@@ -3674,6 +3675,16 @@ export default function App() {
           );
           setTimeout(() => textareaRef.current?.focus(), 60);
         }}
+      />
+
+      <HorusFloatWidget
+        pageContext={
+          showWorkspacePanel
+            ? `tab:${workspaceTab}${activeSession?.title ? ` · ${activeSession.title}` : ''}`
+            : activeSession?.title
+              ? `chat:${activeSession.title}`
+              : 'chat'
+        }
       />
     </div>
     </MotionConfig>

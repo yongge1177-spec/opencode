@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ExternalLink, Mic, MicOff, Send, X } from 'lucide-react';
+import { ExternalLink, Loader2, LogIn, Mic, MicOff, Send, X } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import {
   HorusLivingFace,
   type HorusLivingFaceHandle,
@@ -96,6 +97,13 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   const [input, setInput] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
+  const [agReady, setAgReady] = useState<boolean | null>(null);
+  const [agEmail, setAgEmail] = useState<string | null>(null);
+  const [agQuotaSummary, setAgQuotaSummary] = useState<{ flash?: number; pro?: number; claude?: number } | null>(null);
+  const [agAuthUrl, setAgAuthUrl] = useState('');
+  const [agAuthCode, setAgAuthCode] = useState('');
+  const [agAuthBusy, setAgAuthBusy] = useState(false);
+  const [agAuthError, setAgAuthError] = useState('');
   const [messages, setMessages] = useState<FloatMessage[]>([]);
 
   // Draggable bubble position
@@ -118,18 +126,31 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   const playbackAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackUrlRef = useRef<string | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
+  const playbackSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const playbackRafRef = useRef<number>(0);
   const clientId = useMemo(() => getClientId(), []);
 
   useEffect(() => {
-    const onResize = () => {
+    const syncPos = () => {
+      if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
       setBubblePos((prev) => ({
-        x: Math.max(10, Math.min(window.innerWidth - 78, prev.x > window.innerWidth / 2 ? window.innerWidth - 82 : 12)),
-        y: Math.max(72, Math.min(window.innerHeight - 120, prev.y)),
+        x: Math.max(10, Math.min(window.innerWidth - 78, prev.x > window.innerWidth / 2 || prev.x <= 16 ? window.innerWidth - 82 : 12)),
+        y: Math.max(72, Math.min(window.innerHeight - 120, prev.y || Math.round(window.innerHeight * 0.3))),
       }));
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const rafId = window.requestAnimationFrame(() => {
+      if (window.innerWidth > 0) {
+        setBubblePos((prev) => ({
+          x: prev.x <= 12 && window.innerWidth > 120 ? Math.max(12, window.innerWidth - 82) : Math.max(10, Math.min(window.innerWidth - 78, prev.x)),
+          y: Math.max(72, Math.min(window.innerHeight - 120, prev.y)),
+        }));
+      }
+    });
+    window.addEventListener('resize', syncPos);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', syncPos);
+    };
   }, []);
 
   useEffect(() => {
@@ -144,19 +165,21 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
         headers: { 'x-horus-client': clientId },
       });
       if (res.ok) {
-        const data = (await res.json()) as { quota?: QuotaInfo };
+        const data = (await res.json()) as {
+          ready?: boolean;
+          accountEmail?: string | null;
+          quotaSummary?: { flash?: number; pro?: number; claude?: number } | null;
+          quota?: QuotaInfo;
+        };
+        if (typeof data.ready === 'boolean') setAgReady(data.ready);
+        if (data.accountEmail !== undefined) setAgEmail(data.accountEmail ?? null);
+        if (data.quotaSummary !== undefined) setAgQuotaSummary(data.quotaSummary ?? null);
         if (data.quota) setQuota(data.quota);
       }
     } catch {
       // non-fatal
     }
   }, [clientId]);
-
-  useEffect(() => {
-    if (open) {
-      void fetchQuota();
-    }
-  }, [open, fetchQuota]);
 
   const setTempEmotion = useCallback((next: LivingFaceEmotion, ms = 4500) => {
     setEmotion(next);
@@ -169,6 +192,90 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
       }, ms);
     }
   }, []);
+
+  const startAgLogin = useCallback(async () => {
+    setAgAuthBusy(true);
+    setAgAuthError('');
+    try {
+      const res = await fetch('/api/antigravity/login/start', { method: 'POST' });
+      const data = (await res.json()) as {
+        url?: string;
+        alreadySignedIn?: boolean;
+        error?: string;
+      };
+      if (data.alreadySignedIn) {
+        setAgAuthUrl('');
+        setAgAuthCode('');
+        await fetchQuota();
+        setTempEmotion('happy', 3000);
+        return;
+      }
+      if (data.url) {
+        setAgAuthUrl(data.url);
+      } else {
+        setAgAuthError(data.error || 'Gagal membuat tautan otorisasi Google.');
+      }
+    } catch {
+      setAgAuthError('Server tidak terjangkau.');
+    } finally {
+      setAgAuthBusy(false);
+    }
+  }, [fetchQuota, setTempEmotion]);
+
+  const submitAgCode = useCallback(async () => {
+    const trimmed = agAuthCode.trim();
+    if (!trimmed) return;
+    setAgAuthBusy(true);
+    setAgAuthError('');
+    try {
+      const res = await fetch('/api/antigravity/login/code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: trimmed }),
+      });
+      const data = (await res.json()) as { ok?: boolean; email?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setAgAuthError(data.error || 'Kode otorisasi tidak valid atau kadaluarsa.');
+        return;
+      }
+      setAgAuthUrl('');
+      setAgAuthCode('');
+      setAgReady(true);
+      if (data.email) setAgEmail(data.email);
+      await fetchQuota();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ag_${Date.now()}`,
+          role: 'assistant',
+          text: `Antigravity terhubung${data.email ? ` (${data.email})` : ''}. Float sekarang memakai jatah Antigravity kamu.`,
+          emotion: 'happy',
+        },
+      ]);
+      setTempEmotion('happy', 3000);
+    } catch {
+      setAgAuthError('Gagal memverifikasi kode ke server.');
+    } finally {
+      setAgAuthBusy(false);
+    }
+  }, [agAuthCode, fetchQuota, setTempEmotion]);
+
+  const cancelAgLogin = useCallback(async () => {
+    setAgAuthUrl('');
+    setAgAuthCode('');
+    setAgAuthError('');
+    try {
+      await fetch('/api/antigravity/login/cancel', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      void fetchQuota();
+    }
+  }, [open, fetchQuota]);
 
   const stopAudioMeter = useCallback(() => {
     if (audioRafRef.current) {
@@ -192,6 +299,25 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     setLiveTranscript('');
   }, [stopAudioMeter]);
 
+  const unlockAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+        playbackCtxRef.current = new AudioCtx();
+      }
+      if (playbackCtxRef.current.state === 'suspended') {
+        void playbackCtxRef.current.resume();
+      }
+      return playbackCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const stopSpeaking = useCallback(() => {
     if (ttsAbortRef.current) {
       ttsAbortRef.current.abort();
@@ -201,6 +327,16 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
       cancelAnimationFrame(playbackRafRef.current);
       playbackRafRef.current = 0;
     }
+    for (const src of playbackSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+    }
+    playbackSourcesRef.current.clear();
     if (playbackAudioRef.current) {
       try {
         playbackAudioRef.current.pause();
@@ -214,14 +350,6 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
       URL.revokeObjectURL(playbackUrlRef.current);
       playbackUrlRef.current = null;
     }
-    if (playbackCtxRef.current) {
-      try {
-        void playbackCtxRef.current.close();
-      } catch {
-        // ignore
-      }
-      playbackCtxRef.current = null;
-    }
     faceRef.current?.setAudioLevel(0);
     miniFaceRef.current?.setAudioLevel(0);
   }, []);
@@ -230,13 +358,21 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     return () => {
       stopListening();
       stopSpeaking();
+      if (playbackCtxRef.current) {
+        try {
+          void playbackCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+        playbackCtxRef.current = null;
+      }
       if (emotionTimerRef.current) window.clearTimeout(emotionTimerRef.current);
     };
   }, [stopListening, stopSpeaking]);
 
-  // Voice always uses natural Gemini 3.8 Flash Lite TTS (never robotic browser/Google Web Speech)
+  // Voice always uses streaming Gemini 3.8 Flash Lite TTS (progressive 24kHz PCM, low latency)
   const speakText = useCallback(
-    (rawText: string, emo: LivingFaceEmotion) => {
+    (rawText: string, emo: LivingFaceEmotion, ttsToken?: string) => {
       const text = cleanSpeechText(rawText);
       setTempEmotion(emo, 5500);
       stopSpeaking();
@@ -247,19 +383,139 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
 
       const controller = new AbortController();
       ttsAbortRef.current = controller;
-      setFaceState('speaking');
+      const audioCtx = unlockAudioContext();
 
       void (async () => {
         try {
+          // Progressive PCM streaming path via Web Audio API
+          if (audioCtx && typeof ReadableStream !== 'undefined') {
+            if (audioCtx.state === 'suspended') {
+              await audioCtx.resume().catch(() => {});
+            }
+
+            const res = await fetch('/api/float/tts/stream', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, emotion: emo, voice: 'Puck', ttsToken }),
+              signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+
+            if (res.ok && res.body) {
+              const analyser = audioCtx.createAnalyser();
+              analyser.fftSize = 256;
+              analyser.smoothingTimeConstant = 0.5;
+              analyser.connect(audioCtx.destination);
+
+              const timeSamples = new Uint8Array(analyser.fftSize);
+              let lipSyncStarted = false;
+              const startLipSync = () => {
+                if (lipSyncStarted) return;
+                lipSyncStarted = true;
+                setFaceState('speaking');
+                const tick = () => {
+                  if (controller.signal.aborted || playbackSourcesRef.current.size === 0) {
+                    faceRef.current?.setAudioLevel(0);
+                    miniFaceRef.current?.setAudioLevel(0);
+                    return;
+                  }
+                  analyser.getByteTimeDomainData(timeSamples);
+                  let sumSq = 0;
+                  for (let i = 0; i < timeSamples.length; i += 1) {
+                    const v = (timeSamples[i] - 128) / 128;
+                    sumSq += v * v;
+                  }
+                  const rms = Math.sqrt(sumSq / timeSamples.length);
+                  const level = Math.min(1, rms * 5.0);
+                  faceRef.current?.setAudioLevel(level);
+                  miniFaceRef.current?.setAudioLevel(level);
+                  playbackRafRef.current = requestAnimationFrame(tick);
+                };
+                playbackRafRef.current = requestAnimationFrame(tick);
+              };
+
+              const reader = res.body.getReader();
+              let nextPlayTime = audioCtx.currentTime + 0.02;
+              let leftoverByte: number | null = null;
+              let streamDone = false;
+              let totalSamples = 0;
+
+              const maybeFinish = () => {
+                if (!controller.signal.aborted && streamDone && playbackSourcesRef.current.size === 0) {
+                  stopSpeaking();
+                  setFaceState('idle');
+                }
+              };
+
+              while (!controller.signal.aborted) {
+                const { value, done } = await reader.read();
+                if (done) {
+                  streamDone = true;
+                  break;
+                }
+                if (!value || value.length === 0) continue;
+
+                // Ensure 2-byte alignment for Int16 little-endian PCM
+                let pcmBytes = value;
+                if (leftoverByte !== null) {
+                  const combined = new Uint8Array(value.length + 1);
+                  combined[0] = leftoverByte;
+                  combined.set(value, 1);
+                  pcmBytes = combined;
+                  leftoverByte = null;
+                }
+                if (pcmBytes.length % 2 === 1) {
+                  leftoverByte = pcmBytes[pcmBytes.length - 1];
+                  pcmBytes = pcmBytes.subarray(0, pcmBytes.length - 1);
+                }
+                if (pcmBytes.length < 2) continue;
+
+                const sampleCount = pcmBytes.length >> 1;
+                totalSamples += sampleCount;
+                const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+                const audioBuf = audioCtx.createBuffer(1, sampleCount, 24000);
+                const channel = audioBuf.getChannelData(0);
+                for (let i = 0; i < sampleCount; i += 1) {
+                  channel[i] = view.getInt16(i * 2, true) / 32768;
+                }
+
+                const source = audioCtx.createBufferSource();
+                source.buffer = audioBuf;
+                source.connect(analyser);
+
+                const startAt = Math.max(audioCtx.currentTime + 0.015, nextPlayTime);
+                nextPlayTime = startAt + audioBuf.duration;
+
+                playbackSourcesRef.current.add(source);
+                source.onended = () => {
+                  playbackSourcesRef.current.delete(source);
+                  try {
+                    source.disconnect();
+                  } catch {
+                    // ignore
+                  }
+                  maybeFinish();
+                };
+
+                source.start(startAt);
+                startLipSync();
+              }
+
+              maybeFinish();
+              if (totalSamples > 0 || controller.signal.aborted) {
+                return;
+              }
+            }
+          }
+
+          // Fallback to unary WAV endpoint if streaming is unavailable
           const res = await fetch('/api/float/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text, emotion: emo, voice: 'Puck' }),
             signal: controller.signal,
           });
-          if (controller.signal.aborted) return;
-
-          if (!res.ok) {
+          if (controller.signal.aborted || !res.ok) {
             setFaceState('idle');
             return;
           }
@@ -281,43 +537,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
           const audio = new Audio(url);
           audio.preload = 'auto';
           playbackAudioRef.current = audio;
-
-          // Wire Web Audio analyser for real-time amplitude lip-sync
-          try {
-            const audioCtx = new AudioContext();
-            playbackCtxRef.current = audioCtx;
-            const source = audioCtx.createMediaElementSource(audio);
-            const analyser = audioCtx.createAnalyser();
-            analyser.fftSize = 256;
-            analyser.smoothingTimeConstant = 0.55;
-            source.connect(analyser);
-            analyser.connect(audioCtx.destination);
-            const samples = new Uint8Array(analyser.fftSize);
-            const tick = () => {
-              if (!playbackAudioRef.current || playbackAudioRef.current.paused || controller.signal.aborted) {
-                return;
-              }
-              analyser.getByteTimeDomainData(samples);
-              let sumSq = 0;
-              for (let i = 0; i < samples.length; i += 1) {
-                const v = (samples[i] - 128) / 128;
-                sumSq += v * v;
-              }
-              const rms = Math.sqrt(sumSq / samples.length);
-              const level = Math.min(1, rms * 4.8);
-              faceRef.current?.setAudioLevel(level);
-              miniFaceRef.current?.setAudioLevel(level);
-              playbackRafRef.current = requestAnimationFrame(tick);
-            };
-            if (audioCtx.state === 'suspended') {
-              void audioCtx.resume();
-            }
-            audio.onplay = () => {
-              playbackRafRef.current = requestAnimationFrame(tick);
-            };
-          } catch {
-            // Audio still plays cleanly even if AudioContext is unavailable
-          }
+          setFaceState('speaking');
 
           audio.onended = () => {
             if (!controller.signal.aborted) {
@@ -341,7 +561,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
         }
       })();
     },
-    [stopSpeaking, setTempEmotion],
+    [stopSpeaking, setTempEmotion, unlockAudioContext],
   );
 
   const openExternalSafe = useCallback((url: string) => {
@@ -367,6 +587,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text || isBusy) return;
+      unlockAudioContext();
       stopListening();
       stopSpeaking();
 
@@ -405,13 +626,20 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
           tradePlan?: TradePlan;
           waAction?: WaAction;
           quota?: QuotaInfo;
+          accountEmail?: string | null;
+          ttsToken?: string;
+          code?: string;
           error?: string;
         };
 
         if (data.quota) setQuota(data.quota);
+        if (data.accountEmail) setAgEmail(data.accountEmail);
 
         if (!res.ok) {
-          const errText = data.error || `Gagal terhubung ke Gemini (${res.status}).`;
+          if (res.status === 401 || data.code === 'ANTIGRAVITY_NOT_CONNECTED') {
+            setAgReady(false);
+          }
+          const errText = data.error || `Gagal terhubung ke Antigravity (${res.status}).`;
           setMessages((prev) => [
             ...prev,
             { id: `e_${Date.now()}`, role: 'assistant', text: errText, emotion: 'sad', error: true },
@@ -433,7 +661,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
           waAction: data.waAction,
         };
         setMessages((prev) => [...prev, assistantMsg]);
-        speakText(reply, emo);
+        speakText(reply, emo, data.ttsToken);
       } catch (err) {
         const errText = err instanceof Error ? err.message : 'Koneksi terputus.';
         setMessages((prev) => [
@@ -446,7 +674,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
         setIsBusy(false);
       }
     },
-    [clientId, controlEnabled, isBusy, messages, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking],
+    [clientId, controlEnabled, isBusy, messages, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking, unlockAudioContext],
   );
 
   const startListening = useCallback(async () => {
@@ -537,6 +765,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   }, [sendMessage, setTempEmotion, stopAudioMeter, stopListening, stopSpeaking]);
 
   const handleFaceClick = useCallback(() => {
+    unlockAudioContext();
     if (faceState === 'speaking') {
       stopSpeaking();
       void startListening();
@@ -546,7 +775,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     } else if (faceState === 'idle') {
       void startListening();
     }
-  }, [faceState, startListening, stopListening, stopSpeaking]);
+  }, [faceState, startListening, stopListening, stopSpeaking, unlockAudioContext]);
 
   const handleConfirmTrade = useCallback(
     (msgId: string, approved: boolean) => {
@@ -574,6 +803,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
 
   const handleSendWa = useCallback(
     async (msgId: string, waAction: WaAction) => {
+      unlockAudioContext();
       setMessages((prev) =>
         prev.map((m) => (m.id === msgId ? { ...m, waStatus: 'sending', waError: undefined } : m)),
       );
@@ -633,7 +863,11 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
       origY: bubblePos.y,
       moved: false,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore on WebViews without full pointer capture
+    }
   };
 
   const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -652,7 +886,13 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   const handleBubblePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const info = dragRef.current;
     dragRef.current = null;
-    e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     if (!info) return;
     if (info.moved) {
       const snapRight = bubblePos.x + 34 > window.innerWidth / 2;
@@ -702,12 +942,33 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
             transition={{ type: 'spring', stiffness: 400, damping: 32 }}
             className="fixed bottom-3 left-2.5 right-2.5 sm:left-auto sm:right-4 sm:w-[372px] z-[95] flex flex-col rounded-[28px] bg-white dark:bg-[#111520] border border-zinc-200/80 dark:border-zinc-800 shadow-[0_18px_56px_rgba(15,23,42,0.2)] overflow-hidden"
           >
-            {/* Minimal Header: Horus + Gerak toggle + Close */}
-            <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
-              <span className="font-display text-[17px] font-bold tracking-tight text-zinc-900 dark:text-white">
-                Horus
-              </span>
-              <div className="flex items-center gap-3.5">
+            {/* Minimal Header: Horus + Antigravity status + Gerak toggle + Close */}
+            <div className="flex items-center justify-between px-4 pt-3.5 pb-2 gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-display text-[17px] font-bold tracking-tight text-zinc-900 dark:text-white shrink-0">
+                  Horus
+                </span>
+                <span
+                  title={
+                    agReady
+                      ? `Antigravity aktif${agEmail ? `: ${agEmail}` : ''}`
+                      : 'Login Antigravity untuk memakai jatah gratis/Pro kamu'
+                  }
+                  className="inline-flex items-center gap-1 rounded-md bg-zinc-100 dark:bg-zinc-800/90 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px]"
+                >
+                  <BrandLogo brand="antigravity" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {agReady
+                      ? agQuotaSummary?.flash !== undefined
+                        ? `AG ${agQuotaSummary.flash}%`
+                        : agEmail
+                          ? agEmail.split('@')[0]
+                          : 'Antigravity'
+                      : 'Belum login'}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center gap-3.5 shrink-0">
                 <label className="flex items-center gap-2 cursor-pointer select-none">
                   <span className="text-[14px] font-medium text-zinc-800 dark:text-zinc-200">
                     Gerak
@@ -763,6 +1024,75 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
                   </p>
                 )}
               </div>
+
+              {/* Inline Antigravity OAuth (Authorization Code) Card when not connected */}
+              {agReady === false && (
+                <div className="mb-2 rounded-[18px] border border-zinc-200 dark:border-zinc-700/80 bg-[#F6F7F9] dark:bg-zinc-800/70 p-3 text-[12px] space-y-2">
+                  <div className="flex items-center gap-2">
+                    <BrandLogo brand="antigravity" className="h-4 w-4 shrink-0" />
+                    <span className="font-semibold text-zinc-900 dark:text-white">
+                      Masuk Antigravity (Kode Otorisasi)
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] leading-snug text-zinc-600 dark:text-zinc-300">
+                    Float memakai jatah akun Google Antigravity kamu — masuk sekali seperti di OpenCode.
+                  </p>
+                  {agAuthUrl ? (
+                    <div className="space-y-2 pt-0.5">
+                      <a
+                        href={agAuthUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white py-2 px-3 text-[12px] font-semibold text-white dark:text-zinc-900"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Buka Halaman Login Google</span>
+                      </a>
+                      <p className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                        Setelah login, halaman resmi Google Antigravity akan menampilkan kode otorisasi beserta tombol Copy.
+                      </p>
+                      <input
+                        type="text"
+                        value={agAuthCode}
+                        onChange={(e) => setAgAuthCode(e.target.value)}
+                        placeholder="Tempel kode otorisasi di sini (4/0A...)"
+                        className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-[12px] text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void cancelAgLogin()}
+                          className="flex-1 rounded-xl bg-zinc-200 dark:bg-zinc-700 py-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={agAuthBusy || !agAuthCode.trim()}
+                          onClick={() => void submitAgCode()}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-1.5 text-[11.5px] font-semibold text-white disabled:opacity-40"
+                        >
+                          {agAuthBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Konfirmasi</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={agAuthBusy}
+                      onClick={() => void startAgLogin()}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white py-2 px-3 text-[12px] font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
+                    >
+                      {agAuthBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LogIn className="h-3.5 w-3.5" />}
+                      <span>Dapatkan Kode Otorisasi</span>
+                    </button>
+                  )}
+                  {agAuthError && (
+                    <p className="text-[11px] font-medium text-red-600 dark:text-red-400">{agAuthError}</p>
+                  )}
+                </div>
+              )}
 
               {/* Conversation Messages */}
               {messages.length > 0 && (
