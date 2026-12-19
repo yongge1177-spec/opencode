@@ -37,31 +37,31 @@ WARNING: Using flatDir should be avoided because it doesn't support any meta-dat
 > Task :app:generateDebugResValues
 > Task :capacitor-android:generateDebugResValues
 > Task :capacitor-android:generateDebugResources
-> Task :capacitor-cordova-android-plugins:generateDebugResValues
-> Task :capacitor-cordova-android-plugins:generateDebugResources
-> Task :app:generateDebugResources
 > Task :app:compileDebugNavigationResources
-> Task :app:createDebugCompatibleScreenManifests
+> Task :capacitor-cordova-android-plugins:generateDebugResValues
 > Task :capacitor-android:packageDebugResources
+> Task :capacitor-cordova-android-plugins:generateDebugResources
 > Task :capacitor-cordova-android-plugins:packageDebugResources
 > Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources
+> Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :capacitor-android:extractDeepLinksDebug
-> Task :capacitor-android:processDebugManifest
 > Task :app:mergeDebugResources
-> Task :capacitor-cordova-android-plugins:extractDeepLinksDebug
+> Task :capacitor-android:processDebugManifest
 > Task :app:packageDebugResources
+> Task :capacitor-cordova-android-plugins:extractDeepLinksDebug
 > Task :capacitor-cordova-android-plugins:processDebugManifest
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:processDebugManifestForPackage
 > Task :capacitor-android:compileDebugLibraryResources
-> Task :capacitor-cordova-android-plugins:compileDebugLibraryResources
 > Task :capacitor-android:parseDebugLocalResources
+> Task :capacitor-cordova-android-plugins:compileDebugLibraryResources
 > Task :capacitor-cordova-android-plugins:parseDebugLocalResources
-> Task :capacitor-cordova-android-plugins:generateDebugRFile
 > Task :capacitor-android:generateDebugRFile
+> Task :capacitor-cordova-android-plugins:generateDebugRFile
 > Task :capacitor-android:javaPreCompileDebug
 > Task :app:processDebugResources
 
@@ -98,26 +98,26 @@ Note: Recompile with -Xlint:deprecation for details.
 > Task :app:processDebugJavaRes NO-SOURCE
 > Task :capacitor-android:processDebugJavaRes
 > Task :capacitor-cordova-android-plugins:processDebugJavaRes NO-SOURCE
-> Task :app:mergeDebugJavaResource
 > Task :app:mergeDebugGlobalSynthetics
 > Task :app:checkDebugDuplicateClasses
-> Task :capacitor-android:bundleLibRuntimeToDirDebug
-> Task :capacitor-cordova-android-plugins:bundleLibRuntimeToDirDebug
+> Task :app:mergeDebugJavaResource
 > Task :app:mergeExtDexDebug
+> Task :capacitor-cordova-android-plugins:bundleLibRuntimeToDirDebug
+> Task :capacitor-android:bundleLibRuntimeToDirDebug
 > Task :app:mergeProjectDexDebug
 > Task :app:mergeDebugJniLibFolders
 > Task :capacitor-android:mergeDebugJniLibFolders
-> Task :app:mergeLibDexDebug
 > Task :capacitor-android:mergeDebugNativeLibs NO-SOURCE
 > Task :capacitor-android:copyDebugJniLibsProjectOnly
 > Task :capacitor-cordova-android-plugins:mergeDebugJniLibFolders
 > Task :capacitor-cordova-android-plugins:mergeDebugNativeLibs NO-SOURCE
 > Task :capacitor-cordova-android-plugins:copyDebugJniLibsProjectOnly
-> Task :app:validateSigningDebug
 > Task :app:mergeDebugNativeLibs NO-SOURCE
 > Task :app:stripDebugDebugSymbols NO-SOURCE
+> Task :app:validateSigningDebug
 > Task :app:writeDebugAppMetadata
 > Task :app:writeDebugSigningConfigVersions
+> Task :app:mergeLibDexDebug
 > Task :capacitor-android:checkDebugAarMetadata
 > Task :capacitor-android:stripDebugDebugSymbols NO-SOURCE
 > Task :capacitor-android:copyDebugJniLibsProjectAndLocalJars
@@ -150,5 +150,5 @@ Note: Recompile with -Xlint:deprecation for details.
 
 [Incubating] Problems report is available at: file:///home/runner/work/opencode/opencode/android/build/reports/problems/problems-report.html
 
-BUILD SUCCESSFUL in 2m 17s
+BUILD SUCCESSFUL in 1m 39s
 94 actionable tasks: 94 executed

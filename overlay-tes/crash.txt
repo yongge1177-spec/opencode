@@ -1,2 +1,35 @@
 --------- beginning of main
-12-19 14:48:49.609  1910  1910 I HorusTest: service=true
+12-19 14:58:30.339  1958  1958 I HorusTest: service=true
+12-19 14:58:36.708  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint (unset) for first_contentful_paint 1.811 s
+12-19 14:58:36.709  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint (unset) for first_contentful_paint 1.811 s
+12-19 14:58:36.710  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint (unset) for first_contentful_paint 1.811 s
+12-19 14:58:36.710  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint (unset) for first_contentful_paint 1.811 s
+12-19 14:58:37.124  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:37.445  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:37.610  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:37.842  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:38.055  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:39.556  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:39.731  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:39.902  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:41.368  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:44.518  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:46.078  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:48.287  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:49.440  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:52.236  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:55.772  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:55.803  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:55.804  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:59.482  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:59.482  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:59.499  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:59.500  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:58:59.737  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:04.473  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:05.362  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:05.370  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:05.981  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:06.181  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:07.461  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
+12-19 14:59:09.599  1958  1958 E chromium: [ERROR:page_load_metrics_update_dispatcher.cc(186)] Invalid first_paint 6.116 s for first_contentful_paint 1.811 s
