@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * Tugas hanya bisa dimulai dari ikon melayang di HP ini; server cuma menjawab "langkah berikutnya".
  */
 public class PhoneAgentService extends AccessibilityService {
-    static final String DEFAULT_SERVER = "https://opencode-production-57ac3353.up.railway.app";
+    static final String DEFAULT_SERVER = "https://horus-1.ai.studio";
     private static final int MAX_STEPS = 80;
 
     static volatile PhoneAgentService instance;
