@@ -905,12 +905,11 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
 
   const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
+    if (overlay) return; // di jendela aksesibilitas, geseran ditangani native (jendelanya yang bergeser)
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
     if (Math.abs(dx) + Math.abs(dy) > 6) dragRef.current.moved = true;
-    if (dragRef.current.moved && overlay) {
-      overlayBridge()?.moveBy?.(dx, dy); // jendela native yang bergeser, jari tetap di tempat
-    } else if (dragRef.current.moved) {
+    if (dragRef.current.moved) {
       setBubblePos({
         x: Math.max(8, Math.min(window.innerWidth - 78, dragRef.current.origX + dx)),
         y: Math.max(64, Math.min(window.innerHeight - 104, dragRef.current.origY + dy)),
@@ -929,9 +928,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
       // ignore
     }
     if (!info) return;
-    if (info.moved && overlay) {
-      overlayBridge()?.dragEnd?.();
-    } else if (info.moved) {
+    if (info.moved) {
       const snapRight = bubblePos.x + 34 > window.innerWidth / 2;
       setBubblePos((prev) => ({
         x: snapRight ? window.innerWidth - 82 : 12,

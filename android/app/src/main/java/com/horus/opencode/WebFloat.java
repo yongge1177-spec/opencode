@@ -10,7 +10,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -111,7 +113,60 @@ final class WebFloat {
             }
         });
 
-        root = new FrameLayout(service);
+        final int slop = ViewConfiguration.get(service).getScaledTouchSlop();
+        root = new FrameLayout(service) {
+            private float downX, downY;
+            private int startX, startY;
+            private boolean dragging;
+
+            // Geser ikon dihitung di native dari posisi jari di layar, supaya mulus dan tidak ikut jadi ketukan.
+            @Override
+            public boolean onInterceptTouchEvent(MotionEvent e) {
+                if (open) return false;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        startX = lp.x;
+                        startY = lp.y;
+                        dragging = false;
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!dragging && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > slop) {
+                            dragging = true;
+                            return true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                return dragging;
+            }
+
+            @Override
+            public boolean onTouchEvent(MotionEvent e) {
+                if (!dragging) return false;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE:
+                        lp.x = (int) Math.max(-px(40), Math.min(screenW() - px(104) + px(40), startX + (e.getRawX() - downX)));
+                        lp.y = (int) Math.max(0, Math.min(screenH() - px(76), startY + (e.getRawY() - downY)));
+                        try {
+                            windows.updateViewLayout(root, lp);
+                        } catch (Exception ignored) {
+                            // belum terpasang
+                        }
+                        break;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        dragging = false;
+                        snapAndSave();
+                        break;
+                    default:
+                        break;
+                }
+                return true;
+            }
+        };
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         lp = new WindowManager.LayoutParams(px(104), px(76), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT);
@@ -161,6 +216,14 @@ final class WebFloat {
         }
     }
 
+    private void snapAndSave() {
+        boolean right = lp.x + px(52) > screenW() / 2;
+        lp.x = right ? screenW() - px(104) + px(6) : -px(6);
+        savedX = lp.x;
+        savedY = lp.y;
+        apply();
+    }
+
     private void apply() {
         if (root == null) return;
         if (open) {
@@ -201,32 +264,6 @@ final class WebFloat {
             main.post(() -> {
                 panelH = px(cssPx);
                 if (open) apply();
-            });
-        }
-
-        @JavascriptInterface
-        public void moveBy(float dx, float dy) {
-            main.post(() -> {
-                if (root == null || open) return;
-                lp.x = (int) Math.max(-px(40), Math.min(screenW() - px(104) + px(40), lp.x + dx * dp));
-                lp.y = (int) Math.max(0, Math.min(screenH() - px(76), lp.y + dy * dp));
-                try {
-                    windows.updateViewLayout(root, lp);
-                } catch (Exception ignored) {
-                    // belum terpasang
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void dragEnd() {
-            main.post(() -> {
-                if (root == null || open) return;
-                boolean right = lp.x + px(52) > screenW() / 2;
-                lp.x = right ? screenW() - px(104) + px(6) : -px(6);
-                savedX = lp.x;
-                savedY = lp.y;
-                apply();
             });
         }
     }
