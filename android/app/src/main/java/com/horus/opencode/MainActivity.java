@@ -57,12 +57,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
+        PhoneAgentService.setAppInForeground(false);
         HorusNativePlugin.showBackgroundNotification(this);
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        PhoneAgentService.setAppInForeground(true);
         HorusNativePlugin.clearBackgroundNotification(this);
         offerAgent();
     }

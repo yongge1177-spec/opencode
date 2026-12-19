@@ -58,6 +58,7 @@ import {
   normalizePhoneModel,
   phoneModelInfo,
   phoneModelOptions,
+  synthesizeFloatVoice,
   warmPhoneAgent,
   type FloatHistoryItem,
 } from './horus-phone.ts';
@@ -3194,6 +3195,27 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  // Voice natural server-side via Gemini 3.8 Flash Lite TTS (bukan suara Google Web Speech yang kaku).
+  app.post('/api/float/tts', express.json({ limit: '50kb' }), async (req, res) => {
+    try {
+      const { text, emotion, voice } = req.body || {};
+      if (typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Teks tidak boleh kosong.' });
+        return;
+      }
+      const audio = await synthesizeFloatVoice({ text, emotion, voice });
+      res.json({ ok: true, ...audio });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuat suara.';
+      const status = /RESOURCE_EXHAUSTED|429/i.test(msg)
+        ? 429
+        : /API_KEY|PERMISSION_DENIED|403|401|belum aktif/i.test(msg)
+          ? 503
+          : 502;
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
+
   // Kirim pesan WhatsApp di latar belakang lewat sesi WA tertaut (tanpa menggerakkan layar HP).
   app.post('/api/float/wa-send', express.json({ limit: '50kb' }), async (req, res) => {
     try {
@@ -5429,6 +5451,298 @@ This archive contains your complete web application formatted for Android instal
       whatsappService.setOwnerReviewBeforeSend(req.body.ownerReviewBeforeSend);
     }
     res.json(whatsappService.getStatus());
+  });
+
+  // ── WhatsApp Admin: Daftar Grup & Broadcast Terjadwal ──
+  app.get('/api/whatsapp/groups', async (_req, res) => {
+    try {
+      const groups = await whatsappService.listGroups();
+      res.json({ groups });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 500).json({
+        error: typed.message || 'Gagal mengambil daftar grup WhatsApp.',
+        code: typed.code || 'WA_GROUPS_FAILED',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/groups/discover', jsonParser, async (req, res) => {
+    try {
+      const { query, count } = req.body || {};
+      const data = await whatsappService.discoverGroups({
+        query: typeof query === 'string' ? query : undefined,
+        count: typeof count === 'number' ? count : Number(count),
+      });
+      res.json(data);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 500).json({
+        error: typed.message || 'Gagal mencari grup WhatsApp asli.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/groups/join', jsonParser, async (req, res) => {
+    try {
+      const { codes } = req.body || {};
+      const data = await whatsappService.joinGroupsBatch(Array.isArray(codes) ? codes : []);
+      res.json(data);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal bergabung ke grup WhatsApp.',
+      });
+    }
+  });
+
+  app.get('/api/whatsapp/broadcasts', (_req, res) => {
+    res.json({ broadcasts: whatsappService.listBroadcasts() });
+  });
+
+  app.post('/api/whatsapp/broadcasts', express.json({ limit: '12mb' }), async (req, res) => {
+    try {
+      const { message, groups, sendNow, scheduledAt, image } = req.body || {};
+      const broadcast = await whatsappService.createBroadcast({
+        message,
+        groups,
+        sendNow: Boolean(sendNow),
+        scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
+        image:
+          image && typeof image === 'object'
+            ? {
+                dataBase64: typeof image.dataBase64 === 'string' ? image.dataBase64 : undefined,
+                mimeType: typeof image.mimeType === 'string' ? image.mimeType : undefined,
+                name: typeof image.name === 'string' ? image.name : undefined,
+              }
+            : undefined,
+      });
+      res.status(201).json({ broadcast, broadcasts: whatsappService.listBroadcasts() });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal membuat broadcast WhatsApp.',
+      });
+    }
+  });
+
+  app.get('/api/whatsapp/broadcasts/:id/image', (req, res) => {
+    const img = whatsappService.getBroadcastImage(req.params.id);
+    if (!img) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.setHeader('Content-Type', img.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(img.filePath);
+  });
+
+  app.post('/api/whatsapp/broadcasts/:id/send-now', async (req, res) => {
+    try {
+      const broadcast = await whatsappService.runBroadcastNow(req.params.id);
+      res.json({ broadcast, broadcasts: whatsappService.listBroadcasts() });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mengirim broadcast sekarang.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/broadcasts/:id/cancel', (req, res) => {
+    try {
+      const broadcast = whatsappService.cancelBroadcast(req.params.id);
+      if (!broadcast) {
+        res.status(404).json({ error: 'Broadcast tidak ditemukan.' });
+        return;
+      }
+      res.json({ broadcast, broadcasts: whatsappService.listBroadcasts() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membatalkan broadcast.',
+      });
+    }
+  });
+
+  app.delete('/api/whatsapp/broadcasts/:id', (req, res) => {
+    try {
+      const ok = whatsappService.deleteBroadcast(req.params.id);
+      if (!ok) {
+        res.status(404).json({ error: 'Broadcast tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, broadcasts: whatsappService.listBroadcasts() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus broadcast.',
+      });
+    }
+  });
+
+  // ── Saluran WhatsApp Milik Pemilik (Newsletters) ──
+  app.get('/api/whatsapp/channels', async (req, res) => {
+    try {
+      let channels = whatsappService.listChannels();
+      const isConnected = whatsappService.getStatus().status === 'connected';
+      if ((channels.length === 0 && isConnected) || req.query.refresh === '1') {
+        try {
+          channels = await whatsappService.refreshChannels();
+        } catch {
+          // fallback to cached list
+        }
+      }
+      res.json({ channels, debug: whatsappService.lastMexDebug });
+    } catch {
+      res.json({ channels: whatsappService.listChannels() });
+    }
+  });
+
+  app.post('/api/whatsapp/channels/refresh', async (_req, res) => {
+    try {
+      const channels = await whatsappService.refreshChannels();
+      res.json({ channels, debug: whatsappService.lastMexDebug });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal menyegarkan daftar saluran dari WhatsApp.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/channels/link', jsonParser, async (req, res) => {
+    try {
+      const input = typeof req.body?.input === 'string' ? req.body.input : '';
+      const channel = await whatsappService.linkOwnedChannel(input);
+      res.status(201).json({ channel, channels: whatsappService.listChannels() });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal menghubungkan saluran WhatsApp.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/channels', jsonParser, async (req, res) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name : '';
+      const description = typeof req.body?.description === 'string' ? req.body.description : undefined;
+      const channel = await whatsappService.createChannel(name, description);
+      res.status(201).json({ channel, channels: whatsappService.listChannels() });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal membuat saluran WhatsApp.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/channels/post', express.json({ limit: '12mb' }), async (req, res) => {
+    try {
+      const { jids, message, image } = req.body || {};
+      const result = await whatsappService.postToChannels({
+        jids: Array.isArray(jids) ? jids.filter((x: unknown): x is string => typeof x === 'string') : [],
+        message: typeof message === 'string' ? message : undefined,
+        image:
+          image && typeof image === 'object'
+            ? {
+                dataBase64: typeof image.dataBase64 === 'string' ? image.dataBase64 : undefined,
+                mimeType: typeof image.mimeType === 'string' ? image.mimeType : undefined,
+                name: typeof image.name === 'string' ? image.name : undefined,
+              }
+            : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mengirim postingan ke saluran.',
+      });
+    }
+  });
+
+  app.patch('/api/whatsapp/channels/:jid', jsonParser, async (req, res) => {
+    try {
+      const channel = await whatsappService.updateChannel(req.params.jid, {
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+      });
+      res.json({ channel, channels: whatsappService.listChannels() });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal memperbarui saluran.',
+      });
+    }
+  });
+
+  app.delete('/api/whatsapp/channels/:jid', (req, res) => {
+    const ok = whatsappService.unlinkChannel(req.params.jid);
+    if (!ok) {
+      res.status(404).json({ error: 'Saluran tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, channels: whatsappService.listChannels() });
+  });
+
+  // ── Koleksi Stiker Pemilik untuk AI Agent WhatsApp ──
+  app.get('/api/whatsapp/stickers', (_req, res) => {
+    res.json({ stickers: whatsappService.listStickers() });
+  });
+
+  app.post('/api/whatsapp/stickers', express.json({ limit: '8mb' }), async (req, res) => {
+    try {
+      const { dataBase64, label, mimeType } = req.body || {};
+      const sticker = await whatsappService.addUploadedSticker({
+        dataBase64: typeof dataBase64 === 'string' ? dataBase64 : '',
+        label: typeof label === 'string' ? label : undefined,
+        mimeType: typeof mimeType === 'string' ? mimeType : undefined,
+      });
+      res.status(201).json({ sticker, stickers: whatsappService.listStickers() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengunggah stiker.' });
+    }
+  });
+
+  app.post('/api/whatsapp/stickers/stickerly', jsonParser, async (req, res) => {
+    try {
+      const queryOrUrl = typeof req.body?.queryOrUrl === 'string' ? req.body.queryOrUrl.trim() : '';
+      const rawLimit = Number(req.body?.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.min(10, Math.max(1, Math.floor(rawLimit))) : 6;
+      const result = await whatsappService.importStickerlyPack(queryOrUrl, limit);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengambil stiker dari Sticker.ly.' });
+    }
+  });
+
+  app.get('/api/whatsapp/stickers/:id/file', (req, res) => {
+    const file = whatsappService.getStickerFile(req.params.id);
+    if (!file) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(file.filePath);
+  });
+
+  app.patch('/api/whatsapp/stickers/:id', jsonParser, (req, res) => {
+    const label = typeof req.body?.label === 'string' ? req.body.label : '';
+    const updated = whatsappService.updateStickerLabel(req.params.id, label);
+    if (!updated) {
+      res.status(404).json({ error: 'Stiker tidak ditemukan.' });
+      return;
+    }
+    res.json({ sticker: updated, stickers: whatsappService.listStickers() });
+  });
+
+  app.delete('/api/whatsapp/stickers/:id', (req, res) => {
+    const ok = whatsappService.deleteSticker(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Stiker tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, stickers: whatsappService.listStickers() });
   });
 
   app.post('/api/whatsapp/send-media', jsonParser, async (req, res) => {

@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  Megaphone,
   MessageCircle,
   Minimize2,
   RefreshCw,
@@ -29,6 +30,7 @@ import { MascotEmptyState } from './MascotEmptyState';
 import { ProjectDashboardTab } from './ProjectDashboardTab';
 import { ProvidersTab } from './ProvidersTab';
 import { VirtualPcTab } from './VirtualPcTab';
+import { WhatsAppAdminTab } from './WhatsAppAdminTab';
 import { WhatsAppLinkTab } from './WhatsAppLinkTab';
 import {
   buildPreviewDocument,
@@ -51,6 +53,7 @@ export type WorkspaceTab =
   | 'providers'
   | 'virtual-pc'
   | 'whatsapp'
+  | 'wa-admin'
   | 'dashboard';
 
 interface WorkspacePanelProps {
@@ -335,6 +338,7 @@ export function WorkspacePanel({
     { id: 'artifacts', label: 'Artifacts', icon: Layers, count: artifacts.length },
     { id: 'files', label: 'Files', icon: FolderOpen },
     { id: 'whatsapp', label: 'Tautan WA', icon: MessageCircle },
+    { id: 'wa-admin', label: 'WA Admin', icon: Megaphone },
     { id: 'dashboard', label: 'Dashboard', icon: ClipboardList },
     { id: 'providers', label: 'Providers', icon: Cpu },
     { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
@@ -986,7 +990,23 @@ export function WorkspacePanel({
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className="flex-1 overflow-y-auto flex flex-col"
           >
-            <WhatsAppLinkTab onOpenDashboard={() => onTabChange('dashboard')} />
+            <WhatsAppLinkTab
+              onOpenDashboard={() => onTabChange('dashboard')}
+              onOpenAdmin={() => onTabChange('wa-admin')}
+            />
+          </motion.div>
+        )}
+
+        {activeTab === 'wa-admin' && (
+          <motion.div
+            key="ws-tab-wa-admin"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto flex flex-col"
+          >
+            <WhatsAppAdminTab onOpenWhatsAppLink={() => onTabChange('whatsapp')} />
           </motion.div>
         )}
 

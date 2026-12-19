@@ -94,6 +94,27 @@ export function consumeFloatQuota(clientKey: string): { allowed: boolean; quota:
   return { allowed: true, quota: getFloatQuota(clientKey) };
 }
 
+const FLOAT_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+const VALID_TTS_VOICES = new Set(['Puck', 'Zephyr', 'Kore', 'Charon', 'Fenrir']);
+let cachedAudioAi: GoogleGenAI | null = null;
+let cachedAudioAiKey = '';
+
+function getAudioGeminiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('Gemini server belum aktif. Pastikan GEMINI_API_KEY sudah terpasang di Settings > Secrets.');
+  }
+  if (!cachedAudioAi || cachedAudioAiKey !== apiKey) {
+    cachedAudioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedAudioAiKey = apiKey;
+  }
+  return cachedAudioAi;
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -424,6 +445,87 @@ export async function askPhoneModel(
     throw new Error('Gemini tidak membalas JSON aksi yang bisa dipakai');
   }
   return action;
+}
+
+const EMOTION_VOICE_STYLE: Record<FloatEmotion, string> = {
+  neutral: 'Natural, warm, relaxed conversational Indonesian voice, not robotic',
+  happy: 'Warm, cheerful, friendly, smiling natural Indonesian voice',
+  excited: 'Energetic, bright, lively, enthusiastic natural Indonesian voice',
+  surprised: 'Slightly surprised, expressive, natural conversational Indonesian voice',
+  sad: 'Soft, calm, empathetic, gentle natural Indonesian voice',
+  curious: 'Playful, curious, engaging natural Indonesian voice',
+  focused: 'Clear, steady, helpful natural Indonesian voice',
+  wink: 'Playful, witty, light-hearted natural Indonesian voice',
+  love: 'Warm, affectionate, gentle natural Indonesian voice',
+  trading: 'Calm, sharp, confident Indonesian market analyst voice',
+};
+
+export interface FloatTtsResult {
+  audioBase64: string;
+  mimeType: string;
+  voice: string;
+}
+
+export async function synthesizeFloatVoice(opts: {
+  text: string;
+  emotion?: string;
+  voice?: string;
+}): Promise<FloatTtsResult> {
+  const cleaned = opts.text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' tautan ')
+    .replace(/[*_#>`~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 650);
+
+  if (!cleaned) {
+    throw new Error('Teks suara kosong.');
+  }
+
+  const emo: FloatEmotion = VALID_EMOTIONS.has(opts.emotion as FloatEmotion)
+    ? (opts.emotion as FloatEmotion)
+    : 'happy';
+  const requestedVoice = (opts.voice || 'Puck').trim();
+  const voice = VALID_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Puck';
+  const audioAi = getAudioGeminiClient();
+
+  const interaction = await audioAi.interactions.create({
+    model: FLOAT_TTS_MODEL,
+    input: [
+      {
+        type: 'text',
+        text: cleaned,
+        annotations: [
+          {
+            type: 'speech_metadata',
+            style: EMOTION_VOICE_STYLE[emo],
+          },
+        ],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [
+        {
+          language: 'id-ID',
+          voice,
+        },
+      ],
+    },
+    store: false,
+  });
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error('Suara tidak berhasil dibuat oleh Gemini TTS.');
+  }
+
+  return {
+    audioBase64: audio.data,
+    mimeType: audio.mime_type || 'audio/wav',
+    voice,
+  };
 }
 
 export async function warmPhoneAgent(base: string, auth: string | undefined, workspaceRoot: string): Promise<void> {

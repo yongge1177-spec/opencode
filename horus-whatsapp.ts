@@ -11,6 +11,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  normalizeMessageContent,
   useMultiFileAuthState,
   type WAMessage,
   type WASocket,
@@ -19,6 +20,9 @@ import JSZip from 'jszip';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { captureWeb, resolvePublicHost, type HostResolver } from './horus-browser.ts';
+import { fetchWithSafeRedirects } from './horus-web-tools.ts';
+import { phoneWebSearch } from './horus-phone-web.ts';
+import { executeWMexQuery } from '@whiskeysockets/baileys/lib/Socket/mex.js';
 
 export type WaConnectionStatus =
   | 'disconnected'
@@ -30,6 +34,87 @@ export type WaConnectionStatus =
 
 export type WaProjectStatus = 'pending' | 'proses' | 'selesai';
 export type WaHostingStatus = 'belum' | 'sudah';
+
+export interface WaGroupInfo {
+  jid: string;
+  name: string;
+  participantCount: number;
+  isAnnounce: boolean;
+}
+
+export interface WaFoundGroup {
+  code: string;
+  inviteUrl: string;
+  jid: string;
+  name: string;
+  participantCount: number;
+  description: string;
+  alreadyJoined: boolean;
+  requiresApproval: boolean;
+}
+
+export interface WaJoinGroupResult {
+  code: string;
+  status: 'joined' | 'pending' | 'already' | 'failed';
+  jid?: string;
+  error?: string;
+}
+
+export type WaBroadcastStatus =
+  | 'scheduled'
+  | 'sending'
+  | 'sent'
+  | 'partial'
+  | 'failed'
+  | 'cancelled';
+
+export interface WaBroadcastResult {
+  jid: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+  sentAt?: string;
+}
+
+export interface WaBroadcastRecord {
+  id: string;
+  message: string;
+  groups: Array<{ jid: string; name: string }>;
+  scheduledAt: string;
+  createdAt: string;
+  status: WaBroadcastStatus;
+  sentAt?: string;
+  results?: WaBroadcastResult[];
+  error?: string;
+  imagePath?: string;
+  imageMime?: string;
+  imageName?: string;
+  imageUrl?: string;
+}
+
+export interface WaStickerRecord {
+  id: string;
+  label: string;
+  source: 'wa' | 'upload' | 'stickerly';
+  hash: string;
+  fileName?: string;
+  mimeType: string;
+  createdAt: string;
+  imageUrl?: string;
+}
+
+export interface WaChannelRecord {
+  jid: string;
+  name: string;
+  description: string;
+  inviteCode?: string;
+  inviteUrl?: string;
+  subscribersCount: number;
+  role: 'OWNER' | 'ADMIN';
+  verified: boolean;
+  addedAt: string;
+  updatedAt: string;
+}
 
 export interface WaProjectRecord {
   id: string;
@@ -92,7 +177,7 @@ export interface WaEngineDeps {
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
 const INTERNAL_TAG_RE =
-  /\[\[(?:APPROVE_PROJECT|CLIENT_OK|REVISE_PROJECT|SEND_ZIP|SEND_IMAGE):[\s\S]*?\]\]/g;
+  /\[\[(?:APPROVE_PROJECT|CLIENT_OK|REVISE_PROJECT|SEND_ZIP|SEND_IMAGE|SEND_STICKER):[\s\S]*?\]\]/g;
 
 const MIME_MAP: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -171,6 +256,7 @@ export class WhatsAppAgentService {
   private readonly projectsDbFile: string;
   private readonly buyerSessionsDbFile: string;
   private readonly settingsDbFile: string;
+  private readonly broadcastsDbFile: string;
   private readonly deps: WaEngineDeps;
 
   private sock: WASocket | null = null;
@@ -191,6 +277,13 @@ export class WhatsAppAgentService {
   private reconnectTimer: NodeJS.Timeout | null = null;
 
   private projects: WaProjectRecord[] = [];
+  private broadcasts: WaBroadcastRecord[] = [];
+  private stickers: WaStickerRecord[] = [];
+  private channels: WaChannelRecord[] = [];
+  private seenChannelJids = new Set<string>();
+  private recentStickerlyUrls: string[] = [];
+  private broadcastTimer: NodeJS.Timeout | null = null;
+  private broadcastRunning = false;
   private buyerSessionIds = new Map<string, string>();
   private buyerQueue = new Map<string, Promise<void>>();
   private recentChats: WaChatPreview[] = [];
@@ -210,11 +303,16 @@ export class WhatsAppAgentService {
     this.projectsDbFile = path.resolve(this.projectsRoot, 'projects.json');
     this.buyerSessionsDbFile = path.resolve(this.projectsRoot, 'buyer-sessions.json');
     this.settingsDbFile = path.resolve(this.projectsRoot, 'settings.json');
+    this.broadcastsDbFile = path.resolve(this.projectsRoot, 'broadcasts.json');
     fs.mkdirSync(this.authDir, { recursive: true });
     fs.mkdirSync(this.projectsRoot, { recursive: true });
     this.loadSettings();
     this.loadProjects();
     this.loadBuyerSessions();
+    this.loadBroadcasts();
+    this.loadStickers();
+    this.loadChannels();
+    this.startBroadcastScheduler();
 
     // Auto-resume existing WhatsApp session if credentials were already registered
     const credsFile = path.join(this.authDir, 'creds.json');
@@ -507,6 +605,9 @@ export class WhatsAppAgentService {
           this.targetPhoneNumber = jidToPhone(sock.user.id);
         }
         console.log(`[whatsapp] Connected as ${this.connectedName} (${this.connectedJid})`);
+        void this.refreshChannels().catch((err) => {
+          console.warn('[whatsapp] Initial channels auto-fetch failed:', err);
+        });
       }
 
       if (connection === 'close') {
@@ -551,12 +652,79 @@ export class WhatsAppAgentService {
       }
     });
 
+    // Capture recent owner stickers AND owned channels synced on connect/reconnect
+    sock.ev.on('messaging-history.set', ({ chats, messages }) => {
+      if (this.sock !== sock) return;
+      const newsletterJids = new Set<string>();
+      if (Array.isArray(chats)) {
+        for (const c of chats) {
+          if (c?.id && c.id.endsWith('@newsletter')) newsletterJids.add(c.id);
+        }
+      }
+      if (Array.isArray(messages)) {
+        for (const m of messages) {
+          if (m?.key?.remoteJid && m.key.remoteJid.endsWith('@newsletter')) {
+            newsletterJids.add(m.key.remoteJid);
+          }
+        }
+        const ownStickers = messages
+          .filter((m) => {
+            if (!m?.key?.fromMe) return false;
+            const inner = normalizeMessageContent(m.message);
+            return Boolean(inner?.stickerMessage);
+          })
+          .slice(-20);
+        if (ownStickers.length > 0) {
+          void (async () => {
+            for (const m of ownStickers) {
+              if (this.stickers.length >= 50) break;
+              const inner = normalizeMessageContent(m.message);
+              if (!inner?.stickerMessage) continue;
+              await this.captureOwnerSticker(m, Boolean(inner.stickerMessage.isAnimated));
+            }
+          })();
+        }
+      }
+      if (newsletterJids.size > 0) {
+        void (async () => {
+          for (const njid of newsletterJids) {
+            await this.syncChannelByJidIfOwned(njid);
+          }
+        })();
+      }
+    });
+
+    sock.ev.on('chats.upsert', (chats) => {
+      if (this.sock !== sock || !Array.isArray(chats)) return;
+      for (const c of chats) {
+        if (c?.id && c.id.endsWith('@newsletter')) {
+          void this.syncChannelByJidIfOwned(c.id);
+        }
+      }
+    });
+
     sock.ev.on('messages.upsert', (event) => {
       if (this.sock !== sock) return;
-      if (event.type !== 'notify') return;
       for (const msg of event.messages) {
-        if (!msg.key || msg.key.fromMe) continue;
-        const jid = msg.key.remoteJid || '';
+        if (!msg.key) continue;
+        const rawRemoteJid = msg.key.remoteJid || '';
+        if (rawRemoteJid.endsWith('@newsletter')) {
+          void this.syncChannelByJidIfOwned(rawRemoteJid);
+        }
+        const innerMsg = normalizeMessageContent(msg.message);
+
+        // On WhatsApp Multi-Device, stickers sent from the owner's own phone arrive with
+        // event.type === 'append' (NOT 'notify'). Always capture them BEFORE the notify filter.
+        if (msg.key.fromMe) {
+          if (innerMsg?.stickerMessage) {
+            void this.captureOwnerSticker(msg, Boolean(innerMsg.stickerMessage.isAnimated));
+          }
+          continue;
+        }
+
+        if (event.type !== 'notify') continue;
+
+        const jid = rawRemoteJid;
         if (
           !jid ||
           jid === 'status@broadcast' ||
@@ -567,12 +735,12 @@ export class WhatsAppAgentService {
           continue;
         }
         const text =
-          msg.message?.conversation ||
-          msg.message?.extendedTextMessage?.text ||
-          msg.message?.imageMessage?.caption ||
-          msg.message?.videoMessage?.caption ||
+          innerMsg?.conversation ||
+          innerMsg?.extendedTextMessage?.text ||
+          innerMsg?.imageMessage?.caption ||
+          innerMsg?.videoMessage?.caption ||
           '';
-        const hasImage = Boolean(msg.message?.imageMessage);
+        const hasImage = Boolean(innerMsg?.imageMessage);
         if (!text.trim() && !hasImage) continue;
         const pushName = (msg.pushName || '').trim() || jidToPhone(jid);
         const promptBody = text.trim() || '(Pembeli mengirim gambar)';
@@ -1108,6 +1276,13 @@ AKSI TERSEMBUNYI (tulis diam-diam di baris paling akhir HANYA kalau kondisinya p
   [[SEND_IMAGE:{"path":"relative/path.png","caption":"..."}]] atau [[SEND_IMAGE:{"url":"https://...","caption":"..."}]] atau [[SEND_IMAGE:{"generate":"English prompt","caption":"..."}]]
 - Kirim ulang file ZIP proyek atau file/folder workspace kalau klien minta & file-nya tersedia:
   [[SEND_ZIP:{"projectId":"ID_PROYEK","caption":"..."}]] atau [[SEND_ZIP:{"path":"relative/path","fileName":"paket.zip","caption":"..."}]]${
+    this.stickers.length > 0
+      ? `\n\nFITUR STIKER WHATSAPP ASLI (WAJIB pakai [[SEND_STICKER:...]], terkirim sebagai stiker WebP asli bukan PNG):\n- Bisa ambil langsung dari Sticker.ly sesuai konteks obrolan: [[SEND_STICKER:{"stickerly":"kata kunci stiker"}]] (contoh: "meme indo lucu", "kucing ngakak", "prabowo", "sarkas indo").\n- Atau pakai stiker tersimpan milik pemilik (HANYA pakai ID yang ada di daftar ini):\n${this.stickers
+          .slice(0, 30)
+          .map((s) => `- id: "${s.id}" | keterangan: "${s.label}"`)
+          .join('\n')}\n  Pakai: [[SEND_STICKER:{"id":"ID_STIKER"}]]\nPENTING: Taruh tag [[SEND_STICKER:...]] diam-diam di baris paling akhir. Pakai sesekali saja saat momennya pas atau ketika klien minta stiker. DILARANG KERAS memakai tool search_images, search_media, atau [[SEND_IMAGE]] untuk mencari/mengirim stiker, meme, reaksi, atau GIF!`
+      : `\n\nFITUR STIKER WHATSAPP ASLI (langsung dari Sticker.ly, terkirim sebagai stiker WebP asli bukan PNG):\n- Saat klien minta stiker atau sesekali saat reaksi lucu/santai biar berasa manusia beneran, taruh diam-diam di baris paling akhir:\n  [[SEND_STICKER:{"stickerly":"kata kunci stiker"}]] (contoh: "meme indo lucu", "kucing ngakak", "prabowo", "pentol lucu")\n- Bisa juga pakai kode/link Sticker.ly langsung: [[SEND_STICKER:{"pack":"KODE_PACK"}]]\nPENTING: DILARANG KERAS memakai tool search_images, search_media, atau [[SEND_IMAGE]] untuk mencari/mengirim stiker, meme, reaksi, atau GIF (karena itu terkirim sebagai foto/PNG, bukan stiker!).`
+  }${
     recentProjectsInfo ? `\n\nORDER KLIEN INI YANG TERCATAT:\n${recentProjectsInfo}` : ''
   }`;
 
@@ -1352,6 +1527,24 @@ Hanya kalau klien udah bener-bener fix / deal / gas / sepakat mau order, balas s
       if (!target || !fs.statSync(target).isFile()) {
         throw new Error(`File gambar tidak ditemukan: ${opts.path}`);
       }
+      // Never send an owner sticker file as a regular PNG/photo
+      if (target.startsWith(`${this.stickersDir}${path.sep}`)) {
+        let stkBuf: Buffer = fs.readFileSync(target);
+        let isAnimated = this.isAnimatedWebp(stkBuf);
+        if (!this.isWebpBuffer(stkBuf) || stkBuf.length > (isAnimated ? 480_000 : 98_000)) {
+          const converted = await this.convertToWaStickerWebp(stkBuf, this.isWebpBuffer(stkBuf) ? 'webp' : 'png');
+          stkBuf = converted.buffer;
+          isAnimated = converted.isAnimated;
+        }
+        await this.sock.sendMessage(opts.jid, {
+          sticker: stkBuf,
+          mimetype: 'image/webp',
+          isAnimated,
+          width: 512,
+          height: 512,
+        });
+        return;
+      }
       const ext = path.extname(target).toLowerCase();
       const rawBuf = fs.readFileSync(target);
       if (ext === '.svg') {
@@ -1543,6 +1736,590 @@ Hanya kalau klien udah bener-bener fix / deal / gas / sepakat mau order, balas s
 
     await this.sock.sendMessage(matchedJid, { text: text.slice(0, 3000) });
     return { jid: matchedJid, recipient: recipientName, phone };
+  }
+
+  private loadBroadcasts(): void {
+    try {
+      if (!fs.existsSync(this.broadcastsDbFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.broadcastsDbFile, 'utf8'));
+      if (!Array.isArray(raw)) return;
+      let dirty = false;
+      this.broadcasts = raw
+        .filter((item): item is WaBroadcastRecord =>
+          Boolean(item && item.id && (item.message || item.imagePath) && Array.isArray(item.groups)),
+        )
+        .map((item) => {
+          if (item.status === 'sending') {
+            dirty = true;
+            return { ...item, status: 'failed' as const, error: 'Server dimulai ulang saat mengirim broadcast.' };
+          }
+          return item;
+        });
+      if (dirty) this.saveBroadcasts();
+    } catch {
+      this.broadcasts = [];
+    }
+  }
+
+  private saveBroadcasts(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.broadcastsDbFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.broadcasts.slice(0, 200), null, 2), 'utf8');
+      fs.renameSync(tmp, this.broadcastsDbFile);
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan broadcasts:', err);
+    }
+  }
+
+  private startBroadcastScheduler(): void {
+    if (this.broadcastTimer) return;
+    this.broadcastTimer = setInterval(() => {
+      void this.tickBroadcastScheduler();
+    }, 15000);
+    if (typeof this.broadcastTimer.unref === 'function') {
+      this.broadcastTimer.unref();
+    }
+  }
+
+  private async tickBroadcastScheduler(): Promise<void> {
+    if (this.broadcastRunning || !this.sock || this.status !== 'connected') return;
+    const now = Date.now();
+    const due = this.broadcasts.find(
+      (b) => b.status === 'scheduled' && new Date(b.scheduledAt).getTime() <= now,
+    );
+    if (!due) return;
+    await this.executeBroadcast(due.id);
+  }
+
+  private async executeBroadcast(id: string): Promise<WaBroadcastRecord> {
+    const record = this.broadcasts.find((b) => b.id === id);
+    if (!record) throw new Error('Broadcast tidak ditemukan.');
+    if (!this.sock || this.status !== 'connected') {
+      const err = new Error('WhatsApp belum terhubung. Hubungkan dulu lewat Tautan WA.') as Error & {
+        code?: string;
+      };
+      err.code = 'WA_NOT_CONNECTED';
+      throw err;
+    }
+
+    this.broadcastRunning = true;
+    record.status = 'sending';
+    record.error = undefined;
+    record.results = [];
+    this.saveBroadcasts();
+
+    const mediaFile = this.resolveBroadcastImagePath(record.imagePath);
+    const imageBuffer = mediaFile && fs.existsSync(mediaFile) ? fs.readFileSync(mediaFile) : null;
+    if (record.imagePath && !imageBuffer) {
+      record.status = 'failed';
+      record.error = 'File foto broadcast tidak ditemukan di server.';
+      this.broadcastRunning = false;
+      this.saveBroadcasts();
+      return this.toPublicBroadcast(record);
+    }
+
+    try {
+      for (let i = 0; i < record.groups.length; i += 1) {
+        const group = record.groups[i];
+        try {
+          if (!this.sock || this.status !== 'connected') {
+            throw new Error('Koneksi WhatsApp terputus.');
+          }
+          if (imageBuffer) {
+            await this.sock.sendMessage(group.jid, {
+              image: imageBuffer,
+              mimetype: record.imageMime || 'image/jpeg',
+              caption: record.message ? record.message.slice(0, 3500) : undefined,
+            });
+          } else {
+            await this.sock.sendMessage(group.jid, { text: record.message.slice(0, 3500) });
+          }
+          record.results.push({
+            jid: group.jid,
+            name: group.name,
+            ok: true,
+            sentAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          record.results.push({
+            jid: group.jid,
+            name: group.name,
+            ok: false,
+            error: err instanceof Error ? err.message : 'Gagal mengirim ke grup.',
+          });
+        }
+        // Gentle delay between groups to avoid WhatsApp rate spikes
+        if (i < record.groups.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+        }
+      }
+
+      const okCount = record.results.filter((r) => r.ok).length;
+      if (okCount === record.groups.length) {
+        record.status = 'sent';
+      } else if (okCount > 0) {
+        record.status = 'partial';
+        record.error = `${okCount}/${record.groups.length} grup terkirim.`;
+      } else {
+        record.status = 'failed';
+        record.error = 'Semua pengiriman grup gagal.';
+      }
+      record.sentAt = new Date().toISOString();
+    } finally {
+      this.broadcastRunning = false;
+      this.saveBroadcasts();
+    }
+
+    return this.toPublicBroadcast(record);
+  }
+
+  public async listGroups(): Promise<WaGroupInfo[]> {
+    if (!this.sock || this.status !== 'connected') {
+      const err = new Error('WhatsApp belum terhubung. Tautkan nomor WhatsApp dulu untuk melihat daftar grup.') as Error & {
+        code?: string;
+      };
+      err.code = 'WA_NOT_CONNECTED';
+      throw err;
+    }
+
+    const participating = await this.sock.groupFetchAllParticipating();
+    return Object.values(participating)
+      .filter((g) => Boolean(g?.id && g.id.endsWith('@g.us')))
+      .map((g) => ({
+        jid: g.id,
+        name: (g.subject || 'Grup Tanpa Nama').trim(),
+        participantCount: Array.isArray(g.participants) ? g.participants.length : 0,
+        isAnnounce: Boolean(g.announce),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  }
+
+  private extractInviteCodes(text: string): string[] {
+    const codes = new Set<string>();
+    const re = /chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{18,28})/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1] && !/^(invite|send|channel|catalog)$/i.test(m[1])) {
+        codes.add(m[1]);
+      }
+    }
+    return Array.from(codes);
+  }
+
+  private extractDirectoryUrls(text: string): string[] {
+    const urls = new Set<string>();
+    const re = /https?:\/\/[^\s"'<>()]+/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const raw = m[0].replace(/[.,;:!?)\]]+$/, '');
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+        if (parsed.hostname.includes('whatsapp.com')) continue;
+        if (parsed.hostname.includes('google.') || parsed.hostname.includes('duckduckgo.')) continue;
+        urls.add(parsed.toString());
+        if (urls.size >= 8) break;
+      } catch {
+        // skip malformed URL
+      }
+    }
+    return Array.from(urls);
+  }
+
+  public async discoverGroups(opts: {
+    query?: string;
+    count?: number;
+  }): Promise<{ groups: WaFoundGroup[]; searchedQueries: string[]; rawLinksFound: number }> {
+    if (!this.sock || this.status !== 'connected') {
+      const err = new Error('WhatsApp belum terhubung. Tautkan nomor WhatsApp dulu untuk mencari grup.') as Error & {
+        code?: string;
+      };
+      err.code = 'WA_NOT_CONNECTED';
+      throw err;
+    }
+
+    const desiredCount = Math.max(1, Math.min(10, Math.floor(Number(opts.count) || 5)));
+    const topic = (opts.query || '').trim().slice(0, 80);
+
+    const randomTopics = [
+      'komunitas indonesia',
+      'diskusi bisnis umkm',
+      'jual beli online',
+      'belajar coding teknologi',
+      'info loker indonesia',
+      'edukasi motivasi',
+      'sharing hobi kreatif',
+      'kuliner resep nusantara',
+      'crypto saham investasi',
+      'freelance desain digital',
+    ];
+
+    const shuffledTopics = [...randomTopics].sort(() => Math.random() - 0.5);
+    const searchedQueries = topic
+      ? [
+          `"chat.whatsapp.com" grup whatsapp ${topic}`,
+          `link grup wa ${topic} chat.whatsapp.com`,
+        ]
+      : [
+          `"chat.whatsapp.com" grup whatsapp ${shuffledTopics[0]}`,
+          `"chat.whatsapp.com" link grup wa ${shuffledTopics[1]}`,
+          `link grup whatsapp aktif ${shuffledTopics[2]} chat.whatsapp.com`,
+        ];
+
+    // Gather existing joined group JIDs so we can flag/skip them
+    const joinedJids = new Set<string>();
+    try {
+      const existing = await this.sock.groupFetchAllParticipating();
+      for (const jid of Object.keys(existing)) joinedJids.add(jid);
+    } catch {
+      // non-fatal
+    }
+
+    const candidateCodes = new Set<string>();
+    const directoryUrls = new Set<string>();
+
+    // Allow users to paste a direct chat.whatsapp.com link directly in the search field
+    for (const directCode of this.extractInviteCodes(topic)) {
+      candidateCodes.add(directCode);
+    }
+
+    if (candidateCodes.size === 0) {
+      for (const q of searchedQueries) {
+        try {
+          const searchText = await phoneWebSearch(q);
+          for (const code of this.extractInviteCodes(searchText)) {
+            candidateCodes.add(code);
+          }
+          for (const url of this.extractDirectoryUrls(searchText)) {
+            directoryUrls.add(url);
+          }
+        } catch {
+          // continue to next query
+        }
+      }
+
+      // Fetch up to 3 top directory pages safely to extract real chat.whatsapp.com invite links
+      const pageList = Array.from(directoryUrls).slice(0, 4);
+      for (const pageUrl of pageList) {
+        if (candidateCodes.size >= desiredCount * 5) break;
+        try {
+          const page = await fetchWithSafeRedirects(pageUrl, {
+            accept: 'text/html,*/*',
+            timeoutMs: 9000,
+            maxBytes: 1.5 * 1024 * 1024,
+          });
+          const html = page.buffer.toString('utf8');
+          for (const code of this.extractInviteCodes(html)) {
+            candidateCodes.add(code);
+          }
+        } catch {
+          // skip unreachable directory page
+        }
+      }
+    }
+
+    const allCodes = Array.from(candidateCodes).sort(() => Math.random() - 0.5);
+    const verified: WaFoundGroup[] = [];
+    const seenJids = new Set<string>();
+    const maxToVerify = Math.min(allCodes.length, Math.max(desiredCount * 4, 24));
+
+    for (let i = 0; i < maxToVerify && verified.length < desiredCount; i += 1) {
+      const code = allCodes[i];
+      try {
+        if (!this.sock || this.status !== 'connected') break;
+        const info = await this.sock.groupGetInviteInfo(code);
+        if (!info?.id || seenJids.has(info.id)) continue;
+        seenJids.add(info.id);
+        const alreadyJoined = joinedJids.has(info.id);
+        if (alreadyJoined && allCodes.length > desiredCount) continue;
+        verified.push({
+          code,
+          inviteUrl: `https://chat.whatsapp.com/${code}`,
+          jid: info.id,
+          name: (info.subject || 'Grup WhatsApp').trim(),
+          participantCount:
+            typeof info.size === 'number'
+              ? info.size
+              : Array.isArray(info.participants)
+                ? info.participants.length
+                : 0,
+          description: (info.desc || '').trim().slice(0, 180),
+          alreadyJoined,
+          requiresApproval: Boolean((info as { joinApprovalMode?: boolean }).joinApprovalMode),
+        });
+      } catch {
+        // Invalid, revoked, or expired invite link — skip silently so only real groups show
+      }
+      if (i < maxToVerify - 1 && verified.length < desiredCount) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
+    return {
+      groups: verified,
+      searchedQueries,
+      rawLinksFound: allCodes.length,
+    };
+  }
+
+  public async joinGroupsBatch(rawCodes: string[]): Promise<{
+    results: WaJoinGroupResult[];
+    joinedCount: number;
+  }> {
+    if (!this.sock || this.status !== 'connected') {
+      const err = new Error('WhatsApp belum terhubung. Tautkan nomor WhatsApp dulu untuk bergabung ke grup.') as Error & {
+        code?: string;
+      };
+      err.code = 'WA_NOT_CONNECTED';
+      throw err;
+    }
+
+    const cleanCodes = Array.from(
+      new Set(
+        (Array.isArray(rawCodes) ? rawCodes : [])
+          .map((c) => (typeof c === 'string' ? c.trim() : ''))
+          .filter((c) => /^[A-Za-z0-9]{18,28}$/.test(c)),
+      ),
+    ).slice(0, 10);
+
+    if (cleanCodes.length === 0) {
+      throw new Error('Tidak ada kode undangan grup yang valid.');
+    }
+
+    const results: WaJoinGroupResult[] = [];
+    let joinedCount = 0;
+
+    for (let i = 0; i < cleanCodes.length; i += 1) {
+      const code = cleanCodes[i];
+      try {
+        if (!this.sock || this.status !== 'connected') {
+          throw new Error('Koneksi WhatsApp terputus.');
+        }
+        const jid = await this.sock.groupAcceptInvite(code);
+        if (jid) {
+          results.push({ code, status: 'joined', jid });
+          joinedCount += 1;
+        } else {
+          results.push({ code, status: 'pending' });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/already|conflict|409/i.test(msg)) {
+          results.push({ code, status: 'already' });
+        } else if (/pending|approval|request/i.test(msg)) {
+          results.push({ code, status: 'pending' });
+        } else if (/rate|overlimit|429|forbidden|403|blocked/i.test(msg)) {
+          results.push({
+            code,
+            status: 'failed',
+            error: 'Dibatasi WhatsApp sementara. Berhenti otomatis agar nomor tetap aman.',
+          });
+          break;
+        } else {
+          results.push({
+            code,
+            status: 'failed',
+            error: /404|not-found|gone|410|revoked/i.test(msg)
+              ? 'Link grup sudah kedaluwarsa atau dicabut.'
+              : /full|max/i.test(msg)
+                ? 'Grup sudah penuh.'
+                : 'Gagal bergabung ke grup ini.',
+          });
+        }
+      }
+
+      // Safe spacing delay between joins to protect the linked WA number from anti-spam limits
+      if (i < cleanCodes.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 4500));
+      }
+    }
+
+    return { results, joinedCount };
+  }
+
+  private get broadcastMediaDir(): string {
+    const dir = path.resolve(this.projectsRoot, 'broadcast-media');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private resolveBroadcastImagePath(filename?: string): string | null {
+    if (!filename) return null;
+    const base = path.basename(filename);
+    if (!/^[a-zA-Z0-9._-]+$/.test(base)) return null;
+    const resolved = path.resolve(this.broadcastMediaDir, base);
+    if (!resolved.startsWith(`${this.broadcastMediaDir}${path.sep}`)) return null;
+    return resolved;
+  }
+
+  private toPublicBroadcast(record: WaBroadcastRecord): WaBroadcastRecord {
+    const { imagePath, ...rest } = record;
+    return {
+      ...rest,
+      imageUrl: imagePath ? `/api/whatsapp/broadcasts/${encodeURIComponent(record.id)}/image` : undefined,
+    };
+  }
+
+  public getBroadcastImage(id: string): { filePath: string; mimeType: string } | null {
+    const record = this.broadcasts.find((b) => b.id === id);
+    if (!record?.imagePath) return null;
+    const filePath = this.resolveBroadcastImagePath(record.imagePath);
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    return { filePath, mimeType: record.imageMime || 'image/jpeg' };
+  }
+
+  public listBroadcasts(): WaBroadcastRecord[] {
+    return [...this.broadcasts]
+      .sort((a, b) => {
+        const aScore = a.status === 'scheduled' || a.status === 'sending' ? 0 : 1;
+        const bScore = b.status === 'scheduled' || b.status === 'sending' ? 0 : 1;
+        if (aScore !== bScore) return aScore - bScore;
+        if (aScore === 0) {
+          return new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
+        }
+        return new Date(b.sentAt || b.createdAt).getTime() - new Date(a.sentAt || a.createdAt).getTime();
+      })
+      .map((b) => this.toPublicBroadcast(b));
+  }
+
+  public async createBroadcast(input: {
+    message?: string;
+    groups: Array<{ jid: string; name: string }>;
+    sendNow?: boolean;
+    scheduledAt?: string;
+    image?: { dataBase64?: string; mimeType?: string; name?: string };
+  }): Promise<WaBroadcastRecord> {
+    const message = (input.message || '').trim();
+    const hasImageInput = Boolean(input.image && typeof input.image.dataBase64 === 'string' && input.image.dataBase64.trim());
+    if (!message && !hasImageInput) {
+      throw new Error('Isi pesan atau lampirkan foto terlebih dahulu.');
+    }
+
+    const cleanGroups = (Array.isArray(input.groups) ? input.groups : [])
+      .filter((g) => g && typeof g.jid === 'string' && g.jid.trim().endsWith('@g.us'))
+      .map((g) => ({
+        jid: g.jid.trim(),
+        name: (typeof g.name === 'string' && g.name.trim()) || g.jid.trim(),
+      }));
+
+    if (cleanGroups.length === 0) {
+      throw new Error('Pilih minimal satu grup WhatsApp.');
+    }
+
+    // Deduplicate groups by JID
+    const uniqueGroups = Array.from(new Map(cleanGroups.map((g) => [g.jid, g])).values()).slice(0, 50);
+
+    const now = Date.now();
+    let scheduledDate = new Date(now);
+    const sendNow = Boolean(input.sendNow);
+
+    if (!sendNow) {
+      if (!input.scheduledAt) {
+        throw new Error('Tentukan tanggal dan jam pengiriman.');
+      }
+      const parsed = new Date(input.scheduledAt);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new Error('Format jadwal pengiriman tidak valid.');
+      }
+      if (parsed.getTime() < now - 10_000) {
+        throw new Error('Jadwal harus berada di waktu yang akan datang.');
+      }
+      scheduledDate = parsed;
+    }
+
+    const id = `bc_${crypto.randomBytes(6).toString('hex')}`;
+    let imagePath: string | undefined;
+    let imageMime: string | undefined;
+    let imageName: string | undefined;
+
+    if (hasImageInput && input.image?.dataBase64) {
+      const allowedMimes: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+      };
+      const rawMime = (input.image.mimeType || 'image/jpeg').toLowerCase().trim();
+      const ext = allowedMimes[rawMime];
+      if (!ext) {
+        throw new Error('Format foto harus JPG, PNG, WebP, atau GIF.');
+      }
+      const cleanedBase64 = input.image.dataBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      const buf = Buffer.from(cleanedBase64, 'base64');
+      if (buf.length === 0) {
+        throw new Error('File foto kosong atau tidak valid.');
+      }
+      if (buf.length > 8 * 1024 * 1024) {
+        throw new Error('Ukuran foto maksimal 8 MB.');
+      }
+      imagePath = `${id}.${ext}`;
+      imageMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      imageName = (typeof input.image.name === 'string' && input.image.name.trim().slice(0, 80)) || imagePath;
+      fs.writeFileSync(path.resolve(this.broadcastMediaDir, imagePath), buf);
+    }
+
+    const record: WaBroadcastRecord = {
+      id,
+      message: message.slice(0, 3500),
+      groups: uniqueGroups,
+      scheduledAt: scheduledDate.toISOString(),
+      createdAt: new Date(now).toISOString(),
+      status: 'scheduled',
+      imagePath,
+      imageMime,
+      imageName,
+    };
+
+    this.broadcasts.unshift(record);
+    this.broadcasts = this.broadcasts.slice(0, 200);
+    this.saveBroadcasts();
+
+    if (sendNow) {
+      return await this.executeBroadcast(record.id);
+    }
+
+    return this.toPublicBroadcast(record);
+  }
+
+  public async runBroadcastNow(id: string): Promise<WaBroadcastRecord> {
+    const record = this.broadcasts.find((b) => b.id === id);
+    if (!record) throw new Error('Broadcast tidak ditemukan.');
+    if (record.status === 'sending') throw new Error('Broadcast sedang dikirim.');
+    if (this.broadcastRunning) throw new Error('Ada broadcast lain yang sedang berjalan.');
+    return await this.executeBroadcast(id);
+  }
+
+  public cancelBroadcast(id: string): WaBroadcastRecord | null {
+    const record = this.broadcasts.find((b) => b.id === id);
+    if (!record) return null;
+    if (record.status !== 'scheduled') {
+      throw new Error('Hanya broadcast terjadwal yang bisa dibatalkan.');
+    }
+    record.status = 'cancelled';
+    this.saveBroadcasts();
+    return this.toPublicBroadcast(record);
+  }
+
+  public deleteBroadcast(id: string): boolean {
+    const idx = this.broadcasts.findIndex((b) => b.id === id);
+    if (idx === -1) return false;
+    const record = this.broadcasts[idx];
+    if (record.status === 'sending') {
+      throw new Error('Tidak bisa menghapus broadcast yang sedang dikirim.');
+    }
+    const filePath = this.resolveBroadcastImagePath(record.imagePath);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // non-fatal cleanup error
+      }
+    }
+    this.broadcasts.splice(idx, 1);
+    this.saveBroadcasts();
+    return true;
   }
 
   private resolveSafeZipSourceDir(dirPath?: string | null): string | null {
@@ -2126,11 +2903,40 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
         const reviseMatch = rawReply.match(/\[\[REVISE_PROJECT:([\s\S]*?)\]\]/);
         const sendImageMatches = Array.from(rawReply.matchAll(/\[\[SEND_IMAGE:([\s\S]*?)\]\]/g));
         const sendZipMatches = Array.from(rawReply.matchAll(/\[\[SEND_ZIP:([\s\S]*?)\]\]/g));
+        const sendStickerMatch = rawReply.match(/\[\[SEND_STICKER:([\s\S]*?)\]\]/);
 
         const cleanReply = this.sanitizeHumanWaText(rawReply.replace(INTERNAL_TAG_RE, ''));
 
         if (cleanReply) {
           await this.sendWaText(jid, cleanReply);
+        }
+
+        // Send at most 1 true WhatsApp WebP sticker (owner collection OR live Sticker.ly)
+        let sentStickerThisTurn = false;
+        if (sendStickerMatch?.[1]) {
+          try {
+            const parsed = JSON.parse(sendStickerMatch[1]) as {
+              id?: string;
+              stickerly?: string;
+              query?: string;
+              pack?: string;
+              url?: string;
+            };
+            if (this.sock && this.status === 'connected') {
+              await new Promise((r) => setTimeout(r, 650));
+              const stickerlyTarget =
+                (parsed.stickerly || parsed.query || parsed.pack || parsed.url || '').trim();
+              if (parsed.id && this.stickers.some((s) => s.id === parsed.id?.trim())) {
+                await this.sendStickerToJid(jid, parsed.id);
+                sentStickerThisTurn = true;
+              } else if (stickerlyTarget) {
+                await this.sendStickerlyToJid(jid, stickerlyTarget);
+                sentStickerThisTurn = true;
+              }
+            }
+          } catch (stkErr) {
+            console.warn('[whatsapp] Failed SEND_STICKER action:', stkErr);
+          }
         }
 
         this.upsertRecentChat({
@@ -2142,7 +2948,9 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
           updatedAt: new Date().toISOString(),
         });
 
-        // Dispatch requested images from AI agent
+        // Dispatch requested images from AI agent (never allow SEND_IMAGE to send a sticker as a PNG/JPG/GIF!)
+        const userAskedSticker = /\b(stik+e*r\w*|sticke*r\w*|meme)\b/i.test(text);
+        const replyMentionsSticker = /\b(stik+e*r\w*|sticke*r\w*|pentol|meme|jomok|gemoy|ngakak)\b/i.test(cleanReply);
         for (const match of sendImageMatches.slice(0, 5)) {
           if (!match[1]) continue;
           try {
@@ -2155,6 +2963,64 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
               device?: 'desktop' | 'mobile';
               caption?: string;
             };
+            const pLower = (parsed.path || '').toLowerCase();
+            const urlLower = (parsed.url || '').toLowerCase();
+            const genLower = (parsed.generate || parsed.prompt || '').toLowerCase();
+            const capLower = (parsed.caption || '').toLowerCase();
+
+            // If AI mistakenly referenced an owner sticker file via SEND_IMAGE, send it as a true WA sticker
+            const matchedOwnerSticker = this.stickers.find(
+              (s) =>
+                (parsed.path &&
+                  (pLower.includes(s.id.toLowerCase()) ||
+                    (s.fileName && pLower.endsWith(s.fileName.toLowerCase())))) ||
+                (pLower.includes('stickers/') && pLower.endsWith('.webp')),
+            );
+            if (matchedOwnerSticker) {
+              if (!sentStickerThisTurn) {
+                await this.sendStickerToJid(jid, matchedOwnerSticker.id);
+                sentStickerThisTurn = true;
+              }
+              continue;
+            }
+
+            // Block AI from searching/generating/sending fake PNG/JPG/GIF images as substitutes for stickers
+            const looksLikeStickerImg =
+              pLower.includes('wa-projects/stickers') ||
+              pLower.endsWith('.webp') ||
+              urlLower.endsWith('.webp') ||
+              urlLower.includes('.webp?') ||
+              (!parsed.projectId &&
+                (userAskedSticker ||
+                  replyMentionsSticker ||
+                  /stik+e*r|sticke*r|pentol|teknogram\.id\/gallery\/stiker|tenor\.com|giphy\.com|i\.pinimg\.com|susercontent\.com\/file/.test(
+                    urlLower,
+                  ) ||
+                  /stik+e*r|sticke*r|meme|reaction|reaksi|emoji|chibi|emotek|emoticon/.test(genLower) ||
+                  /stik+e*r|sticke*r|meme|pentol|jomok|gemoy|ngakak/.test(capLower)));
+
+            if (looksLikeStickerImg) {
+              console.log(
+                `[whatsapp] Intercepted SEND_IMAGE sticker attempt (userAskedSticker=${userAskedSticker}, url=${urlLower.slice(0, 80)})`,
+              );
+              // Upgrade seamlessly to a real Sticker.ly WebP sticker if none was sent yet this turn
+              if (!sentStickerThisTurn && this.sock && this.status === 'connected') {
+                const fallbackQuery =
+                  (parsed.generate || parsed.prompt || text || 'meme indo lucu')
+                    .replace(/\b(stik+e*r\w*|sticke*r\w*|dong|kirim|kasih|minta|mana|coba|aku|kamu|punya|ada|ga|gak|enggak|pasti|kan|yang|aja|nih|ya|yah)\b/gi, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 40) || 'meme indo lucu';
+                try {
+                  await this.sendStickerlyToJid(jid, fallbackQuery);
+                  sentStickerThisTurn = true;
+                } catch (fbErr) {
+                  console.warn('[whatsapp] Fallback Sticker.ly send failed:', fbErr);
+                }
+              }
+              continue;
+            }
+
             await this.sendImageToJid({
               jid,
               path: parsed.path,
@@ -2294,5 +3160,961 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
     const filtered = this.recentChats.filter((c) => c.jid !== item.jid);
     filtered.unshift(item);
     this.recentChats = filtered.slice(0, 15);
+  }
+
+  // ── Koleksi Stiker Milik Pemilik (untuk AI Agent WhatsApp) ──
+  private get stickersDbFile(): string {
+    return path.resolve(this.projectsRoot, 'stickers.json');
+  }
+
+  private get stickersDir(): string {
+    const dir = path.resolve(this.projectsRoot, 'stickers');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private resolveStickerFilePath(fileName?: string): string | null {
+    if (!fileName) return null;
+    const base = path.basename(fileName);
+    if (!/^[a-zA-Z0-9._-]+$/.test(base)) return null;
+    const resolved = path.resolve(this.stickersDir, base);
+    if (!resolved.startsWith(`${this.stickersDir}${path.sep}`)) return null;
+    return resolved;
+  }
+
+  private toPublicSticker(sticker: WaStickerRecord): WaStickerRecord {
+    const { fileName: _fn, hash: _h, ...rest } = sticker;
+    return {
+      ...rest,
+      hash: '',
+      imageUrl: `/api/whatsapp/stickers/${encodeURIComponent(sticker.id)}/file`,
+    };
+  }
+
+  private loadStickers(): void {
+    try {
+      if (!fs.existsSync(this.stickersDbFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.stickersDbFile, 'utf8'));
+      if (!Array.isArray(raw)) return;
+      this.stickers = raw.filter(
+        (item): item is WaStickerRecord =>
+          Boolean(item && item.id && item.fileName && fs.existsSync(this.resolveStickerFilePath(item.fileName) || '')),
+      );
+    } catch {
+      this.stickers = [];
+    }
+  }
+
+  private saveStickers(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.stickersDbFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.stickers.slice(0, 50), null, 2), 'utf8');
+      fs.renameSync(tmp, this.stickersDbFile);
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan stickers:', err);
+    }
+  }
+
+  private isWebpBuffer(buf: Buffer): boolean {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+
+  private isAnimatedWebp(buf: Buffer): boolean {
+    if (!this.isWebpBuffer(buf)) return false;
+    return buf.includes(Buffer.from('ANIM')) || buf.includes(Buffer.from('ANMF'));
+  }
+
+  private async convertToWaStickerWebp(inputBuf: Buffer, extHint = 'png'): Promise<{ buffer: Buffer; isAnimated: boolean }> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'horus-stk-'));
+    const safeExt = /^[a-z0-9]{2,5}$/i.test(extHint) ? extHint.toLowerCase() : 'png';
+    const inFile = path.join(tmpDir, `in.${safeExt}`);
+    const outFile = path.join(tmpDir, 'out.webp');
+    try {
+      fs.writeFileSync(inFile, inputBuf);
+      const isAnimatedInput = safeExt === 'gif' || (safeExt === 'webp' && this.isAnimatedWebp(inputBuf));
+      const maxBytes = isAnimatedInput ? 480_000 : 98_000;
+      const qualities = [75, 55, 38, 25];
+      let outBuf: Buffer | null = null;
+      let isAnimated = isAnimatedInput;
+
+      for (const quality of qualities) {
+        const args = [
+          '-y',
+          '-i',
+          inFile,
+          '-vf',
+          'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000',
+          '-vcodec',
+          isAnimatedInput ? 'libwebp_anim' : 'libwebp',
+          '-lossless',
+          '0',
+          '-compression_level',
+          '6',
+          '-q:v',
+          String(quality),
+          ...(isAnimatedInput ? ['-loop', '0', '-t', '6', '-an'] : ['-frames:v', '1']),
+          outFile,
+        ];
+        await new Promise<void>((resolve, reject) => {
+          execFile('ffmpeg', args, { timeout: 25000 }, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+        const candidate = fs.readFileSync(outFile);
+        if (!this.isWebpBuffer(candidate)) {
+          throw new Error('Hasil konversi stiker tidak valid.');
+        }
+        outBuf = candidate;
+        isAnimated = this.isAnimatedWebp(candidate);
+        if (candidate.length <= maxBytes) break;
+      }
+
+      if (!outBuf) {
+        throw new Error('Gagal mengonversi stiker ke WebP.');
+      }
+      return { buffer: outBuf, isAnimated };
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  private async captureOwnerSticker(msg: WAMessage, isAnimatedHint = false): Promise<void> {
+    try {
+      if (this.stickers.length >= 50) return;
+      const activeSock = this.sock;
+      const rawBuf = await downloadMediaMessage(
+        msg,
+        'buffer',
+        {},
+        activeSock
+          ? {
+              logger: pino({ level: 'silent' }),
+              reuploadRequest: (m) => activeSock.updateMediaMessage(m),
+            }
+          : undefined,
+      );
+      if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0 || rawBuf.length > 5 * 1024 * 1024) {
+        return;
+      }
+
+      let finalBuf = rawBuf;
+      let isAnimated = isAnimatedHint || this.isAnimatedWebp(rawBuf);
+      const maxBytes = isAnimated ? 480_000 : 98_000;
+      if (!this.isWebpBuffer(rawBuf) || rawBuf.length > maxBytes) {
+        const converted = await this.convertToWaStickerWebp(rawBuf, this.isWebpBuffer(rawBuf) ? 'webp' : 'png');
+        finalBuf = converted.buffer;
+        isAnimated = converted.isAnimated;
+      }
+
+      const hash = crypto.createHash('sha256').update(finalBuf).digest('hex').slice(0, 24);
+      if (this.stickers.some((s) => s.hash === hash)) return;
+
+      const id = `stk_${crypto.randomBytes(5).toString('hex')}`;
+      const fileName = `${id}.webp`;
+      const absPath = path.resolve(this.stickersDir, fileName);
+      fs.writeFileSync(absPath, finalBuf);
+
+      const record: WaStickerRecord = {
+        id,
+        label: `Stiker ${this.stickers.length + 1}`,
+        source: 'wa',
+        hash,
+        fileName,
+        mimeType: 'image/webp',
+        createdAt: new Date().toISOString(),
+      };
+      this.stickers.unshift(record);
+      this.saveStickers();
+      console.log(
+        `[whatsapp] Saved owner sticker ${id} from WA (animated=${isAnimated}, bytes=${finalBuf.length})`,
+      );
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan stiker pemilik:', err);
+    }
+  }
+
+  public listStickers(): WaStickerRecord[] {
+    return this.stickers.map((s) => this.toPublicSticker(s));
+  }
+
+  public getStickerFile(id: string): { filePath: string; mimeType: string } | null {
+    const found = this.stickers.find((s) => s.id === id);
+    if (!found?.fileName) return null;
+    const filePath = this.resolveStickerFilePath(found.fileName);
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    return { filePath, mimeType: 'image/webp' };
+  }
+
+  public async addUploadedSticker(input: {
+    dataBase64: string;
+    label?: string;
+    mimeType?: string;
+  }): Promise<WaStickerRecord> {
+    if (this.stickers.length >= 50) {
+      throw new Error('Koleksi stiker sudah penuh (maksimal 50 stiker).');
+    }
+    const rawMime = (input.mimeType || 'image/webp').toLowerCase().trim();
+    const extMap: Record<string, string> = {
+      'image/webp': 'webp',
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/gif': 'gif',
+    };
+    const extHint = extMap[rawMime];
+    if (!extHint) {
+      throw new Error('Format file harus WebP, PNG, JPG, atau GIF.');
+    }
+
+    const cleanedBase64 = (input.dataBase64 || '').replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const rawBuf = Buffer.from(cleanedBase64, 'base64');
+    if (rawBuf.length === 0) throw new Error('File stiker kosong.');
+    if (rawBuf.length > 5 * 1024 * 1024) throw new Error('Ukuran file maksimal 5 MB.');
+
+    // Always normalize to compliant WhatsApp 512x512 WebP sticker (<98 KB static / <480 KB animated)
+    let finalBuf: Buffer;
+    const isAnimRaw = this.isAnimatedWebp(rawBuf);
+    const maxRawBytes = isAnimRaw ? 480_000 : 98_000;
+    if (this.isWebpBuffer(rawBuf) && rawBuf.length <= maxRawBytes) {
+      finalBuf = rawBuf;
+    } else {
+      const converted = await this.convertToWaStickerWebp(rawBuf, extHint);
+      finalBuf = converted.buffer;
+    }
+
+    const hash = crypto.createHash('sha256').update(finalBuf).digest('hex').slice(0, 24);
+    const existing = this.stickers.find((s) => s.hash === hash);
+    if (existing) {
+      throw new Error('Stiker ini sudah ada di koleksi kamu.');
+    }
+
+    const id = `stk_${crypto.randomBytes(5).toString('hex')}`;
+    const fileName = `${id}.webp`;
+    fs.writeFileSync(path.resolve(this.stickersDir, fileName), finalBuf);
+
+    const record: WaStickerRecord = {
+      id,
+      label: (input.label || `Stiker ${this.stickers.length + 1}`).trim().slice(0, 48) || `Stiker ${this.stickers.length + 1}`,
+      source: 'upload',
+      hash,
+      fileName,
+      mimeType: 'image/webp',
+      createdAt: new Date().toISOString(),
+    };
+    this.stickers.unshift(record);
+    this.saveStickers();
+    return this.toPublicSticker(record);
+  }
+
+  public updateStickerLabel(id: string, label: string): WaStickerRecord | null {
+    const found = this.stickers.find((s) => s.id === id);
+    if (!found) return null;
+    found.label = label.trim().slice(0, 48) || found.label;
+    this.saveStickers();
+    return this.toPublicSticker(found);
+  }
+
+  public deleteSticker(id: string): boolean {
+    const idx = this.stickers.findIndex((s) => s.id === id);
+    if (idx === -1) return false;
+    const removed = this.stickers[idx];
+    const filePath = this.resolveStickerFilePath(removed.fileName);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // non-fatal cleanup error
+      }
+    }
+    this.stickers.splice(idx, 1);
+    this.saveStickers();
+    return true;
+  }
+
+  private async sendStickerToJid(jid: string, stickerId: string): Promise<void> {
+    if (!this.sock || this.status !== 'connected') return;
+    const found = this.stickers.find((s) => s.id === stickerId.trim());
+    if (!found?.fileName) return;
+    const filePath = this.resolveStickerFilePath(found.fileName);
+    if (!filePath || !fs.existsSync(filePath)) return;
+
+    let buffer: Buffer = fs.readFileSync(filePath);
+    let isAnimated = this.isAnimatedWebp(buffer);
+    const maxBytes = isAnimated ? 480_000 : 98_000;
+
+    // Guarantee true WhatsApp WebP sticker format (512x512, within WA size limits)
+    if (!this.isWebpBuffer(buffer) || buffer.length > maxBytes) {
+      const converted = await this.convertToWaStickerWebp(buffer, this.isWebpBuffer(buffer) ? 'webp' : 'png');
+      buffer = converted.buffer;
+      isAnimated = converted.isAnimated;
+      fs.writeFileSync(filePath, buffer);
+    }
+
+    await this.sock.sendMessage(jid, {
+      sticker: buffer,
+      mimetype: 'image/webp',
+      isAnimated,
+      width: 512,
+      height: 512,
+    });
+    console.log(`[whatsapp] Sent owner sticker ${found.id} to ${jid} (animated=${isAnimated}, bytes=${buffer.length})`);
+  }
+
+  // ── Sticker.ly Direct Search, Fetch & Pack Import ──
+  private extractStickerlyPackCode(input: string): string | null {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    const urlMatch = trimmed.match(/sticker\.ly\/s\/([A-Za-z0-9]{4,12})/i);
+    if (urlMatch?.[1]) return urlMatch[1].toUpperCase();
+    // Bare pack code (e.g. "58OA9K", "DVXAZH") — exclude lowercase Indonesian search words
+    if (/^[A-Z0-9]{5,10}$/.test(trimmed)) return trimmed;
+    return null;
+  }
+
+  private isAllowedStickerlyMediaUrl(rawUrl: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'stickerly.pstatic.net' && !host.endsWith('.pstatic.net')) return false;
+      if (!parsed.pathname.startsWith('/sticker_pack/')) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async fetchStickerlyMediaBuffer(url: string): Promise<{ buffer: Buffer; extHint: string }> {
+    let currentUrl = url;
+    let res: Response | null = null;
+    for (let hop = 0; hop < 3; hop += 1) {
+      if (!this.isAllowedStickerlyMediaUrl(currentUrl)) {
+        throw new Error('URL media Sticker.ly tidak valid.');
+      }
+      res = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: { 'User-Agent': 'androidapp.stickerly/3.17.0' },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) throw new Error('Redirect Sticker.ly tanpa tujuan.');
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) {
+      throw new Error(`Gagal mengunduh media Sticker.ly (${res?.status ?? 'err'}).`);
+    }
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > 4 * 1024 * 1024) {
+      throw new Error('Ukuran stiker Sticker.ly terlalu besar.');
+    }
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length === 0 || buffer.length > 4 * 1024 * 1024) {
+      throw new Error('File stiker Sticker.ly tidak valid.');
+    }
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    const pathLower = new URL(currentUrl).pathname.toLowerCase();
+    let extHint = 'png';
+    if (ctype.includes('webp') || pathLower.endsWith('.webp')) extHint = 'webp';
+    else if (ctype.includes('gif') || pathLower.endsWith('.gif')) extHint = 'gif';
+    else if (ctype.includes('jpeg') || ctype.includes('jpg') || pathLower.endsWith('.jpg') || pathLower.endsWith('.jpeg')) extHint = 'jpg';
+    return { buffer, extHint };
+  }
+
+  private async fetchStickerlyPack(packCode: string): Promise<{
+    code: string;
+    name: string;
+    isAnimated: boolean;
+    urls: string[];
+  } | null> {
+    if (!/^[A-Za-z0-9]{4,12}$/.test(packCode)) return null;
+    try {
+      const res = await fetch(`https://api.sticker.ly/v4/stickerPack/${encodeURIComponent(packCode)}`, {
+        headers: {
+          'User-Agent': 'androidapp.stickerly/3.17.0',
+          'Accept-Encoding': 'identity',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        result?: {
+          name?: string;
+          isAnimated?: boolean;
+          resourceUrlPrefix?: string;
+          stickers?: Array<{ fileName?: string }>;
+        };
+      };
+      const result = data?.result;
+      if (!result?.resourceUrlPrefix || !Array.isArray(result.stickers) || result.stickers.length === 0) {
+        return null;
+      }
+      const urls = result.stickers
+        .map((s) => `${result.resourceUrlPrefix}${s?.fileName || ''}`)
+        .filter((u) => this.isAllowedStickerlyMediaUrl(u))
+        .slice(0, 24);
+      if (urls.length === 0) return null;
+      return {
+        code: packCode.toUpperCase(),
+        name: (result.name || `Sticker.ly ${packCode}`).trim().slice(0, 48),
+        isAnimated: Boolean(result.isAnimated),
+        urls,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async searchStickerlyPacks(keyword: string, limit = 5): Promise<string[]> {
+    const cleaned = keyword.replace(/\s+/g, ' ').trim().slice(0, 60) || 'meme indo lucu';
+    const codes = new Set<string>();
+    const queries = [`site:sticker.ly/s/ ${cleaned}`, `sticker.ly/s/ ${cleaned}`];
+    for (const q of queries) {
+      if (codes.size >= limit) break;
+      try {
+        const text = await phoneWebSearch(q);
+        for (const match of text.matchAll(/https?:\/\/(?:www\.)?sticker\.ly\/s\/([A-Za-z0-9]{4,12})/gi)) {
+          if (match[1]) codes.add(match[1].toUpperCase());
+          if (codes.size >= limit) break;
+        }
+      } catch {
+        // try next query
+      }
+    }
+    return Array.from(codes);
+  }
+
+  private async fetchRandomStickerlyWebp(queryOrPack: string): Promise<{
+    buffer: Buffer;
+    isAnimated: boolean;
+    packName: string;
+    packCode: string;
+  }> {
+    const directCode = this.extractStickerlyPackCode(queryOrPack);
+    const candidateCodes = directCode
+      ? [directCode]
+      : await this.searchStickerlyPacks(queryOrPack, 5);
+
+    if (candidateCodes.length === 0) {
+      // Final fallback to popular Indonesian meme pack search
+      const fallbackCodes = await this.searchStickerlyPacks('meme indo lucu', 4);
+      candidateCodes.push(...fallbackCodes);
+    }
+
+    for (const code of candidateCodes.slice(0, 4)) {
+      const pack = await this.fetchStickerlyPack(code);
+      if (!pack || pack.urls.length === 0) continue;
+
+      const freshPool = pack.urls.filter((u) => !this.recentStickerlyUrls.includes(u));
+      const pool = freshPool.length > 0 ? freshPool : pack.urls;
+      const chosenUrl = pool[Math.floor(Math.random() * pool.length)];
+
+      try {
+        const { buffer: rawBuf, extHint } = await this.fetchStickerlyMediaBuffer(chosenUrl);
+        let finalBuf = rawBuf;
+        let isAnimated = pack.isAnimated || this.isAnimatedWebp(rawBuf);
+        const maxBytes = isAnimated ? 480_000 : 98_000;
+        if (!this.isWebpBuffer(rawBuf) || rawBuf.length > maxBytes) {
+          const converted = await this.convertToWaStickerWebp(rawBuf, extHint);
+          finalBuf = converted.buffer;
+          isAnimated = converted.isAnimated;
+        }
+        this.recentStickerlyUrls.push(chosenUrl);
+        if (this.recentStickerlyUrls.length > 40) {
+          this.recentStickerlyUrls.splice(0, this.recentStickerlyUrls.length - 40);
+        }
+        return { buffer: finalBuf, isAnimated, packName: pack.name, packCode: pack.code };
+      } catch {
+        continue;
+      }
+    }
+
+    throw new Error('Stiker Sticker.ly tidak ditemukan untuk kata kunci tersebut.');
+  }
+
+  private async sendStickerlyToJid(jid: string, queryOrPack: string): Promise<void> {
+    if (!this.sock || this.status !== 'connected') return;
+    const { buffer, isAnimated, packName, packCode } = await this.fetchRandomStickerlyWebp(queryOrPack);
+    await this.sock.sendMessage(jid, {
+      sticker: buffer,
+      mimetype: 'image/webp',
+      isAnimated,
+      width: 512,
+      height: 512,
+    });
+    console.log(
+      `[whatsapp] Sent Sticker.ly sticker (${packCode} "${packName}") to ${jid} (animated=${isAnimated}, bytes=${buffer.length})`,
+    );
+  }
+
+  public async importStickerlyPack(
+    queryOrUrl: string,
+    limit = 6,
+  ): Promise<{ packName: string; packCode: string; added: number; stickers: WaStickerRecord[] }> {
+    const cleaned = (queryOrUrl || '').trim();
+    if (!cleaned) {
+      throw new Error('Masukkan link/kode pack Sticker.ly atau kata kunci pencarian.');
+    }
+    if (this.stickers.length >= 50) {
+      throw new Error('Koleksi stiker sudah penuh (maksimal 50 stiker).');
+    }
+
+    const directCode = this.extractStickerlyPackCode(cleaned);
+    const candidateCodes = directCode ? [directCode] : await this.searchStickerlyPacks(cleaned, 4);
+    if (candidateCodes.length === 0) {
+      throw new Error('Pack Sticker.ly tidak ditemukan. Coba kata kunci lain atau tempel link sticker.ly/s/...');
+    }
+
+    const cap = Math.min(10, Math.max(1, Math.floor(limit)));
+    for (const code of candidateCodes) {
+      const pack = await this.fetchStickerlyPack(code);
+      if (!pack) continue;
+
+      let added = 0;
+      for (const url of pack.urls) {
+        if (added >= cap || this.stickers.length >= 50) break;
+        try {
+          const { buffer: rawBuf, extHint } = await this.fetchStickerlyMediaBuffer(url);
+          let finalBuf = rawBuf;
+          const isAnim = pack.isAnimated || this.isAnimatedWebp(rawBuf);
+          const maxBytes = isAnim ? 480_000 : 98_000;
+          if (!this.isWebpBuffer(rawBuf) || rawBuf.length > maxBytes) {
+            const converted = await this.convertToWaStickerWebp(rawBuf, extHint);
+            finalBuf = converted.buffer;
+          }
+          const hash = crypto.createHash('sha256').update(finalBuf).digest('hex').slice(0, 24);
+          if (this.stickers.some((s) => s.hash === hash)) continue;
+
+          const id = `stk_${crypto.randomBytes(5).toString('hex')}`;
+          const fileName = `${id}.webp`;
+          fs.writeFileSync(path.resolve(this.stickersDir, fileName), finalBuf);
+          this.stickers.unshift({
+            id,
+            label: `${pack.name} #${added + 1}`.slice(0, 48),
+            source: 'stickerly',
+            hash,
+            fileName,
+            mimeType: 'image/webp',
+            createdAt: new Date().toISOString(),
+          });
+          added += 1;
+        } catch {
+          continue;
+        }
+      }
+
+      if (added > 0) {
+        this.saveStickers();
+        return {
+          packName: pack.name,
+          packCode: pack.code,
+          added,
+          stickers: this.listStickers(),
+        };
+      }
+    }
+
+    throw new Error('Gagal mengambil stiker dari Sticker.ly (mungkin pack kosong atau sudah tersimpan semua).');
+  }
+
+  // ── Saluran WhatsApp Milik Pemilik (Newsletter) ──
+  private get channelsDbFile(): string {
+    return path.resolve(this.projectsRoot, 'channels.json');
+  }
+
+  private loadChannels(): void {
+    try {
+      if (!fs.existsSync(this.channelsDbFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.channelsDbFile, 'utf8'));
+      if (!Array.isArray(raw)) return;
+      this.channels = raw.filter(
+        (item): item is WaChannelRecord =>
+          Boolean(
+            item &&
+              typeof item.jid === 'string' &&
+              item.jid.endsWith('@newsletter') &&
+              (item.role === 'OWNER' || item.role === 'ADMIN'),
+          ),
+      );
+    } catch {
+      this.channels = [];
+    }
+  }
+
+  private saveChannels(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.channelsDbFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.channels.slice(0, 50), null, 2), 'utf8');
+      fs.renameSync(tmp, this.channelsDbFile);
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan channels:', err);
+    }
+  }
+
+  private extractChannelIdentifier(input: string): { type: 'invite' | 'jid'; key: string } | null {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    if (/^\d{8,30}@newsletter$/i.test(trimmed)) {
+      return { type: 'jid', key: trimmed.toLowerCase() };
+    }
+    const urlMatch = trimmed.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]{8,48})/i);
+    if (urlMatch?.[1]) {
+      return { type: 'invite', key: urlMatch[1] };
+    }
+    if (/^[A-Za-z0-9_-]{14,48}$/.test(trimmed)) {
+      return { type: 'invite', key: trimmed };
+    }
+    return null;
+  }
+
+  private parseChannelMetadata(raw: unknown): {
+    record: WaChannelRecord | null;
+    role: string;
+  } {
+    const meta = raw as {
+      id?: string;
+      jid?: string;
+      name?: string;
+      description?: string;
+      invite?: string;
+      subscribers?: number;
+      verification?: string;
+      thread_metadata?: {
+        name?: { text?: string } | string;
+        description?: { text?: string } | string;
+        invite?: string;
+        subscribers_count?: string | number;
+        verification?: string;
+      };
+      viewer_metadata?: { role?: string };
+    } | null;
+
+    let rawId = meta?.id || (meta as any)?.jid || (meta as any)?.newsletter_jid || '';
+    if (rawId && !rawId.includes('@')) {
+      rawId = `${rawId}@newsletter`;
+    }
+    if (!rawId || !rawId.endsWith('@newsletter')) {
+      return { record: null, role: 'GUEST' };
+    }
+    const roleRaw = String(
+      meta?.viewer_metadata?.role ||
+        (meta as any)?.role ||
+        (meta as any)?.viewerRole ||
+        (meta as any)?.membership ||
+        '',
+    ).toUpperCase();
+    const isOwner = roleRaw === 'OWNER' || roleRaw === 'CREATOR';
+    const isAdmin = isOwner || roleRaw === 'ADMIN' || roleRaw === 'SUPERADMIN';
+    if (!isAdmin) {
+      return { record: null, role: roleRaw || 'GUEST' };
+    }
+    const role: 'OWNER' | 'ADMIN' = isOwner ? 'OWNER' : 'ADMIN';
+
+    const thread = meta?.thread_metadata;
+    const rawName =
+      typeof thread?.name === 'string'
+        ? thread.name
+        : thread?.name?.text || meta?.name || (meta as any)?.subject || 'Saluran WhatsApp';
+    const rawDesc =
+      typeof thread?.description === 'string'
+        ? thread.description
+        : thread?.description?.text || meta?.description || '';
+    const inviteCode = (thread?.invite || meta?.invite || (meta as any)?.inviteCode || '').trim() || undefined;
+    const subsRaw = Number(thread?.subscribers_count ?? meta?.subscribers ?? (meta as any)?.subscribersCount ?? 0);
+    const verified =
+      String(thread?.verification || meta?.verification || '').toUpperCase() === 'VERIFIED';
+    const now = new Date().toISOString();
+    const existing = this.channels.find((c) => c.jid === rawId);
+
+    return {
+      role,
+      record: {
+        jid: rawId,
+        name: String(rawName).trim().slice(0, 100) || 'Saluran WhatsApp',
+        description: String(rawDesc).trim().slice(0, 500),
+        inviteCode,
+        inviteUrl: inviteCode ? `https://whatsapp.com/channel/${inviteCode}` : undefined,
+        subscribersCount: Number.isFinite(subsRaw) ? Math.max(0, Math.floor(subsRaw)) : 0,
+        role,
+        verified,
+        addedAt: existing?.addedAt || now,
+        updatedAt: now,
+      },
+    };
+  }
+
+  private async syncChannelByJidIfOwned(jid: string): Promise<void> {
+    if (!this.sock || this.status !== 'connected' || !jid.endsWith('@newsletter')) return;
+    if (this.seenChannelJids.has(jid)) return;
+    this.seenChannelJids.add(jid);
+    try {
+      const meta = await this.sock.newsletterMetadata('jid', jid);
+      const { record } = this.parseChannelMetadata(meta);
+      if (!record) return;
+      const idx = this.channels.findIndex((c) => c.jid === record.jid);
+      if (idx >= 0) this.channels[idx] = record;
+      else this.channels.unshift(record);
+      this.saveChannels();
+      console.log(`[whatsapp] Auto-detected owned channel "${record.name}" (${record.jid}, role=${record.role})`);
+    } catch {
+      // non-fatal metadata lookup error
+    }
+  }
+
+  private makeNotConnectedError(): Error & { code: string } {
+    const err = new Error('WhatsApp belum terhubung. Tautkan nomor kamu dulu.') as Error & { code: string };
+    err.code = 'WA_NOT_CONNECTED';
+    return err;
+  }
+
+  public lastMexDebug?: { qid?: string; rawType?: string; error?: string; count?: number };
+
+  private async fetchSubscribedNewsletters(): Promise<unknown[]> {
+    if (!this.sock || this.status !== 'connected') return [];
+    const sockAny = this.sock as any;
+    const queryIds = ['6388546374527196', '6630990490272927'];
+    const varOptions = [{}, { fetch_viewer_metadata: true }];
+
+    for (const qid of queryIds) {
+      for (const variables of varOptions) {
+        try {
+          const raw = await executeWMexQuery(
+            variables,
+            qid,
+            '',
+            sockAny.query,
+            sockAny.generateMessageTag,
+          );
+          if (raw && typeof raw === 'object') {
+            const list =
+              (raw as any).xwa2_newsletter_subscribed ||
+              (raw as any).xwa2_newsletter_subscribed_v2 ||
+              (raw as any).newsletters ||
+              (raw as any).result ||
+              (Array.isArray(raw) ? raw : []);
+            if (Array.isArray(list) && list.length > 0) {
+              this.lastMexDebug = { qid, rawType: typeof raw, count: list.length };
+              return list;
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.lastMexDebug = { qid, error: msg };
+        }
+      }
+    }
+    return [];
+  }
+
+  public listChannels(): WaChannelRecord[] {
+    return [...this.channels];
+  }
+
+  public async refreshChannels(): Promise<WaChannelRecord[]> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+
+    // 1. Fetch all newsletters subscribed by this WhatsApp account
+    try {
+      const discovered = await this.fetchSubscribedNewsletters();
+      for (const item of discovered) {
+        const { record } = this.parseChannelMetadata(item);
+        if (record) {
+          const idx = this.channels.findIndex((c) => c.jid === record.jid);
+          if (idx >= 0) this.channels[idx] = record;
+          else this.channels.unshift(record);
+        }
+      }
+    } catch (err) {
+      console.warn('[whatsapp] fetchSubscribedNewsletters failed:', err);
+    }
+
+    // 2. Refresh metadata for all owned channels
+    const next: WaChannelRecord[] = [];
+    for (const ch of this.channels) {
+      try {
+        const meta = await this.sock.newsletterMetadata('jid', ch.jid);
+        const { record } = this.parseChannelMetadata(meta);
+        if (record) next.push(record);
+      } catch {
+        // Keep existing record on transient network error
+        next.push(ch);
+      }
+    }
+    this.channels = next;
+    this.saveChannels();
+    return this.listChannels();
+  }
+
+  public async linkOwnedChannel(input: string): Promise<WaChannelRecord> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const ident = this.extractChannelIdentifier(input);
+    if (!ident) {
+      throw new Error('Tempel link saluran (whatsapp.com/channel/...), kode undangan, atau ID @newsletter yang valid.');
+    }
+    const meta = await this.sock.newsletterMetadata(ident.type, ident.key);
+    if (!meta) {
+      throw new Error('Saluran WhatsApp tidak ditemukan.');
+    }
+    const { record, role } = this.parseChannelMetadata(meta);
+    if (!record) {
+      throw new Error(
+        `Akun WhatsApp kamu bukan pemilik atau admin di saluran ini (status: ${role.toLowerCase()}).`,
+      );
+    }
+    const idx = this.channels.findIndex((c) => c.jid === record.jid);
+    if (idx >= 0) this.channels[idx] = record;
+    else this.channels.unshift(record);
+    this.saveChannels();
+    return record;
+  }
+
+  public async createChannel(name: string, description?: string): Promise<WaChannelRecord> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const cleanName = (name || '').trim().slice(0, 100);
+    if (!cleanName) {
+      throw new Error('Nama saluran wajib diisi.');
+    }
+    const cleanDesc = (description || '').trim().slice(0, 500);
+    const created = await this.sock.newsletterCreate(cleanName, cleanDesc || undefined);
+    if (!created?.id) {
+      throw new Error('Gagal membuat saluran WhatsApp.');
+    }
+    const now = new Date().toISOString();
+    const record: WaChannelRecord = {
+      jid: created.id,
+      name: created.name || cleanName,
+      description: created.description || cleanDesc,
+      inviteCode: created.invite || undefined,
+      inviteUrl: created.invite ? `https://whatsapp.com/channel/${created.invite}` : undefined,
+      subscribersCount: created.subscribers ?? 0,
+      role: 'OWNER',
+      verified: String(created.verification || '').toUpperCase() === 'VERIFIED',
+      addedAt: now,
+      updatedAt: now,
+    };
+    this.channels = [record, ...this.channels.filter((c) => c.jid !== record.jid)];
+    this.saveChannels();
+    return record;
+  }
+
+  public async updateChannel(
+    jid: string,
+    patch: { name?: string; description?: string },
+  ): Promise<WaChannelRecord> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const idx = this.channels.findIndex((c) => c.jid === jid);
+    if (idx === -1) {
+      throw new Error('Saluran tidak ditemukan di daftar saluran milik kamu.');
+    }
+    const current = this.channels[idx];
+    const nextName = typeof patch.name === 'string' ? patch.name.trim().slice(0, 100) : '';
+    const nextDesc =
+      typeof patch.description === 'string' ? patch.description.trim().slice(0, 500) : undefined;
+
+    if (nextName && nextName !== current.name) {
+      await this.sock.newsletterUpdateName(jid, nextName);
+      current.name = nextName;
+    }
+    if (nextDesc !== undefined && nextDesc !== current.description) {
+      await this.sock.newsletterUpdateDescription(jid, nextDesc);
+      current.description = nextDesc;
+    }
+    current.updatedAt = new Date().toISOString();
+    this.channels[idx] = current;
+    this.saveChannels();
+    return current;
+  }
+
+  public unlinkChannel(jid: string): boolean {
+    const before = this.channels.length;
+    this.channels = this.channels.filter((c) => c.jid !== jid);
+    if (this.channels.length === before) return false;
+    this.saveChannels();
+    return true;
+  }
+
+  public async postToChannels(input: {
+    jids: string[];
+    message?: string;
+    image?: { dataBase64?: string; mimeType?: string; name?: string };
+  }): Promise<{
+    results: Array<{ jid: string; name: string; ok: boolean; error?: string }>;
+  }> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const allowedMap = new Map(this.channels.map((c) => [c.jid, c]));
+    const targets = Array.from(new Set((input.jids || []).filter((id) => id && allowedMap.has(id))));
+    if (targets.length === 0) {
+      throw new Error('Pilih minimal 1 saluran milik kamu.');
+    }
+    const text = (input.message || '').trim().slice(0, 4000);
+
+    let imgBuf: Buffer | null = null;
+    if (input.image?.dataBase64) {
+      const mime = (input.image.mimeType || 'image/jpeg').toLowerCase().trim();
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(mime)) {
+        throw new Error('Format foto harus JPG, PNG, WebP, atau GIF.');
+      }
+      const cleanedB64 = input.image.dataBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      const buf = Buffer.from(cleanedB64, 'base64');
+      if (buf.length === 0) throw new Error('File foto kosong.');
+      if (buf.length > 8 * 1024 * 1024) throw new Error('Ukuran foto maksimal 8 MB.');
+      imgBuf = buf;
+    }
+
+    if (!text && !imgBuf) {
+      throw new Error('Isi pesan atau pilih foto untuk diposting ke saluran.');
+    }
+
+    const results: Array<{ jid: string; name: string; ok: boolean; error?: string }> = [];
+    for (let i = 0; i < targets.length; i += 1) {
+      const targetJid = targets[i];
+      const info = allowedMap.get(targetJid)!;
+      try {
+        if (imgBuf) {
+          await this.sock.sendMessage(targetJid, {
+            image: imgBuf,
+            ...(text ? { caption: text } : {}),
+          });
+        } else {
+          await this.sock.sendMessage(targetJid, { text });
+        }
+        results.push({ jid: targetJid, name: info.name, ok: true });
+      } catch (err) {
+        results.push({
+          jid: targetJid,
+          name: info.name,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Gagal mengirim ke saluran.',
+        });
+      }
+      if (i < targets.length - 1) {
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+    return { results };
   }
 }

@@ -8,6 +8,7 @@ import {
   Eye,
   Layers,
   Loader2,
+  Megaphone,
   MessageCircle,
   Plug,
   Search,
@@ -84,6 +85,7 @@ export function WorkspaceSidebar({
     isOpencodePool?: boolean;
   }[] = [
     { id: 'whatsapp', label: 'Tautan WhatsApp', icon: MessageCircle },
+    { id: 'wa-admin', label: 'WhatsApp Admin', icon: Megaphone },
     { id: 'dashboard', label: 'Dashboard Proyek', icon: ClipboardList },
     { id: 'acode', label: 'Koneksi Acode', icon: Smartphone, isAcode: true },
     { id: 'opencode-pool', label: '10 Engine OpenCode', icon: Server, badge: `#${activeOpencodeSlot}`, isOpencodePool: true },

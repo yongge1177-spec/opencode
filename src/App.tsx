@@ -52,7 +52,6 @@ import { AcodeConnectModal } from './components/AcodeConnectModal';
 import { OpencodePoolModal } from './components/OpencodePoolModal';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
-import { HorusFloatWidget } from './components/HorusFloatWidget';
 import {
   downloadArtifactsAsZip,
   extractArtifactsFromMessages,
@@ -3675,11 +3674,6 @@ export default function App() {
           );
           setTimeout(() => textareaRef.current?.focus(), 60);
         }}
-      />
-
-      <HorusFloatWidget
-        initialOpen
-        pageContext={activeSession?.title ? `Sesi aktif: ${activeSession.title}` : 'Workspace Horus'}
       />
     </div>
     </MotionConfig>

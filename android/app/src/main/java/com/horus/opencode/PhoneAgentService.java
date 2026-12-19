@@ -62,11 +62,24 @@ public class PhoneAgentService extends AccessibilityService {
     private boolean otpApproved;
     private String lastScreen = "";
 
+    private static volatile boolean appInForeground;
+
+    static void setAppInForeground(boolean foreground) {
+        appInForeground = foreground;
+        PhoneAgentService svc = instance;
+        if (svc != null && svc.overlay != null) {
+            svc.main.post(() -> svc.overlay.setHidden(foreground));
+        }
+    }
+
     @Override
     public void onServiceConnected() {
         instance = this;
         overlay = new AgentOverlay(this);
         overlay.showBubble();
+        if (appInForeground) {
+            overlay.setHidden(true);
+        }
     }
 
     @Override
@@ -802,7 +815,7 @@ public class PhoneAgentService extends AccessibilityService {
         main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
-                overlay.setHidden(false);
+                if (!appInForeground) overlay.setHidden(false);
                 Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
                 boolean saved = hardware != null && savePicture(hardware.copy(Bitmap.Config.ARGB_8888, false));
                 result.getHardwareBuffer().close();
@@ -811,7 +824,7 @@ public class PhoneAgentService extends AccessibilityService {
 
             @Override
             public void onFailure(int errorCode) {
-                overlay.setHidden(false);
+                if (!appInForeground) overlay.setHidden(false);
                 overlay.flash("Screenshot gagal (kode " + errorCode + ")");
             }
         }), 350);

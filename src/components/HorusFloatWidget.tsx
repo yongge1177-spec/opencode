@@ -78,12 +78,13 @@ function cleanSpeechText(raw: string): string {
     .trim();
 }
 
-function pickIndonesianVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id') || v.lang.toLowerCase().startsWith('in'));
-  if (!idVoices.length) return null;
-  return idVoices.find((v) => /google|natural|neural/i.test(v.name)) || idVoices[0];
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
 }
 
 export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloatWidgetProps) {
@@ -113,7 +114,11 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   const audioRafRef = useRef<number>(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const emotionTimerRef = useRef<number | null>(null);
-  const speakFallbackTimerRef = useRef<number | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const playbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackUrlRef = useRef<string | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const playbackRafRef = useRef<number>(0);
   const clientId = useMemo(() => getClientId(), []);
 
   useEffect(() => {
@@ -188,13 +193,37 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   }, [stopAudioMeter]);
 
   const stopSpeaking = useCallback(() => {
-    if (speakFallbackTimerRef.current) {
-      window.clearInterval(speakFallbackTimerRef.current);
-      speakFallbackTimerRef.current = null;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (playbackRafRef.current) {
+      cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = 0;
     }
+    if (playbackAudioRef.current) {
+      try {
+        playbackAudioRef.current.pause();
+        playbackAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      playbackAudioRef.current = null;
+    }
+    if (playbackUrlRef.current) {
+      URL.revokeObjectURL(playbackUrlRef.current);
+      playbackUrlRef.current = null;
+    }
+    if (playbackCtxRef.current) {
+      try {
+        void playbackCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      playbackCtxRef.current = null;
+    }
+    faceRef.current?.setAudioLevel(0);
+    miniFaceRef.current?.setAudioLevel(0);
   }, []);
 
   useEffect(() => {
@@ -205,65 +234,112 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     };
   }, [stopListening, stopSpeaking]);
 
-  // Voice is ALWAYS active automatically when Horus responds
+  // Voice always uses natural Gemini 3.8 Flash Lite TTS (never robotic browser/Google Web Speech)
   const speakText = useCallback(
     (rawText: string, emo: LivingFaceEmotion) => {
       const text = cleanSpeechText(rawText);
       setTempEmotion(emo, 5500);
-      if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      stopSpeaking();
+      if (!text) {
         setFaceState('idle');
         return;
       }
 
-      stopSpeaking();
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
       setFaceState('speaking');
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'id-ID';
-      utterance.rate = 1.05;
-      utterance.pitch = 1.08;
-      const idVoice = pickIndonesianVoice();
-      if (idVoice) utterance.voice = idVoice;
+      void (async () => {
+        try {
+          const res = await fetch('/api/float/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, emotion: emo, voice: 'Puck' }),
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
 
-      let boundaryFired = false;
-      utterance.onboundary = (ev) => {
-        if (ev.name === 'word') {
-          boundaryFired = true;
-          const rest = text.slice(ev.charIndex);
-          const match = rest.match(/^\S+/);
-          if (match) {
-            faceRef.current?.speakWord(match[0], 1.05);
-            miniFaceRef.current?.speakWord(match[0], 1.05);
+          if (!res.ok) {
+            setFaceState('idle');
+            return;
+          }
+
+          const data = (await res.json()) as {
+            ok?: boolean;
+            audioBase64?: string;
+            mimeType?: string;
+          };
+          if (controller.signal.aborted || !data.ok || !data.audioBase64) {
+            setFaceState('idle');
+            return;
+          }
+
+          const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
+          const url = URL.createObjectURL(blob);
+          playbackUrlRef.current = url;
+
+          const audio = new Audio(url);
+          audio.preload = 'auto';
+          playbackAudioRef.current = audio;
+
+          // Wire Web Audio analyser for real-time amplitude lip-sync
+          try {
+            const audioCtx = new AudioContext();
+            playbackCtxRef.current = audioCtx;
+            const source = audioCtx.createMediaElementSource(audio);
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.55;
+            source.connect(analyser);
+            analyser.connect(audioCtx.destination);
+            const samples = new Uint8Array(analyser.fftSize);
+            const tick = () => {
+              if (!playbackAudioRef.current || playbackAudioRef.current.paused || controller.signal.aborted) {
+                return;
+              }
+              analyser.getByteTimeDomainData(samples);
+              let sumSq = 0;
+              for (let i = 0; i < samples.length; i += 1) {
+                const v = (samples[i] - 128) / 128;
+                sumSq += v * v;
+              }
+              const rms = Math.sqrt(sumSq / samples.length);
+              const level = Math.min(1, rms * 4.8);
+              faceRef.current?.setAudioLevel(level);
+              miniFaceRef.current?.setAudioLevel(level);
+              playbackRafRef.current = requestAnimationFrame(tick);
+            };
+            if (audioCtx.state === 'suspended') {
+              void audioCtx.resume();
+            }
+            audio.onplay = () => {
+              playbackRafRef.current = requestAnimationFrame(tick);
+            };
+          } catch {
+            // Audio still plays cleanly even if AudioContext is unavailable
+          }
+
+          audio.onended = () => {
+            if (!controller.signal.aborted) {
+              stopSpeaking();
+              setFaceState('idle');
+            }
+          };
+          audio.onerror = () => {
+            if (!controller.signal.aborted) {
+              stopSpeaking();
+              setFaceState('idle');
+            }
+          };
+
+          await audio.play();
+        } catch {
+          if (!controller.signal.aborted) {
+            stopSpeaking();
+            setFaceState('idle');
           }
         }
-      };
-
-      const words = text.split(/\s+/).filter(Boolean);
-      let wi = 0;
-      speakFallbackTimerRef.current = window.setInterval(() => {
-        if (!boundaryFired && wi < words.length) {
-          faceRef.current?.speakWord(words[wi], 1.05);
-          miniFaceRef.current?.speakWord(words[wi], 1.05);
-          wi += 1;
-        }
-      }, 240);
-
-      utterance.onend = () => {
-        if (speakFallbackTimerRef.current) {
-          window.clearInterval(speakFallbackTimerRef.current);
-          speakFallbackTimerRef.current = null;
-        }
-        setFaceState('idle');
-      };
-      utterance.onerror = () => {
-        if (speakFallbackTimerRef.current) {
-          window.clearInterval(speakFallbackTimerRef.current);
-          speakFallbackTimerRef.current = null;
-        }
-        setFaceState('idle');
-      };
-
-      window.speechSynthesis.speak(utterance);
+      })();
     },
     [stopSpeaking, setTempEmotion],
   );
