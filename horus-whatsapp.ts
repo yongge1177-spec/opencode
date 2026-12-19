@@ -40,6 +40,75 @@ export interface WaGroupInfo {
   name: string;
   participantCount: number;
   isAnnounce: boolean;
+  isAdmin?: boolean;
+}
+
+export interface WaPushMemberResult {
+  phoneNumber: string;
+  jid: string;
+  groupJid: string;
+  groupName: string;
+  status: 'added' | 'invited' | 'already' | 'failed';
+  message: string;
+}
+
+export interface WaPushSummary {
+  total: number;
+  added: number;
+  invited: number;
+  dmInvited?: number;
+  already: number;
+  failed: number;
+}
+
+export interface WaPushPoolEntry {
+  phone: string;
+  jid: string;
+  checkedAt: string;
+  lastUsedAt?: string;
+  lastOutcome?: 'added' | 'invited' | 'already' | 'failed';
+  addedCount?: number;
+  invitedCount?: number;
+  failCount?: number;
+  skipUntil?: string;
+}
+
+export interface WaPushRecord {
+  id: string;
+  timestamp: string;
+  groupJids: string[];
+  groupNames: string[];
+  totalRequested: number;
+  summary: WaPushSummary;
+  results: WaPushMemberResult[];
+  error?: string;
+}
+
+export interface WaPushTarget {
+  phone: string;
+  jid: string;
+  lid?: string;
+}
+
+export interface WaPushCheckpoint {
+  id: string;
+  mode: 'group' | 'manual';
+  groupJids: string[];
+  groupNames: string[];
+  remainingByGroup: Array<{
+    groupJid: string;
+    groupName: string;
+    targets: WaPushTarget[];
+  }>;
+  summary: WaPushSummary;
+  results: WaPushMemberResult[];
+  delayMs: number;
+  batchSize?: number;
+  batchRestSec?: number;
+  autoInviteOn403?: boolean;
+  totalRemaining: number;
+  stoppedReason?: string;
+  updatedAt: string;
 }
 
 export interface WaFoundGroup {
@@ -159,6 +228,12 @@ export interface WaPublicStatus {
   phoneNumber: string | null;
   connectedJid: string | null;
   connectedName: string | null;
+  hasSavedSession: boolean;
+  savedPhone: string | null;
+  savedName: string | null;
+  lastConnectedAt: string | null;
+  reconnectAttempts: number;
+  sessionSaved: boolean;
   agentEnabled: boolean;
   autoProcess: boolean;
   ownerReviewBeforeSend: boolean;
@@ -271,10 +346,21 @@ export class WhatsAppAgentService {
   private autoProcess = false;
   private ownerReviewBeforeSend = false;
   private lastError: string | null = null;
+  private readonly credsBackupFile: string;
+  private readonly sessionMetaFile: string;
   private manualDisconnect = false;
+  private loggedOutByWhatsApp = false;
   private pairingRequested = false;
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
+  private connectPromise: Promise<WaPublicStatus> | null = null;
+  private socketGeneration = 0;
+  private lastConnectedAt: string | null = null;
+  private savedName: string | null = null;
+  private savedPhone: string | null = null;
+  private saveCredsChain: Promise<void> = Promise.resolve();
+  private lastCredsBackupAt = 0;
 
   private projects: WaProjectRecord[] = [];
   private broadcasts: WaBroadcastRecord[] = [];
@@ -282,6 +368,49 @@ export class WhatsAppAgentService {
   private channels: WaChannelRecord[] = [];
   private seenChannelJids = new Set<string>();
   private recentStickerlyUrls: string[] = [];
+  private pushHistoryFile: string;
+  private pushCheckpointFile: string;
+  private activeWaPoolFile: string;
+  private hlrStatsFile: string;
+  private pushHistory: WaPushRecord[] = [];
+  private pushCheckpoint: WaPushCheckpoint | null = null;
+  private activeWaPool: WaPushPoolEntry[] = [];
+  private activeWaClusters: string[] = [];
+  private hlrStats = new Map<string, { checked: number; found: number }>();
+  private pushCancelRequested = false;
+  public activePushProgress: {
+    running: boolean;
+    phase: 'idle' | 'checking' | 'adding' | 'inviting' | 'cooldown' | 'done' | 'stopped' | 'error';
+    current: number;
+    total: number;
+    checkedCount: number;
+    activeFound: number;
+    poolReused: number;
+    skippedExisting: number;
+    dmInvited: number;
+    rateLimitHits: number;
+    cooldownSec: number;
+    cooldownReason?: string;
+    currentPhone?: string;
+    currentGroupName?: string;
+    summary: WaPushSummary;
+    recentResults: WaPushMemberResult[];
+    error?: string;
+  } = {
+    running: false,
+    phase: 'idle',
+    current: 0,
+    total: 0,
+    checkedCount: 0,
+    activeFound: 0,
+    poolReused: 0,
+    skippedExisting: 0,
+    dmInvited: 0,
+    rateLimitHits: 0,
+    cooldownSec: 0,
+    summary: { total: 0, added: 0, invited: 0, dmInvited: 0, already: 0, failed: 0 },
+    recentResults: [],
+  };
   private broadcastTimer: NodeJS.Timeout | null = null;
   private broadcastRunning = false;
   private buyerSessionIds = new Map<string, string>();
@@ -304,29 +433,198 @@ export class WhatsAppAgentService {
     this.buyerSessionsDbFile = path.resolve(this.projectsRoot, 'buyer-sessions.json');
     this.settingsDbFile = path.resolve(this.projectsRoot, 'settings.json');
     this.broadcastsDbFile = path.resolve(this.projectsRoot, 'broadcasts.json');
+    this.pushHistoryFile = path.resolve(this.projectsRoot, 'push-history.json');
+    this.pushCheckpointFile = path.resolve(this.projectsRoot, 'push-checkpoint.json');
+    this.activeWaPoolFile = path.resolve(this.projectsRoot, 'active-wa-pool.json');
+    this.hlrStatsFile = path.resolve(this.projectsRoot, 'hlr-stats.json');
+    this.credsBackupFile = path.resolve(this.projectsRoot, 'wa-creds-backup.json');
+    this.sessionMetaFile = path.resolve(this.projectsRoot, 'wa-session-meta.json');
     fs.mkdirSync(this.authDir, { recursive: true });
     fs.mkdirSync(this.projectsRoot, { recursive: true });
     this.loadSettings();
     this.loadProjects();
     this.loadBuyerSessions();
     this.loadBroadcasts();
+    this.loadPushHistory();
+    this.loadPushCheckpoint();
+    this.loadActiveWaPool();
+    this.loadHlrStats();
     this.loadStickers();
     this.loadChannels();
+    this.loadSessionMeta();
     this.startBroadcastScheduler();
+    this.startConnectionWatchdog();
 
-    // Auto-resume existing WhatsApp session if credentials were already registered
-    const credsFile = path.join(this.authDir, 'creds.json');
-    if (fs.existsSync(credsFile)) {
+    // Auto-resume existing WhatsApp session (with .bak & backup recovery if creds.json was interrupted)
+    const recoveredCreds = this.readValidRegisteredCreds();
+    if (recoveredCreds) {
+      const mePhone = jidToPhone(recoveredCreds.me?.id || '');
+      if (mePhone && !this.targetPhoneNumber) this.targetPhoneNumber = mePhone;
+      if (mePhone && !this.savedPhone) this.savedPhone = mePhone;
+      if (recoveredCreds.me?.name && !this.savedName) this.savedName = recoveredCreds.me.name;
+      if (recoveredCreds.me?.id && !this.connectedJid) this.connectedJid = recoveredCreds.me.id;
+      void this.connect({ mode: 'resume' }).catch((err) => {
+        console.warn('[whatsapp] Auto-resume failed:', err);
+      });
+    }
+  }
+
+  private loadSessionMeta(): void {
+    try {
+      if (!fs.existsSync(this.sessionMetaFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.sessionMetaFile, 'utf8')) as {
+        phone?: string;
+        name?: string;
+        jid?: string;
+        lastConnectedAt?: string;
+      };
+      if (raw?.phone) {
+        this.savedPhone = raw.phone;
+        if (!this.targetPhoneNumber) this.targetPhoneNumber = raw.phone;
+      }
+      if (raw?.name) this.savedName = raw.name;
+      if (raw?.jid) this.connectedJid = raw.jid;
+      if (raw?.lastConnectedAt) this.lastConnectedAt = raw.lastConnectedAt;
+    } catch {
+      // ignore corrupt meta
+    }
+  }
+
+  private saveSessionMeta(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.sessionMetaFile}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify(
+          {
+            phone: this.savedPhone || this.targetPhoneNumber || null,
+            name: this.savedName || this.connectedName || null,
+            jid: this.connectedJid || null,
+            lastConnectedAt: this.lastConnectedAt || null,
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      fs.renameSync(tmp, this.sessionMetaFile);
+    } catch {
+      // ignore
+    }
+  }
+
+  private readValidRegisteredCreds(): { registered?: boolean; me?: { id?: string; name?: string } } | null {
+    const credsPath = path.join(this.authDir, 'creds.json');
+    const bakPath = path.join(this.authDir, 'creds.json.bak');
+    const candidates = [credsPath, bakPath, this.credsBackupFile];
+
+    for (const filePath of candidates) {
+      if (!fs.existsSync(filePath)) continue;
       try {
-        const parsed = JSON.parse(fs.readFileSync(credsFile, 'utf8')) as { registered?: boolean };
+        const rawText = fs.readFileSync(filePath, 'utf8');
+        if (!rawText.trim()) continue;
+        const parsed = JSON.parse(rawText) as { registered?: boolean; me?: { id?: string; name?: string } };
         if (parsed?.registered) {
-          void this.connect({ mode: 'qr' }).catch((err) => {
-            console.warn('[whatsapp] Auto-resume failed:', err);
-          });
+          // Self-heal primary creds.json if loaded from .bak or backup mirror
+          if (filePath !== credsPath) {
+            try {
+              fs.mkdirSync(this.authDir, { recursive: true });
+              const tmp = `${credsPath}.restore.tmp`;
+              fs.writeFileSync(tmp, rawText, 'utf8');
+              fs.renameSync(tmp, credsPath);
+              console.log(`[whatsapp] Restored creds.json from ${path.basename(filePath)}`);
+            } catch {
+              // ignore restore write failure
+            }
+          }
+          return parsed;
         }
       } catch {
-        // ignore corrupt creds on boot
+        // try next candidate
       }
+    }
+    return null;
+  }
+
+  private backupRegisteredCreds(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastCredsBackupAt < 15_000) return;
+    const credsPath = path.join(this.authDir, 'creds.json');
+    if (!fs.existsSync(credsPath)) return;
+    try {
+      const rawText = fs.readFileSync(credsPath, 'utf8');
+      if (!rawText.trim()) return;
+      const parsed = JSON.parse(rawText) as { registered?: boolean };
+      if (!parsed?.registered) return;
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.credsBackupFile}.tmp`;
+      fs.writeFileSync(tmp, rawText, 'utf8');
+      fs.renameSync(tmp, this.credsBackupFile);
+      this.lastCredsBackupAt = now;
+    } catch {
+      // ignore
+    }
+  }
+
+  private hasSavedSession(): boolean {
+    if (this.loggedOutByWhatsApp) return false;
+    return Boolean(this.readValidRegisteredCreds());
+  }
+
+  private clearSavedAuthFiles(): void {
+    fs.rmSync(this.authDir, { recursive: true, force: true });
+    fs.mkdirSync(this.authDir, { recursive: true });
+    try {
+      if (fs.existsSync(this.credsBackupFile)) fs.unlinkSync(this.credsBackupFile);
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(this.sessionMetaFile)) fs.unlinkSync(this.sessionMetaFile);
+    } catch {
+      // ignore
+    }
+    this.savedName = null;
+    this.savedPhone = null;
+    this.lastConnectedAt = null;
+  }
+
+  private startConnectionWatchdog(): void {
+    if (this.watchdogTimer) return;
+    this.watchdogTimer = setInterval(() => {
+      if (this.manualDisconnect || this.loggedOutByWhatsApp) return;
+      if (this.status === 'connected' || this.status === 'connecting' || this.status === 'pairing' || this.status === 'qr') {
+        return;
+      }
+      if (this.connectPromise || this.reconnectTimer) return;
+      if (!this.hasSavedSession()) return;
+      console.log('[whatsapp] Watchdog detected dropped saved session — attempting auto-reconnect...');
+      void this.connect({ mode: 'resume' }).catch(() => {});
+    }, 45_000);
+    this.watchdogTimer.unref();
+  }
+
+  public pauseForShutdown(): void {
+    this.manualDisconnect = true;
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.backupRegisteredCreds(true);
+    this.saveSessionMeta();
+    if (this.sock) {
+      try {
+        this.sock.end(undefined);
+      } catch {
+        // ignore close error on shutdown
+      }
+      this.sock = null;
     }
   }
 
@@ -444,14 +742,24 @@ export class WhatsAppAgentService {
   }
 
   public getStatus(): WaPublicStatus {
+    const savedCreds = this.loggedOutByWhatsApp ? null : this.readValidRegisteredCreds();
+    const hasSaved = Boolean(savedCreds);
+    const derivedPhone = this.savedPhone || this.targetPhoneNumber || jidToPhone(savedCreds?.me?.id || '') || null;
+    const derivedName = this.savedName || this.connectedName || savedCreds?.me?.name || null;
     return {
       status: this.status,
       mode: this.connectMode,
       pairingCode: this.pairingCode,
       qrDataUrl: this.qrDataUrl,
-      phoneNumber: this.targetPhoneNumber,
+      phoneNumber: derivedPhone,
       connectedJid: this.connectedJid,
       connectedName: this.connectedName,
+      hasSavedSession: hasSaved,
+      savedPhone: hasSaved ? derivedPhone : null,
+      savedName: hasSaved ? derivedName : null,
+      lastConnectedAt: this.lastConnectedAt,
+      reconnectAttempts: this.reconnectAttempts,
+      sessionSaved: hasSaved,
       agentEnabled: this.agentEnabled,
       autoProcess: this.autoProcess,
       ownerReviewBeforeSend: this.ownerReviewBeforeSend,
@@ -486,24 +794,55 @@ export class WhatsAppAgentService {
     this.saveSettings();
   }
 
-  public async connect(options: { mode: 'pairing' | 'qr'; phoneNumber?: string }): Promise<WaPublicStatus> {
+  public async connect(options: {
+    mode: 'pairing' | 'qr' | 'resume';
+    phoneNumber?: string;
+    forceReset?: boolean;
+  }): Promise<WaPublicStatus> {
+    if (this.connectPromise && !options.forceReset) {
+      return this.connectPromise;
+    }
+    const run = this.connectInternal(options);
+    this.connectPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.connectPromise === run) {
+        this.connectPromise = null;
+      }
+    }
+  }
+
+  private async connectInternal(options: {
+    mode: 'pairing' | 'qr' | 'resume';
+    phoneNumber?: string;
+    forceReset?: boolean;
+  }): Promise<WaPublicStatus> {
     this.manualDisconnect = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
-    const mode = options.mode === 'qr' ? 'qr' : 'pairing';
+    const forceReset = Boolean(options.forceReset);
+    const savedCreds = forceReset ? null : this.readValidRegisteredCreds();
+    const isRegistered = Boolean(savedCreds);
+    const requestedMode = options.mode === 'resume' ? (isRegistered ? 'qr' : 'pairing') : options.mode === 'qr' ? 'qr' : 'pairing';
     const cleanPhone = sanitizePhoneNumber(options.phoneNumber || '');
 
-    if (mode === 'pairing' && (!cleanPhone || cleanPhone.length < 8)) {
-      const credsExists = fs.existsSync(path.join(this.authDir, 'creds.json'));
-      if (!credsExists) {
-        throw new Error('Masukkan nomor WhatsApp aktif (contoh: 6281234567890) untuk membuat kode pairing.');
-      }
+    if (options.mode === 'resume' && !isRegistered) {
+      this.status = 'disconnected';
+      throw new Error('Belum ada sesi WhatsApp tersimpan. Silakan tautkan dengan kode pairing atau QR.');
     }
 
-    // Close existing socket without resetting auth unless explicitly changing mode before registration
+    if (requestedMode === 'pairing' && !isRegistered && (!cleanPhone || cleanPhone.length < 8)) {
+      throw new Error('Masukkan nomor WhatsApp aktif (contoh: 6281234567890) untuk membuat kode pairing.');
+    }
+
+    // Increment generation BEFORE closing old socket so stale close events cannot trigger duplicate reconnects
+    this.socketGeneration += 1;
+    const myGeneration = this.socketGeneration;
+
     if (this.sock) {
       try {
         this.sock.end(undefined);
@@ -513,24 +852,23 @@ export class WhatsAppAgentService {
       this.sock = null;
     }
 
-    // If not registered yet and switching pairing/phone, reset incomplete auth folder so pairing triggers cleanly
-    const credsPath = path.join(this.authDir, 'creds.json');
-    let isRegistered = false;
-    if (fs.existsSync(credsPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf8')) as { registered?: boolean };
-        isRegistered = Boolean(parsed?.registered);
-      } catch {
-        isRegistered = false;
-      }
-    }
-    if (!isRegistered) {
+    if (forceReset) {
+      this.loggedOutByWhatsApp = false;
+      this.reconnectAttempts = 0;
+      this.clearSavedAuthFiles();
+    } else if (!isRegistered) {
+      // Only wipe incomplete unregistered auth when explicitly starting a new pairing/QR attempt
       fs.rmSync(this.authDir, { recursive: true, force: true });
       fs.mkdirSync(this.authDir, { recursive: true });
+      this.loggedOutByWhatsApp = false;
     }
 
-    this.connectMode = mode;
-    if (cleanPhone) this.targetPhoneNumber = cleanPhone;
+    this.connectMode = requestedMode;
+    if (cleanPhone) {
+      this.targetPhoneNumber = cleanPhone;
+    } else if (savedCreds?.me?.id && !this.targetPhoneNumber) {
+      this.targetPhoneNumber = jidToPhone(savedCreds.me.id);
+    }
     this.pairingCode = null;
     this.qrDataUrl = null;
     this.lastError = null;
@@ -553,15 +891,32 @@ export class WhatsAppAgentService {
       printQRInTerminal: false,
       browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
-      markOnlineOnConnect: true,
+      markOnlineOnConnect: false,
+      keepAliveIntervalMs: 25_000,
+      connectTimeoutMs: 60_000,
+      defaultQueryTimeoutMs: 60_000,
+      retryRequestDelayMs: 500,
+      maxMsgRetryCount: 5,
+      generateHighQualityLinkPreview: false,
+      fireInitQueries: true,
     });
 
     this.sock = sock;
 
-    sock.ev.on('creds.update', saveCreds);
+    // Serialize creds saves so rapid pre-key/session updates never race, and mirror registered creds to backup
+    sock.ev.on('creds.update', () => {
+      this.saveCredsChain = this.saveCredsChain
+        .then(() => saveCreds())
+        .then(() => {
+          if (sock.authState.creds.registered) {
+            this.backupRegisteredCreds(false);
+          }
+        })
+        .catch(() => {});
+    });
 
     sock.ev.on('connection.update', async (update) => {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock || this.socketGeneration !== myGeneration) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -576,11 +931,18 @@ export class WhatsAppAgentService {
               this.qrDataUrl = null;
               this.lastError = null;
             } catch (err) {
-              this.lastError = err instanceof Error ? err.message : 'Gagal meminta kode pairing';
+              const rawMsg = err instanceof Error ? err.message : 'Gagal meminta kode pairing';
+              this.lastError = this.isRateLimitText(rawMsg)
+                ? 'WhatsApp sedang membatasi permintaan kode pairing (rate-overlimit). Tunggu beberapa menit atau gunakan tautan QR Code.'
+                : rawMsg;
               this.status = 'error';
             }
           }
         } else {
+          // If we already have a registered session, avoid overwriting status with a QR code prematurely
+          if (sock.authState.creds.registered) {
+            return;
+          }
           try {
             this.qrDataUrl = await QRCode.toDataURL(qr, { width: 260, margin: 2 });
             this.status = 'qr';
@@ -595,15 +957,27 @@ export class WhatsAppAgentService {
 
       if (connection === 'open') {
         this.status = 'connected';
+        this.loggedOutByWhatsApp = false;
         this.pairingCode = null;
         this.qrDataUrl = null;
         this.lastError = null;
         this.reconnectAttempts = 0;
+        this.lastConnectedAt = new Date().toISOString();
         this.connectedJid = sock.user?.id || null;
         this.connectedName = sock.user?.name || this.targetPhoneNumber || jidToPhone(sock.user?.id || '');
-        if (!this.targetPhoneNumber && sock.user?.id) {
-          this.targetPhoneNumber = jidToPhone(sock.user.id);
+        this.savedName = this.connectedName;
+        if (sock.user?.id) {
+          const phone = jidToPhone(sock.user.id);
+          if (phone) {
+            this.targetPhoneNumber = phone;
+            this.savedPhone = phone;
+          }
         }
+        // Flush creds backup & session metadata immediately on stable open
+        void this.saveCredsChain.then(() => {
+          this.backupRegisteredCreds(true);
+          this.saveSessionMeta();
+        });
         console.log(`[whatsapp] Connected as ${this.connectedName} (${this.connectedJid})`);
         void this.refreshChannels().catch((err) => {
           console.warn('[whatsapp] Initial channels auto-fetch failed:', err);
@@ -613,6 +987,7 @@ export class WhatsAppAgentService {
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output
           ?.statusCode;
+        const errMsg = lastDisconnect?.error instanceof Error ? lastDisconnect.error.message : '';
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
 
         if (this.manualDisconnect) {
@@ -621,30 +996,45 @@ export class WhatsAppAgentService {
         }
 
         if (isLoggedOut) {
-          fs.rmSync(this.authDir, { recursive: true, force: true });
-          fs.mkdirSync(this.authDir, { recursive: true });
+          console.warn(`[whatsapp] Session logged out by WhatsApp (401): ${errMsg || 'loggedOut'}`);
+          this.loggedOutByWhatsApp = true;
+          this.clearSavedAuthFiles();
           this.status = 'disconnected';
           this.connectedJid = null;
           this.connectedName = null;
           this.pairingCode = null;
           this.qrDataUrl = null;
-          this.lastError = 'Sesi WhatsApp keluar. Silakan tautkan ulang.';
+          this.reconnectAttempts = 0;
+          this.lastError = 'Perangkat dikeluarkan dari WhatsApp HP. Silakan tautkan ulang.';
           return;
         }
 
-        // Restart required (515) right after pairing or QR scan is expected in Baileys
-        const registeredNow = Boolean(sock.authState.creds.registered);
+        // Preserve saved auth on ALL non-401 disconnects (408 timeout, 428 closed, 440 replaced, 500, 503, 515 restartRequired)
+        const registeredNow = Boolean(sock.authState.creds.registered || this.readValidRegisteredCreds());
         if (registeredNow || statusCode === DisconnectReason.restartRequired) {
-          if (this.reconnectAttempts < 6) {
-            this.reconnectAttempts += 1;
-            const delayMs = statusCode === DisconnectReason.restartRequired ? 1000 : Math.min(12000, this.reconnectAttempts * 2500);
-            this.status = 'connecting';
-            this.reconnectTimer = setTimeout(() => {
-              void this.connect({ mode: this.connectMode, phoneNumber: this.targetPhoneNumber || undefined }).catch(() => {});
-            }, delayMs);
-            this.reconnectTimer.unref();
-            return;
+          this.reconnectAttempts += 1;
+          let delayMs: number;
+          if (statusCode === DisconnectReason.restartRequired) {
+            delayMs = 1000;
+          } else if (statusCode === DisconnectReason.connectionReplaced) {
+            // Wait longer on conflict (440) to avoid aggressive kick-loops
+            delayMs = Math.min(35_000, 12_000 + this.reconnectAttempts * 3_000);
+          } else {
+            delayMs = Math.min(45_000, Math.round(2500 * Math.pow(1.45, Math.min(this.reconnectAttempts - 1, 8))));
           }
+          this.status = 'connecting';
+          this.lastError =
+            statusCode === DisconnectReason.restartRequired
+              ? null
+              : `Koneksi sempat terputus (kode ${statusCode ?? 'jaringan'}). Menyambung ulang otomatis (${Math.round(delayMs / 1000)} dtk)...`;
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.manualDisconnect || this.loggedOutByWhatsApp) return;
+            void this.connect({ mode: 'resume' }).catch(() => {});
+          }, delayMs);
+          this.reconnectTimer.unref();
+          return;
         }
 
         this.status = 'error';
@@ -654,7 +1044,7 @@ export class WhatsAppAgentService {
 
     // Capture recent owner stickers AND owned channels synced on connect/reconnect
     sock.ev.on('messaging-history.set', ({ chats, messages }) => {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock || this.socketGeneration !== myGeneration) return;
       const newsletterJids = new Set<string>();
       if (Array.isArray(chats)) {
         for (const c of chats) {
@@ -763,6 +1153,7 @@ export class WhatsAppAgentService {
 
   public async disconnect(resetAuth = true): Promise<WaPublicStatus> {
     this.manualDisconnect = true;
+    this.socketGeneration += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -779,12 +1170,13 @@ export class WhatsAppAgentService {
       this.sock = null;
     }
     if (resetAuth) {
-      fs.rmSync(this.authDir, { recursive: true, force: true });
-      fs.mkdirSync(this.authDir, { recursive: true });
+      this.loggedOutByWhatsApp = true;
+      this.clearSavedAuthFiles();
       this.connectedJid = null;
       this.connectedName = null;
       this.targetPhoneNumber = null;
     }
+    this.reconnectAttempts = 0;
     this.pairingCode = null;
     this.qrDataUrl = null;
     this.lastError = null;
@@ -1884,14 +2276,33 @@ Hanya kalau klien udah bener-bener fix / deal / gas / sepakat mau order, balas s
     }
 
     const participating = await this.sock.groupFetchAllParticipating();
+    const myPhone = (this.targetPhoneNumber || jidToPhone(this.connectedJid || '')).replace(/\D/g, '');
+    const myJidBase = (this.connectedJid || this.sock.user?.id || '').split(':')[0].split('@')[0];
+    const myLidBase = ((this.sock.user as { lid?: string } | undefined)?.lid || '').split(':')[0].split('@')[0];
+
     return Object.values(participating)
       .filter((g) => Boolean(g?.id && g.id.endsWith('@g.us')))
-      .map((g) => ({
-        jid: g.id,
-        name: (g.subject || 'Grup Tanpa Nama').trim(),
-        participantCount: Array.isArray(g.participants) ? g.participants.length : 0,
-        isAnnounce: Boolean(g.announce),
-      }))
+      .map((g) => {
+        const participants = Array.isArray(g.participants) ? g.participants : [];
+        const me = participants.find((p) => {
+          const pId = String(p?.id || '').split(':')[0].split('@')[0];
+          const pPhone = String((p as { phoneNumber?: string })?.phoneNumber || '').split(':')[0].split('@')[0].replace(/\D/g, '');
+          const pLid = String((p as { lid?: string })?.lid || '').split(':')[0].split('@')[0];
+          return (
+            (myJidBase && pId === myJidBase) ||
+            (myPhone && (pId === myPhone || pPhone === myPhone)) ||
+            (myLidBase && (pId === myLidBase || pLid === myLidBase))
+          );
+        });
+        const isAdmin = Boolean(me && (me.admin === 'admin' || me.admin === 'superadmin'));
+        return {
+          jid: g.id,
+          name: (g.subject || 'Grup Tanpa Nama').trim(),
+          participantCount: participants.length,
+          isAnnounce: Boolean(g.announce),
+          isAdmin,
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'id'));
   }
 
@@ -4116,5 +4527,2065 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
       }
     }
     return { results };
+  }
+
+  // ── Push Anggota Grup (Nomor Random Aktif / Custom) ──
+  private loadPushHistory(): void {
+    try {
+      if (!fs.existsSync(this.pushHistoryFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.pushHistoryFile, 'utf8'));
+      if (Array.isArray(raw)) {
+        this.pushHistory = raw.filter((item): item is WaPushRecord => Boolean(item && item.id && item.summary));
+      }
+    } catch {
+      this.pushHistory = [];
+    }
+  }
+
+  private savePushHistory(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.pushHistoryFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.pushHistory.slice(0, 50), null, 2), 'utf8');
+      fs.renameSync(tmp, this.pushHistoryFile);
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan riwayat push:', err);
+    }
+  }
+
+  public listPushHistory(): WaPushRecord[] {
+    return this.pushHistory.slice(0, 30);
+  }
+
+  public deletePushHistory(id: string): boolean {
+    const idx = this.pushHistory.findIndex((r) => r.id === id);
+    if (idx < 0) return false;
+    this.pushHistory.splice(idx, 1);
+    this.savePushHistory();
+    return true;
+  }
+
+  private loadActiveWaPool(): void {
+    try {
+      if (!fs.existsSync(this.activeWaPoolFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.activeWaPoolFile, 'utf8'));
+      if (Array.isArray(raw)) {
+        this.activeWaPool = raw
+          .filter(
+            (item): item is WaPushPoolEntry =>
+              Boolean(item && typeof item.phone === 'string' && typeof item.jid === 'string' && item.jid.includes('@')),
+          )
+          .slice(0, 3000);
+        // Seed recent active HLR clusters from saved pool so future scans immediately hit dense blocks
+        const clusterSet = new Set<string>();
+        for (const item of this.activeWaPool.slice(0, 150)) {
+          if (item.phone.length >= 11) {
+            clusterSet.add(item.phone.slice(0, -2));
+          }
+        }
+        this.activeWaClusters = Array.from(clusterSet).slice(0, 120);
+      }
+    } catch {
+      this.activeWaPool = [];
+    }
+  }
+
+  private loadHlrStats(): void {
+    try {
+      if (!fs.existsSync(this.hlrStatsFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.hlrStatsFile, 'utf8')) as Record<
+        string,
+        { checked: number; found: number }
+      >;
+      if (raw && typeof raw === 'object') {
+        for (const [prefix, st] of Object.entries(raw)) {
+          if (
+            typeof prefix === 'string' &&
+            st &&
+            typeof st.checked === 'number' &&
+            typeof st.found === 'number'
+          ) {
+            this.hlrStats.set(prefix, { checked: st.checked, found: st.found });
+          }
+        }
+      }
+    } catch {
+      this.hlrStats.clear();
+    }
+  }
+
+  private saveHlrStats(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const obj: Record<string, { checked: number; found: number }> = {};
+      for (const [k, v] of this.hlrStats.entries()) {
+        obj[k] = v;
+      }
+      const tmp = `${this.hlrStatsFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+      fs.renameSync(tmp, this.hlrStatsFile);
+    } catch {
+      // ignore
+    }
+  }
+
+  private saveActiveWaPool(): void {
+    try {
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.activeWaPoolFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.activeWaPool.slice(0, 3000)), 'utf8');
+      fs.renameSync(tmp, this.activeWaPoolFile);
+    } catch (err) {
+      console.warn('[whatsapp] Gagal menyimpan pool nomor aktif:', err);
+    }
+  }
+
+  private addToActiveWaPool(phone: string, jid: string): boolean {
+    const cleanPhone = phone.replace(/\D/g, '');
+    if (!cleanPhone || cleanPhone.length < 10) return false;
+    const baseJid = `${jid.split('@')[0].split(':')[0]}@s.whatsapp.net`;
+    const now = new Date().toISOString();
+
+    // Enqueue HLR neighbor cluster (same block except last 2 digits) for dense hit rate
+    if (cleanPhone.length >= 11) {
+      const cluster = cleanPhone.slice(0, -2);
+      if (!this.activeWaClusters.includes(cluster)) {
+        this.activeWaClusters.unshift(cluster);
+        if (this.activeWaClusters.length > 200) this.activeWaClusters.pop();
+      }
+    }
+
+    const existing = this.activeWaPool.find((p) => p.phone === cleanPhone);
+    if (existing) {
+      existing.checkedAt = now;
+      return false;
+    }
+    this.activeWaPool.unshift({ phone: cleanPhone, jid: baseJid, checkedAt: now });
+    if (this.activeWaPool.length > 3000) this.activeWaPool.length = 3000;
+    return true;
+  }
+
+  private updatePoolOutcome(phone: string, outcome: 'added' | 'invited' | 'already' | 'failed'): boolean {
+    const cleanPhone = phone.replace(/\D/g, '');
+    if (!cleanPhone) return false;
+    const entry = this.activeWaPool.find((p) => p.phone === cleanPhone);
+    if (!entry) return false;
+    const nowMs = Date.now();
+    entry.lastUsedAt = new Date(nowMs).toISOString();
+    entry.lastOutcome = outcome;
+    if (outcome === 'added') {
+      entry.addedCount = (entry.addedCount || 0) + 1;
+      entry.skipUntil = undefined;
+    } else if (outcome === 'invited') {
+      entry.invitedCount = (entry.invitedCount || 0) + 1;
+      // Privacy-locked (403) accounts: cool down for 7 days so random push doesn't waste quota
+      entry.skipUntil = new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString();
+    } else if (outcome === 'failed') {
+      entry.failCount = (entry.failCount || 0) + 1;
+      if (entry.failCount >= 2) {
+        entry.skipUntil = new Date(nowMs + 3 * 24 * 60 * 60 * 1000).toISOString();
+      }
+    }
+    return true;
+  }
+
+  public getPoolStats() {
+    const nowIso = new Date().toISOString();
+    let ready = 0;
+    let added = 0;
+    let privacy403 = 0;
+    let failed = 0;
+    for (const p of this.activeWaPool) {
+      const skipped = Boolean(p.skipUntil && p.skipUntil > nowIso);
+      if (!skipped) ready += 1;
+      if ((p.addedCount || 0) > 0 || p.lastOutcome === 'added') added += 1;
+      if ((p.invitedCount || 0) > 0 || p.lastOutcome === 'invited') privacy403 += 1;
+      if ((p.failCount || 0) >= 2) failed += 1;
+    }
+    return {
+      total: this.activeWaPool.length,
+      ready,
+      added,
+      privacy403,
+      failed,
+    };
+  }
+
+  private loadPushCheckpoint(): void {
+    try {
+      if (!fs.existsSync(this.pushCheckpointFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.pushCheckpointFile, 'utf8')) as WaPushCheckpoint;
+      if (raw && Array.isArray(raw.remainingByGroup) && raw.totalRemaining > 0) {
+        this.pushCheckpoint = raw;
+      }
+    } catch {
+      this.pushCheckpoint = null;
+    }
+  }
+
+  private savePushCheckpoint(cp: WaPushCheckpoint | null): void {
+    this.pushCheckpoint = cp;
+    try {
+      if (!cp || cp.totalRemaining <= 0) {
+        if (fs.existsSync(this.pushCheckpointFile)) fs.unlinkSync(this.pushCheckpointFile);
+        return;
+      }
+      fs.mkdirSync(this.projectsRoot, { recursive: true });
+      const tmp = `${this.pushCheckpointFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(cp), 'utf8');
+      fs.renameSync(tmp, this.pushCheckpointFile);
+    } catch {
+      // ignore
+    }
+  }
+
+  public clearPushCheckpoint(): boolean {
+    const had = Boolean(this.pushCheckpoint);
+    this.savePushCheckpoint(null);
+    return had;
+  }
+
+  private getPublicCheckpoint() {
+    if (!this.pushCheckpoint || this.pushCheckpoint.totalRemaining <= 0) return null;
+    return {
+      id: this.pushCheckpoint.id,
+      mode: this.pushCheckpoint.mode,
+      groupNames: this.pushCheckpoint.groupNames,
+      totalRemaining: this.pushCheckpoint.totalRemaining,
+      summary: this.pushCheckpoint.summary,
+      stoppedReason: this.pushCheckpoint.stoppedReason,
+      updatedAt: this.pushCheckpoint.updatedAt,
+    };
+  }
+
+  public getPushStatus() {
+    return {
+      progress: this.activePushProgress,
+      history: this.listPushHistory(),
+      activePoolCount: this.activeWaPool.length,
+      poolStats: this.getPoolStats(),
+      checkpoint: this.getPublicCheckpoint(),
+    };
+  }
+
+  public stopPush(): boolean {
+    if (!this.activePushProgress.running) return false;
+    this.pushCancelRequested = true;
+    return true;
+  }
+
+  private isConnectionErrorText(text: string): boolean {
+    return /\b(connection closed|connection lost|stream errored|not connected|socket|econnreset|etimedout|epipe|websocket|precondition required|503|428|515|408)\b/i.test(
+      text,
+    );
+  }
+
+  private async waitForConnected(maxWaitMs = 90_000): Promise<boolean> {
+    if (this.sock && this.status === 'connected') return true;
+    if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) return false;
+
+    const prevPhase = this.activePushProgress.phase;
+    const prevReason = this.activePushProgress.cooldownReason;
+    const deadline = Date.now() + maxWaitMs;
+    let kickedResume = false;
+
+    this.activePushProgress.phase = 'cooldown';
+    while (Date.now() < deadline) {
+      if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) {
+        this.activePushProgress.cooldownSec = 0;
+        this.activePushProgress.cooldownReason = undefined;
+        return false;
+      }
+      if (this.sock && this.status === 'connected') {
+        this.activePushProgress.cooldownSec = 0;
+        this.activePushProgress.cooldownReason = prevReason;
+        this.activePushProgress.phase = prevPhase === 'cooldown' ? 'adding' : prevPhase;
+        return true;
+      }
+      if (!kickedResume && this.status !== 'connecting' && this.hasSavedSession() && !this.connectPromise) {
+        kickedResume = true;
+        void this.connect({ mode: 'resume' }).catch(() => {});
+      }
+      const leftSec = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      this.activePushProgress.cooldownReason = 'Menunggu WhatsApp tersambung ulang';
+      this.activePushProgress.cooldownSec = leftSec;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+
+    this.activePushProgress.cooldownSec = 0;
+    this.activePushProgress.cooldownReason = undefined;
+    return Boolean(this.sock && this.status === 'connected');
+  }
+
+  private async sleepWithCancel(ms: number): Promise<boolean> {
+    const endAt = Date.now() + Math.max(0, ms);
+    while (Date.now() < endAt) {
+      if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) return false;
+      const chunk = Math.min(250, endAt - Date.now());
+      await new Promise((r) => setTimeout(r, chunk));
+    }
+    if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) return false;
+    if (!this.sock || this.status !== 'connected') {
+      return this.waitForConnected(90_000);
+    }
+    return true;
+  }
+
+  private async runPushCooldown(seconds: number, reason: string): Promise<boolean> {
+    const totalSec = Math.max(1, Math.round(seconds));
+    this.activePushProgress.phase = 'cooldown';
+    this.activePushProgress.cooldownReason = reason;
+    for (let left = totalSec; left > 0; left -= 1) {
+      if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) {
+        this.activePushProgress.cooldownSec = 0;
+        this.activePushProgress.cooldownReason = undefined;
+        return false;
+      }
+      this.activePushProgress.cooldownSec = left;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    this.activePushProgress.cooldownSec = 0;
+    this.activePushProgress.cooldownReason = undefined;
+    if (this.pushCancelRequested || this.manualDisconnect || this.loggedOutByWhatsApp) return false;
+    if (!this.sock || this.status !== 'connected') {
+      return this.waitForConnected(90_000);
+    }
+    return true;
+  }
+
+  private isRateLimitText(text: string): boolean {
+    return /\b(429|rate[-_\s]?overlimit|overlimit|too many requests|throttl|timed?\s?out|temporarily unavailable|resource[-_\s]?exhausted)\b/i.test(
+      text,
+    );
+  }
+
+  private generateSmartIdCandidates(
+    count: number,
+    used: Set<string>,
+    prefixFilter?: string,
+    prefixStats?: Map<string, { checked: number; found: number }>,
+  ): Array<{ phone: string; prefix: string }> {
+    // High-density Indonesian operator prefixes paired with their standard real total lengths (including 62)
+    const weightedSpecs: Array<{ prefix: string; lengths: number[]; weight: number }> = [
+      { prefix: '62812', lengths: [12, 13], weight: 10 },
+      { prefix: '62813', lengths: [12, 13], weight: 10 },
+      { prefix: '62821', lengths: [12, 13], weight: 9 },
+      { prefix: '62822', lengths: [12, 13], weight: 8 },
+      { prefix: '62823', lengths: [13], weight: 6 },
+      { prefix: '62852', lengths: [12, 13], weight: 8 },
+      { prefix: '62853', lengths: [12, 13], weight: 7 },
+      { prefix: '62851', lengths: [13], weight: 6 },
+      { prefix: '62811', lengths: [11, 12], weight: 4 },
+      { prefix: '62857', lengths: [12, 13], weight: 9 },
+      { prefix: '62856', lengths: [12, 13], weight: 8 },
+      { prefix: '62858', lengths: [12, 13], weight: 6 },
+      { prefix: '62815', lengths: [12], weight: 6 },
+      { prefix: '62816', lengths: [12], weight: 5 },
+      { prefix: '62877', lengths: [12, 13], weight: 8 },
+      { prefix: '62878', lengths: [12, 13], weight: 8 },
+      { prefix: '62817', lengths: [12], weight: 6 },
+      { prefix: '62818', lengths: [12], weight: 6 },
+      { prefix: '62819', lengths: [12], weight: 6 },
+      { prefix: '62859', lengths: [12, 13], weight: 5 },
+      { prefix: '62895', lengths: [13], weight: 7 },
+      { prefix: '62896', lengths: [13], weight: 8 },
+      { prefix: '62897', lengths: [13], weight: 6 },
+      { prefix: '62898', lengths: [13], weight: 6 },
+      { prefix: '62899', lengths: [13], weight: 5 },
+      { prefix: '62831', lengths: [13], weight: 6 },
+      { prefix: '62838', lengths: [13], weight: 7 },
+      { prefix: '62881', lengths: [13], weight: 5 },
+      { prefix: '62882', lengths: [13], weight: 6 },
+      { prefix: '62888', lengths: [12, 13], weight: 4 },
+    ];
+
+    const cleanPrefix = (prefixFilter || '').replace(/\D/g, '');
+    const normalizedFilter = cleanPrefix
+      ? cleanPrefix.startsWith('0')
+        ? `62${cleanPrefix.slice(1)}`
+        : cleanPrefix.startsWith('62')
+          ? cleanPrefix
+          : `62${cleanPrefix}`
+      : '';
+
+    const activePoolSpecs = normalizedFilter
+      ? [{ prefix: normalizedFilter, lengths: normalizedFilter.length >= 6 ? [12, 13] : [12, 13], weight: 10 }]
+      : weightedSpecs;
+
+    // Adaptive prefix weighting based on live hit rate
+    const pickSpec = () => {
+      let totalW = 0;
+      const scores = activePoolSpecs.map((spec) => {
+        const st = prefixStats?.get(spec.prefix);
+        let boost = 1;
+        if (st && st.checked >= 6) {
+          const rate = st.found / st.checked;
+          boost = Math.max(0.4, Math.min(2.6, 0.7 + rate * 4));
+        }
+        const w = spec.weight * boost;
+        totalW += w;
+        return { spec, w };
+      });
+      let r = Math.random() * totalW;
+      for (const s of scores) {
+        r -= s.w;
+        if (r <= 0) return s.spec;
+      }
+      return scores[0].spec;
+    };
+
+    const matchingClusters = normalizedFilter
+      ? this.activeWaClusters.filter((c) => c.startsWith(normalizedFilter))
+      : this.activeWaClusters;
+
+    const out: Array<{ phone: string; prefix: string }> = [];
+    let guard = 0;
+
+    // Strategy 1: ~65% neighbor scan around proven active HLR blocks (significantly higher hit rate)
+    const clusterTarget = matchingClusters.length > 0 ? Math.ceil(count * 0.65) : 0;
+    while (out.length < clusterTarget && guard < count * 12) {
+      guard += 1;
+      const cluster = matchingClusters[Math.floor(Math.random() * Math.min(matchingClusters.length, 40))];
+      const tail = String(Math.floor(Math.random() * 100)).padStart(2, '0');
+      const phone = `${cluster}${tail}`;
+      if (used.has(phone)) continue;
+      used.add(phone);
+      out.push({ phone, prefix: phone.slice(0, 5) });
+    }
+
+    // Strategy 2: Weighted high-density Indonesian operator prefixes with exact lengths
+    while (out.length < count && guard < count * 20) {
+      guard += 1;
+      const spec = pickSpec();
+      const targetLen = spec.lengths[Math.floor(Math.random() * spec.lengths.length)];
+      const remainingLen = Math.max(1, targetLen - spec.prefix.length);
+      let suffix = '';
+      for (let i = 0; i < remainingLen; i += 1) {
+        suffix += String(Math.floor(Math.random() * 10));
+      }
+      const phone = `${spec.prefix}${suffix}`;
+      if (used.has(phone)) continue;
+      used.add(phone);
+      out.push({ phone, prefix: spec.prefix });
+    }
+
+    return out;
+  }
+
+  private normalizeManualPhone(raw: string): string | null {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 9 || digits.length > 16) return null;
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    if (digits.startsWith('8')) return `62${digits}`;
+    return digits;
+  }
+
+  private resolveLidToPhoneFromAuth(lidRaw: string): string | null {
+    const cleanLid = String(lidRaw || '').split(':')[0].split('@')[0].replace(/\D/g, '');
+    if (!cleanLid) return null;
+    try {
+      const revFile = path.join(this.authDir, `lid-mapping-${cleanLid}_reverse.json`);
+      if (!fs.existsSync(revFile)) return null;
+      const raw = fs.readFileSync(revFile, 'utf8').trim();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed === 'string') {
+        const digits = parsed.replace(/\D/g, '');
+        return digits.length >= 8 ? digits : null;
+      }
+      if (parsed && typeof parsed === 'object') {
+        const candidate = String(
+          (parsed as { pn?: string; phoneNumber?: string; jid?: string }).pn ||
+            (parsed as { phoneNumber?: string }).phoneNumber ||
+            (parsed as { jid?: string }).jid ||
+            '',
+        )
+          .split('@')[0]
+          .split(':')[0]
+          .replace(/\D/g, '');
+        return candidate.length >= 8 ? candidate : null;
+      }
+    } catch {
+      // ignore missing/corrupt mapping file
+    }
+    return null;
+  }
+
+  public async previewPushFromGroups(input: {
+    groupJids: string[];
+    sourceGroupJids: string[];
+    sourceLimit?: number;
+    indonesiaOnly?: boolean;
+  }) {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const cleanTargetJids = Array.from(
+      new Set(
+        (Array.isArray(input.groupJids) ? input.groupJids : []).filter(
+          (j) => typeof j === 'string' && j.endsWith('@g.us'),
+        ),
+      ),
+    );
+    const cleanSourceJids = Array.from(
+      new Set(
+        (Array.isArray(input.sourceGroupJids) ? input.sourceGroupJids : []).filter(
+          (j) => typeof j === 'string' && j.endsWith('@g.us'),
+        ),
+      ),
+    );
+    if (cleanSourceJids.length === 0) throw new Error('Pilih minimal 1 grup sumber dulu.');
+
+    const sock = this.sock;
+    const participating = await sock.groupFetchAllParticipating();
+    const getFreshMeta = async (gJid: string) => {
+      try {
+        if (this.sock && this.status === 'connected') return await this.sock.groupMetadata(gJid);
+      } catch {
+        // fallback to bulk participating map
+      }
+      return participating[gJid];
+    };
+
+    const myPhone = (this.targetPhoneNumber || jidToPhone(this.connectedJid || '')).replace(/\D/g, '');
+    const myJidBase = (this.connectedJid || sock.user?.id || '').split(':')[0].split('@')[0];
+    const myLidBase = ((sock.user as { lid?: string } | undefined)?.lid || '').split(':')[0].split('@')[0];
+    const lidMapper = (
+      sock.signalRepository as { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null> } } | undefined
+    )?.lidMapping;
+
+    const sourceLimit =
+      typeof input.sourceLimit === 'number' && Number.isFinite(input.sourceLimit) && input.sourceLimit > 0
+        ? Math.max(1, Math.min(2000, Math.floor(input.sourceLimit)))
+        : 0;
+    const indonesiaOnly = Boolean(input.indonesiaOnly);
+
+    const uniqueMembers: Array<
+      WaPushTarget & { isRealPhone: boolean; isId62: boolean; isAdminInSource: boolean }
+    > = [];
+    const seenKeys = new Set<string>();
+    const seenJids = new Set<string>();
+    let totalRawMembers = 0;
+    let realPhoneCount = 0;
+    let lidOnlyCount = 0;
+    let id62Count = 0;
+
+    for (const srcJid of cleanSourceJids) {
+      const srcMeta = await getFreshMeta(srcJid);
+      const participants = Array.isArray(srcMeta?.participants) ? srcMeta.participants : [];
+      totalRawMembers += participants.length;
+      for (const p of participants) {
+        const rawId = String(p?.id || '');
+        const idBase = rawId.split(':')[0].split('@')[0];
+        const isLidId = rawId.endsWith('@lid');
+        const rawPhoneAttr = String((p as { phoneNumber?: string })?.phoneNumber || '')
+          .split(':')[0]
+          .split('@')[0]
+          .replace(/\D/g, '');
+        const rawLidAttr = String((p as { lid?: string })?.lid || '')
+          .split(':')[0]
+          .split('@')[0]
+          .replace(/\D/g, '');
+        let phoneDigits = rawPhoneAttr || (!isLidId ? idBase.replace(/\D/g, '') : '');
+        const lidDigits = rawLidAttr || (isLidId ? idBase.replace(/\D/g, '') : '');
+        if (!phoneDigits && lidDigits) {
+          const fromDisk = this.resolveLidToPhoneFromAuth(lidDigits);
+          if (fromDisk) {
+            phoneDigits = fromDisk;
+          } else if (lidMapper?.getPNForLID) {
+            try {
+              const mapped = await lidMapper.getPNForLID(`${lidDigits}@lid`);
+              if (mapped) {
+                const digits = String(mapped).split('@')[0].split(':')[0].replace(/\D/g, '');
+                if (digits.length >= 8) phoneDigits = digits;
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (
+          (myPhone && phoneDigits && phoneDigits === myPhone) ||
+          (myJidBase && (idBase === myJidBase || phoneDigits === myJidBase)) ||
+          (myLidBase && (idBase === myLidBase || lidDigits === myLidBase))
+        ) {
+          continue;
+        }
+        if (indonesiaOnly && (!phoneDigits || !phoneDigits.startsWith('62'))) continue;
+
+        const targetJid = phoneDigits ? `${phoneDigits}@s.whatsapp.net` : lidDigits ? `${lidDigits}@lid` : '';
+        if (!targetJid) continue;
+        const kp = phoneDigits ? `pn:${phoneDigits}` : '';
+        const kl = lidDigits ? `lid:${lidDigits}` : '';
+        if ((kp && seenKeys.has(kp)) || (kl && seenKeys.has(kl)) || seenJids.has(targetJid)) continue;
+        seenJids.add(targetJid);
+        if (kp) seenKeys.add(kp);
+        if (kl) seenKeys.add(kl);
+        if (phoneDigits) {
+          realPhoneCount += 1;
+          if (phoneDigits.startsWith('62')) id62Count += 1;
+        } else {
+          lidOnlyCount += 1;
+        }
+        const isAdminInSource = p.admin === 'admin' || p.admin === 'superadmin';
+        uniqueMembers.push({
+          phone: phoneDigits || lidDigits,
+          jid: targetJid,
+          ...(lidDigits ? { lid: lidDigits } : {}),
+          isRealPhone: Boolean(phoneDigits),
+          isId62: Boolean(phoneDigits && phoneDigits.startsWith('62')),
+          isAdminInSource,
+        });
+      }
+    }
+
+    const targets: Array<{
+      jid: string;
+      name: string;
+      participantCount: number;
+      isAdmin: boolean;
+      alreadyInTarget: number;
+      readyToAdd: number;
+    }> = [];
+    const warnings: string[] = [];
+    let totalReadyToAdd = 0;
+
+    const memberAlreadyCount = new Map<string, number>();
+    for (const tJid of cleanTargetJids) {
+      const tMeta = await getFreshMeta(tJid);
+      const tName = (tMeta?.subject || 'Grup WhatsApp').trim();
+      const tParticipants = Array.isArray(tMeta?.participants) ? tMeta.participants : [];
+      const existingKeys = new Set<string>();
+      let isAdmin = false;
+      for (const ep of tParticipants) {
+        const eId = String(ep?.id || '');
+        const eBase = eId.split(':')[0].split('@')[0];
+        const ePn = String((ep as { phoneNumber?: string })?.phoneNumber || '')
+          .split(':')[0]
+          .split('@')[0]
+          .replace(/\D/g, '');
+        const eLid = String((ep as { lid?: string })?.lid || '')
+          .split(':')[0]
+          .split('@')[0]
+          .replace(/\D/g, '');
+        if (eBase) existingKeys.add(eBase);
+        if (ePn) existingKeys.add(ePn);
+        if (eLid) existingKeys.add(eLid);
+        const isMe =
+          (myPhone && (ePn === myPhone || eBase === myPhone)) ||
+          (myJidBase && eBase === myJidBase) ||
+          (myLidBase && (eBase === myLidBase || eLid === myLidBase));
+        if (isMe && (ep.admin === 'admin' || ep.admin === 'superadmin')) {
+          isAdmin = true;
+        }
+      }
+      let alreadyInTarget = 0;
+      for (const m of uniqueMembers) {
+        const pBase = m.jid.split(':')[0].split('@')[0];
+        if (existingKeys.has(pBase) || existingKeys.has(m.phone) || Boolean(m.lid && existingKeys.has(m.lid))) {
+          alreadyInTarget += 1;
+          memberAlreadyCount.set(m.jid, (memberAlreadyCount.get(m.jid) || 0) + 1);
+        }
+      }
+      const remaining = Math.max(0, uniqueMembers.length - alreadyInTarget);
+      const readyToAdd = sourceLimit > 0 ? Math.min(remaining, sourceLimit) : remaining;
+      totalReadyToAdd += readyToAdd;
+      if (!isAdmin) {
+        warnings.push(`Nomor kamu bukan Admin di "${tName}" — WhatsApp akan menolak tambah anggota (401).`);
+      }
+      targets.push({
+        jid: tJid,
+        name: tName,
+        participantCount: tParticipants.length,
+        isAdmin,
+        alreadyInTarget,
+        readyToAdd,
+      });
+    }
+
+    const members = uniqueMembers
+      .map((m) => {
+        const alreadyInCount = memberAlreadyCount.get(m.jid) || 0;
+        const alreadyInAllTargets = cleanTargetJids.length > 0 && alreadyInCount >= cleanTargetJids.length;
+        return {
+          phone: m.phone,
+          jid: m.jid,
+          ...(m.lid ? { lid: m.lid } : {}),
+          isRealPhone: m.isRealPhone,
+          isId62: m.isId62,
+          isAdminInSource: m.isAdminInSource,
+          alreadyInCount,
+          alreadyInAllTargets,
+        };
+      })
+      .sort((a, b) => {
+        if (a.alreadyInAllTargets !== b.alreadyInAllTargets) return a.alreadyInAllTargets ? 1 : -1;
+        if (a.isRealPhone !== b.isRealPhone) return a.isRealPhone ? -1 : 1;
+        if (a.isId62 !== b.isId62) return a.isId62 ? -1 : 1;
+        return a.phone.localeCompare(b.phone);
+      });
+
+    if (cleanTargetJids.length === 0) {
+      totalReadyToAdd = members.length;
+    }
+
+    if (uniqueMembers.length === 0) {
+      warnings.push(
+        indonesiaOnly
+          ? 'Tidak ada nomor Indonesia (+62) yang terbaca dari grup sumber. Matikan filter +62 untuk mengambil semua.'
+          : 'Daftar anggota grup sumber tidak terbaca (kosong atau dibatasi privasi).',
+      );
+    } else if (lidOnlyCount > 0) {
+      warnings.push(
+        `${lidOnlyCount} anggota hanya memiliki ID privasi (@lid) — sistem akan tetap mencoba fallback otomatis.`,
+      );
+    }
+
+    return {
+      sourceSummary: {
+        sourceGroupCount: cleanSourceJids.length,
+        totalRawMembers,
+        uniqueCandidates: uniqueMembers.length,
+        realPhoneCount,
+        lidOnlyCount,
+        id62Count,
+      },
+      targets,
+      members,
+      hasNonAdminTarget: targets.some((t) => !t.isAdmin),
+      totalReadyToAdd,
+      warnings,
+    };
+  }
+
+  public startPushMembers(input: {
+    groupJids: string[];
+    targetCount?: number;
+    mode?: 'random' | 'manual' | 'group';
+    manualNumbers?: string;
+    sourceGroupJids?: string[];
+    sourceLimit?: number;
+    indonesiaOnly?: boolean;
+    prefixFilter?: string;
+    delayMs?: number;
+    batchSize?: number;
+    batchRestSec?: number;
+    autoInviteOn403?: boolean;
+    targetMode?: 'attempted' | 'added';
+    selectedTargets?: WaPushTarget[];
+  }) {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    if (this.activePushProgress.running) {
+      throw new Error('Proses push masih berjalan. Tunggu selesai atau klik Hentikan dulu.');
+    }
+
+    const cleanGroupJids = Array.from(
+      new Set(
+        (Array.isArray(input.groupJids) ? input.groupJids : []).filter(
+          (j) => typeof j === 'string' && j.endsWith('@g.us'),
+        ),
+      ),
+    );
+    if (cleanGroupJids.length === 0) {
+      throw new Error('Pilih minimal 1 grup tujuan.');
+    }
+
+    const mode: 'random' | 'manual' | 'group' =
+      input.mode === 'manual' ? 'manual' : input.mode === 'group' ? 'group' : 'random';
+    let manualList: string[] = [];
+    let cleanSourceGroupJids: string[] = [];
+    const sourceLimit =
+      typeof input.sourceLimit === 'number' && Number.isFinite(input.sourceLimit) && input.sourceLimit > 0
+        ? Math.max(1, Math.min(2000, Math.floor(input.sourceLimit)))
+        : 0; // 0 = all members
+    const indonesiaOnly = Boolean(input.indonesiaOnly);
+    const batchSize =
+      typeof input.batchSize === 'number' && Number.isFinite(input.batchSize) && input.batchSize > 0
+        ? Math.max(5, Math.min(50, Math.floor(input.batchSize)))
+        : 0;
+    const batchRestSec =
+      typeof input.batchRestSec === 'number' && Number.isFinite(input.batchRestSec)
+        ? Math.max(20, Math.min(300, Math.floor(input.batchRestSec)))
+        : 60;
+    const autoInviteOn403 = Boolean(input.autoInviteOn403);
+    const targetMode: 'attempted' | 'added' = input.targetMode === 'added' ? 'added' : 'attempted';
+
+    const cleanSelectedTargets: WaPushTarget[] = Array.isArray(input.selectedTargets)
+      ? input.selectedTargets
+          .filter(
+            (t): t is WaPushTarget =>
+              Boolean(
+                t &&
+                  typeof t.phone === 'string' &&
+                  typeof t.jid === 'string' &&
+                  (t.jid.endsWith('@s.whatsapp.net') || t.jid.endsWith('@lid')),
+              ),
+          )
+          .map((t) => ({
+            phone: t.phone.replace(/\D/g, '') || t.jid.split('@')[0],
+            jid: t.jid,
+            ...(typeof t.lid === 'string' && t.lid ? { lid: t.lid.replace(/\D/g, '') } : {}),
+          }))
+      : [];
+
+    if (mode === 'manual') {
+      const tokens = String(input.manualNumbers || '')
+        .split(/[\s,;|\n]+/)
+        .map((t) => this.normalizeManualPhone(t))
+        .filter((x): x is string => Boolean(x));
+      manualList = Array.from(new Set(tokens));
+      if (manualList.length === 0) {
+        throw new Error('Masukkan minimal 1 nomor WhatsApp yang valid.');
+      }
+    } else if (mode === 'group') {
+      cleanSourceGroupJids = Array.from(
+        new Set(
+          (Array.isArray(input.sourceGroupJids) ? input.sourceGroupJids : []).filter(
+            (j) => typeof j === 'string' && j.endsWith('@g.us'),
+          ),
+        ),
+      );
+      if (cleanSelectedTargets.length === 0) {
+        if (cleanSourceGroupJids.length === 0) {
+          throw new Error('Pilih minimal 1 grup sumber atau centang daftar nomor untuk dipush.');
+        }
+        const hasDistinctSource = cleanSourceGroupJids.some((s) => !cleanGroupJids.includes(s));
+        if (!hasDistinctSource) {
+          throw new Error('Pilih grup sumber yang berbeda dari grup tujuan.');
+        }
+      }
+    }
+
+    const targetPerGroup =
+      mode === 'manual'
+        ? manualList.length
+        : mode === 'group'
+          ? cleanSelectedTargets.length > 0
+            ? cleanSelectedTargets.length
+            : sourceLimit || 0
+          : Math.max(1, Math.min(500, Math.floor(Number(input.targetCount) || 10)));
+    const delayMs = Math.max(1500, Math.min(12000, Math.floor(Number(input.delayMs) || 2500)));
+    const totalGoal = targetPerGroup * cleanGroupJids.length;
+
+    // Starting a brand-new job replaces any old checkpoint
+    this.savePushCheckpoint(null);
+    this.pushCancelRequested = false;
+    this.activePushProgress = {
+      running: true,
+      phase: 'checking',
+      current: 0,
+      total: totalGoal,
+      checkedCount: 0,
+      activeFound: 0,
+      poolReused: 0,
+      skippedExisting: 0,
+      dmInvited: 0,
+      rateLimitHits: 0,
+      cooldownSec: 0,
+      summary: { total: totalGoal, added: 0, invited: 0, dmInvited: 0, already: 0, failed: 0 },
+      recentResults: [],
+    };
+
+    void this.runPushJob({
+      groupJids: cleanGroupJids,
+      targetPerGroup,
+      mode,
+      manualList,
+      sourceGroupJids: cleanSourceGroupJids,
+      sourceLimit,
+      indonesiaOnly,
+      prefixFilter: input.prefixFilter,
+      delayMs,
+      batchSize,
+      batchRestSec,
+      autoInviteOn403,
+      targetMode,
+      selectedTargets: cleanSelectedTargets.length > 0 ? cleanSelectedTargets : undefined,
+    });
+
+    return this.getPushStatus();
+  }
+
+  public retryPushHistory(historyId: string, kind: 'failed' | 'invited_dm') {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    if (this.activePushProgress.running) {
+      throw new Error('Proses push masih berjalan. Tunggu selesai atau klik Hentikan dulu.');
+    }
+    const record = this.pushHistory.find((h) => h.id === historyId);
+    if (!record) throw new Error('Riwayat push tidak ditemukan.');
+
+    const byGroup = new Map<string, { groupJid: string; groupName: string; targets: WaPushTarget[] }>();
+    const seen = new Set<string>();
+    for (const r of record.results) {
+      const match =
+        kind === 'failed'
+          ? r.status === 'failed' &&
+            !/bukan admin/i.test(r.message) &&
+            !/tidak ditemukan/i.test(r.message)
+          : r.status === 'invited';
+      if (!match) continue;
+      const key = `${r.groupJid}|${r.phoneNumber}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = byGroup.get(r.groupJid) || {
+        groupJid: r.groupJid,
+        groupName: r.groupName,
+        targets: [],
+      };
+      entry.targets.push({
+        phone: r.phoneNumber,
+        jid: r.jid || `${r.phoneNumber}@s.whatsapp.net`,
+      });
+      byGroup.set(r.groupJid, entry);
+    }
+
+    const prequeuedByGroup = Array.from(byGroup.values());
+    const total = prequeuedByGroup.reduce((acc, g) => acc + g.targets.length, 0);
+    if (total === 0) {
+      throw new Error(
+        kind === 'failed'
+          ? 'Tidak ada anggota gagal yang bisa diulang pada riwayat ini.'
+          : 'Tidak ada anggota privasi (403) yang perlu dikirim link undangan pada riwayat ini.',
+      );
+    }
+
+    this.savePushCheckpoint(null);
+    this.pushCancelRequested = false;
+    this.activePushProgress = {
+      running: true,
+      phase: kind === 'invited_dm' ? 'inviting' : 'adding',
+      current: 0,
+      total,
+      checkedCount: total,
+      activeFound: total,
+      poolReused: 0,
+      skippedExisting: 0,
+      dmInvited: 0,
+      rateLimitHits: 0,
+      cooldownSec: 0,
+      summary: { total, added: 0, invited: 0, dmInvited: 0, already: 0, failed: 0 },
+      recentResults: [],
+    };
+
+    void this.runPushJob({
+      groupJids: prequeuedByGroup.map((g) => g.groupJid),
+      targetPerGroup: 0,
+      mode: 'manual',
+      manualList: [],
+      sourceGroupJids: [],
+      sourceLimit: 0,
+      indonesiaOnly: false,
+      delayMs: 3000,
+      batchSize: 15,
+      batchRestSec: 60,
+      autoInviteOn403: kind === 'invited_dm',
+      targetMode: 'attempted',
+      prequeuedByGroup,
+      dmInviteOnly: kind === 'invited_dm',
+    });
+
+    return this.getPushStatus();
+  }
+
+  public resumePushCheckpoint() {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    if (this.activePushProgress.running) {
+      throw new Error('Proses push masih berjalan.');
+    }
+    const cp = this.pushCheckpoint;
+    if (!cp || cp.totalRemaining <= 0 || cp.remainingByGroup.length === 0) {
+      throw new Error('Tidak ada progres push tersimpan untuk dilanjutkan.');
+    }
+
+    this.pushCancelRequested = false;
+    this.activePushProgress = {
+      running: true,
+      phase: 'adding',
+      current: cp.results.length,
+      total: cp.summary.total,
+      checkedCount: cp.summary.total,
+      activeFound: cp.totalRemaining,
+      poolReused: 0,
+      skippedExisting: 0,
+      dmInvited: cp.summary.dmInvited || 0,
+      rateLimitHits: 0,
+      cooldownSec: 0,
+      summary: { ...cp.summary, dmInvited: cp.summary.dmInvited || 0 },
+      recentResults: cp.results.slice(-25).reverse(),
+    };
+
+    void this.runPushJob({
+      groupJids: cp.groupJids,
+      targetPerGroup: 0,
+      mode: cp.mode,
+      manualList: [],
+      sourceGroupJids: [],
+      sourceLimit: 0,
+      indonesiaOnly: false,
+      delayMs: cp.delayMs || 2500,
+      batchSize: cp.batchSize || 0,
+      batchRestSec: cp.batchRestSec || 60,
+      autoInviteOn403: Boolean(cp.autoInviteOn403),
+      targetMode: 'attempted',
+      resumeFrom: cp,
+    });
+
+    return this.getPushStatus();
+  }
+
+  private async runPushJob(opts: {
+    groupJids: string[];
+    targetPerGroup: number;
+    mode: 'random' | 'manual' | 'group';
+    manualList: string[];
+    sourceGroupJids: string[];
+    sourceLimit: number;
+    indonesiaOnly: boolean;
+    prefixFilter?: string;
+    delayMs: number;
+    batchSize?: number;
+    batchRestSec?: number;
+    autoInviteOn403?: boolean;
+    targetMode?: 'attempted' | 'added';
+    prequeuedByGroup?: Array<{ groupJid: string; groupName: string; targets: WaPushTarget[] }>;
+    dmInviteOnly?: boolean;
+    selectedTargets?: WaPushTarget[];
+    resumeFrom?: WaPushCheckpoint;
+  }): Promise<void> {
+    const allResults: WaPushMemberResult[] = opts.resumeFrom ? [...opts.resumeFrom.results] : [];
+    const groupNames: string[] = opts.resumeFrom ? [...opts.resumeFrom.groupNames] : [];
+    const summary: WaPushSummary = opts.resumeFrom
+      ? { ...opts.resumeFrom.summary }
+      : {
+          total: opts.targetPerGroup * opts.groupJids.length,
+          added: 0,
+          invited: 0,
+          already: 0,
+          failed: 0,
+        };
+    let stoppedReason: string | undefined;
+
+    try {
+      const sock = this.sock;
+      if (!sock || this.status !== 'connected') {
+        throw this.makeNotConnectedError();
+      }
+
+      const participating = await sock.groupFetchAllParticipating();
+      const myPhone = (this.targetPhoneNumber || jidToPhone(this.connectedJid || '')).replace(/\D/g, '');
+      const usedPhones = new Set<string>();
+      if (myPhone) usedPhones.add(myPhone);
+
+      const cleanPrefixFilter = (opts.prefixFilter || '').replace(/\D/g, '');
+      const normalizedFilter = cleanPrefixFilter
+        ? cleanPrefixFilter.startsWith('0')
+          ? `62${cleanPrefixFilter.slice(1)}`
+          : cleanPrefixFilter.startsWith('62')
+            ? cleanPrefixFilter
+            : `62${cleanPrefixFilter}`
+        : '';
+
+      // Seed adaptive HLR prefix learning from persistent cross-session stats
+      const prefixStats = new Map<string, { checked: number; found: number }>();
+      for (const [k, v] of this.hlrStats.entries()) {
+        prefixStats.set(k, { ...v });
+      }
+      const inviteLinkCache = new Map<string, string | null>();
+      const getGroupInviteLink = async (gJid: string): Promise<string | null> => {
+        if (inviteLinkCache.has(gJid)) return inviteLinkCache.get(gJid) ?? null;
+        try {
+          if (!this.sock || this.status !== 'connected') return null;
+          const code = await this.sock.groupInviteCode(gJid);
+          const url = code ? `https://chat.whatsapp.com/${code}` : null;
+          inviteLinkCache.set(gJid, url);
+          return url;
+        } catch {
+          inviteLinkCache.set(gJid, null);
+          return null;
+        }
+      };
+
+      let checkBatchSize = 15; // Safer initial batch size to prevent over-limit
+      let checkRateLimitStreak = 0;
+      let addRateLimitStreak = 0;
+      let dynamicDelayMultiplier = 1;
+      let totalAddsAttempted = 0;
+      let poolDirty = false;
+      let hlrDirty = false;
+      const batchSize = opts.batchSize && opts.batchSize > 0 ? opts.batchSize : 0;
+      const batchRestSec = opts.batchRestSec && opts.batchRestSec > 0 ? opts.batchRestSec : 60;
+
+      const pushResult = (entry: WaPushMemberResult) => {
+        allResults.push(entry);
+        summary[entry.status] += 1;
+        this.activePushProgress.summary = { ...summary };
+        this.activePushProgress.current = allResults.length;
+        this.activePushProgress.recentResults = allResults.slice(-25).reverse();
+        if (this.updatePoolOutcome(entry.phoneNumber, entry.status)) {
+          poolDirty = true;
+        }
+      };
+
+      const recordOutcomeFromWa = (
+        phone: string,
+        jid: string,
+        groupJid: string,
+        groupName: string,
+        code: string,
+      ) => {
+        if (code === '200') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'added', message: 'Berhasil ditambahkan' });
+        } else if (code === '403') {
+          pushResult({
+            phoneNumber: phone,
+            jid,
+            groupJid,
+            groupName,
+            status: 'invited',
+            message: 'Privasi membatasi undangan',
+          });
+        } else if (code === '409') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'already', message: 'Sudah jadi anggota' });
+        } else if (code === '401') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'failed', message: 'Bukan admin grup' });
+        } else if (code === '408') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'failed', message: 'Baru saja keluar grup' });
+        } else if (code === '404') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'failed', message: 'Nomor tidak ditemukan' });
+        } else if (code === '429') {
+          pushResult({ phoneNumber: phone, jid, groupJid, groupName, status: 'failed', message: 'Limit sementara (429)' });
+        } else {
+          pushResult({
+            phoneNumber: phone,
+            jid,
+            groupJid,
+            groupName,
+            status: 'failed',
+            message: `Gagal (kode ${code})`,
+          });
+        }
+      };
+
+      // Helper to fetch FRESH group metadata (fallback to participating cache)
+      const getFreshGroupMeta = async (gJid: string) => {
+        try {
+          if (this.sock && this.status === 'connected') {
+            return await this.sock.groupMetadata(gJid);
+          }
+        } catch {
+          // fallback to bulk participating map
+        }
+        return participating[gJid];
+      };
+
+      // Pre-populate verifiedPool: from resume checkpoint, harvested source groups (group), or persistent activeWaPool (random)
+      const verifiedPool: WaPushTarget[] = [];
+      const seenVerifiedJids = new Set<string>();
+      const seenMemberKeys = new Set<string>();
+      const resumeGroupQueue: Array<{ groupJid: string; groupName: string; targets: WaPushTarget[] }> = [];
+
+      const myJidBase = (this.connectedJid || sock.user?.id || '').split(':')[0].split('@')[0];
+      const myLidBase = ((sock.user as { lid?: string } | undefined)?.lid || '').split(':')[0].split('@')[0];
+
+      if (opts.resumeFrom) {
+        for (const entry of opts.resumeFrom.remainingByGroup) {
+          resumeGroupQueue.push({
+            groupJid: entry.groupJid,
+            groupName: entry.groupName,
+            targets: [...entry.targets],
+          });
+        }
+      } else if (opts.prequeuedByGroup && opts.prequeuedByGroup.length > 0) {
+        for (const entry of opts.prequeuedByGroup) {
+          resumeGroupQueue.push({
+            groupJid: entry.groupJid,
+            groupName: entry.groupName,
+            targets: [...entry.targets],
+          });
+        }
+      } else if (opts.mode === 'group') {
+        this.activePushProgress.phase = 'checking';
+        const hasExactSelectedTargets = Array.isArray(opts.selectedTargets) && opts.selectedTargets.length > 0;
+        if (hasExactSelectedTargets) {
+          for (const t of opts.selectedTargets!) {
+            if (seenVerifiedJids.has(t.jid)) continue;
+            if (myPhone && t.phone === myPhone) continue;
+            seenVerifiedJids.add(t.jid);
+            verifiedPool.push({
+              phone: t.phone,
+              jid: t.jid,
+              ...(t.lid ? { lid: t.lid } : {}),
+            });
+            if (t.jid.endsWith('@s.whatsapp.net') && this.addToActiveWaPool(t.phone, t.jid)) {
+              poolDirty = true;
+            }
+          }
+        } else {
+          const lidMapper = (
+            sock.signalRepository as { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null> } } | undefined
+          )?.lidMapping;
+
+          for (const srcJid of opts.sourceGroupJids) {
+            const srcMeta = await getFreshGroupMeta(srcJid);
+            const srcParticipants = Array.isArray(srcMeta?.participants) ? srcMeta.participants : [];
+          for (const p of srcParticipants) {
+            const rawId = String(p?.id || '');
+            const idBase = rawId.split(':')[0].split('@')[0];
+            const isLidId = rawId.endsWith('@lid');
+            const rawPhoneAttr = String((p as { phoneNumber?: string })?.phoneNumber || '')
+              .split(':')[0]
+              .split('@')[0]
+              .replace(/\D/g, '');
+            const rawLidAttr = String((p as { lid?: string })?.lid || '')
+              .split(':')[0]
+              .split('@')[0]
+              .replace(/\D/g, '');
+
+            let phoneDigits = rawPhoneAttr || (!isLidId ? idBase.replace(/\D/g, '') : '');
+            const lidDigits = rawLidAttr || (isLidId ? idBase.replace(/\D/g, '') : '');
+
+            // Try resolving @lid to real phone number so groupParticipantsUpdate & pool stay clean
+            if (!phoneDigits && lidDigits) {
+              const fromDisk = this.resolveLidToPhoneFromAuth(lidDigits);
+              if (fromDisk) {
+                phoneDigits = fromDisk;
+              } else if (lidMapper?.getPNForLID) {
+                try {
+                  const mapped = await lidMapper.getPNForLID(`${lidDigits}@lid`);
+                  if (mapped) {
+                    const digits = String(mapped).split('@')[0].split(':')[0].replace(/\D/g, '');
+                    if (digits.length >= 8) phoneDigits = digits;
+                  }
+                } catch {
+                  // fallback to @lid below
+                }
+              }
+            }
+
+            // Skip our own account
+            if (
+              (myPhone && phoneDigits && phoneDigits === myPhone) ||
+              (myJidBase && (idBase === myJidBase || phoneDigits === myJidBase)) ||
+              (myLidBase && (idBase === myLidBase || lidDigits === myLidBase))
+            ) {
+              continue;
+            }
+
+            // Optional safer filter: only Indonesian (+62) phone numbers
+            if (opts.indonesiaOnly && (!phoneDigits || !phoneDigits.startsWith('62'))) {
+              continue;
+            }
+
+            const targetJid = phoneDigits
+              ? `${phoneDigits}@s.whatsapp.net`
+              : lidDigits
+                ? `${lidDigits}@lid`
+                : '';
+            if (!targetJid) continue;
+
+            const keyPhone = phoneDigits ? `pn:${phoneDigits}` : '';
+            const keyLid = lidDigits ? `lid:${lidDigits}` : '';
+            if ((keyPhone && seenMemberKeys.has(keyPhone)) || (keyLid && seenMemberKeys.has(keyLid))) {
+              continue;
+            }
+            if (seenVerifiedJids.has(targetJid)) continue;
+
+            seenVerifiedJids.add(targetJid);
+            if (keyPhone) seenMemberKeys.add(keyPhone);
+            if (keyLid) seenMemberKeys.add(keyLid);
+
+            verifiedPool.push({
+              phone: phoneDigits || lidDigits,
+              jid: targetJid,
+              ...(lidDigits ? { lid: lidDigits } : {}),
+            });
+
+            if (phoneDigits && this.addToActiveWaPool(phoneDigits, `${phoneDigits}@s.whatsapp.net`)) {
+              poolDirty = true;
+            }
+          }
+        }
+        }
+
+        // Prioritize real @s.whatsapp.net phone numbers first (highest WhatsApp add success rate), +62 first
+        verifiedPool.sort((a, b) => {
+          const aPn = a.jid.endsWith('@s.whatsapp.net') ? 0 : 1;
+          const bPn = b.jid.endsWith('@s.whatsapp.net') ? 0 : 1;
+          if (aPn !== bPn) return aPn - bPn;
+          const aId = a.phone.startsWith('62') ? 0 : 1;
+          const bId = b.phone.startsWith('62') ? 0 : 1;
+          return aId - bId;
+        });
+
+        if (poolDirty) {
+          this.saveActiveWaPool();
+          poolDirty = false;
+        }
+
+        this.activePushProgress.checkedCount = verifiedPool.length;
+        this.activePushProgress.activeFound = verifiedPool.length;
+
+        // Build per-target-group queues excluding members ALREADY inside each target group
+        let exactTotal = 0;
+        let totalSkippedExisting = 0;
+        for (const tJid of opts.groupJids) {
+          const tMeta = await getFreshGroupMeta(tJid);
+          const tName = (tMeta?.subject || 'Grup WhatsApp').trim();
+          const existingKeys = new Set<string>();
+          if (Array.isArray(tMeta?.participants)) {
+            for (const ep of tMeta.participants) {
+              const eId = String(ep?.id || '');
+              const eBase = eId.split(':')[0].split('@')[0];
+              const ePn = String((ep as { phoneNumber?: string })?.phoneNumber || '')
+                .split(':')[0]
+                .split('@')[0]
+                .replace(/\D/g, '');
+              const eLid = String((ep as { lid?: string })?.lid || '')
+                .split(':')[0]
+                .split('@')[0]
+                .replace(/\D/g, '');
+              if (eBase) existingKeys.add(eBase);
+              if (ePn) existingKeys.add(ePn);
+              if (eLid) existingKeys.add(eLid);
+            }
+          }
+          const filtered = verifiedPool.filter((m) => {
+            const pBase = m.jid.split(':')[0].split('@')[0];
+            const already = existingKeys.has(pBase) || existingKeys.has(m.phone) || Boolean(m.lid && existingKeys.has(m.lid));
+            if (already) totalSkippedExisting += 1;
+            return !already;
+          });
+          const sliced =
+            !hasExactSelectedTargets && opts.sourceLimit > 0 ? filtered.slice(0, opts.sourceLimit) : filtered;
+          resumeGroupQueue.push({ groupJid: tJid, groupName: tName, targets: sliced });
+          exactTotal += sliced.length;
+        }
+
+        summary.total = exactTotal;
+        this.activePushProgress.total = exactTotal;
+        this.activePushProgress.skippedExisting = totalSkippedExisting;
+        this.activePushProgress.summary = { ...summary };
+
+        if (exactTotal === 0) {
+          if (verifiedPool.length === 0 && opts.indonesiaOnly) {
+            stoppedReason =
+              'Tidak ada nomor Indonesia (+62) yang terbaca dari grup sumber. Matikan centang "Hanya nomor Indonesia (+62)" lalu coba lagi.';
+          } else if (verifiedPool.length === 0) {
+            stoppedReason =
+              'Daftar anggota grup sumber tidak bisa diambil (kosong atau dibatasi privasi WhatsApp). Klik muat ulang grup lalu coba lagi.';
+          } else {
+            stoppedReason = `Semua ${totalSkippedExisting} anggota yang terbaca dari grup sumber sudah ada di grup tujuan.`;
+          }
+        }
+      } else if (opts.mode === 'random' && this.activeWaPool.length > 0) {
+        const nowIso = new Date().toISOString();
+        const sortedPool = [...this.activeWaPool]
+          .filter((p) => !normalizedFilter || p.phone.startsWith(normalizedFilter))
+          .filter((p) => !p.skipUntil || p.skipUntil <= nowIso)
+          .sort((a, b) => {
+            // Prioritize fresh unused numbers first, then ones that previously succeeded, then oldest used
+            const aUnused = a.lastUsedAt ? 1 : 0;
+            const bUnused = b.lastUsedAt ? 1 : 0;
+            if (aUnused !== bUnused) return aUnused - bUnused;
+            const aGood = (a.addedCount || 0) > 0 ? 0 : 1;
+            const bGood = (b.addedCount || 0) > 0 ? 0 : 1;
+            if (aGood !== bGood) return aGood - bGood;
+            return (a.lastUsedAt || '').localeCompare(b.lastUsedAt || '');
+          });
+
+        for (const p of sortedPool) {
+          if (usedPhones.has(p.phone)) continue;
+          usedPhones.add(p.phone);
+          seenVerifiedJids.add(p.jid);
+          verifiedPool.push({ phone: p.phone, jid: p.jid });
+          this.activePushProgress.poolReused += 1;
+          if (verifiedPool.length >= opts.targetPerGroup * opts.groupJids.length) break;
+        }
+        this.activePushProgress.activeFound = verifiedPool.length;
+      }
+
+      const ensureVerifiedTargets = async (needed: number) => {
+        if (opts.mode === 'group') return;
+        if (opts.mode === 'manual') {
+          if (verifiedPool.length > 0) return;
+          this.activePushProgress.phase = 'checking';
+          for (let i = 0; i < opts.manualList.length; i += 15) {
+            if (this.pushCancelRequested || !this.sock || this.status !== 'connected') break;
+            const batch = opts.manualList.slice(i, i + 15);
+            try {
+              const checked = (await this.sock.onWhatsApp(...batch)) || [];
+              this.activePushProgress.checkedCount += batch.length;
+              for (const item of checked) {
+                if (item?.exists && item.jid) {
+                  const p = item.jid.split('@')[0].split(':')[0];
+                  const baseJid = `${p}@s.whatsapp.net`;
+                  if (!seenVerifiedJids.has(baseJid)) {
+                    seenVerifiedJids.add(baseJid);
+                    verifiedPool.push({ phone: p, jid: baseJid });
+                    this.activePushProgress.activeFound = verifiedPool.length;
+                    if (this.addToActiveWaPool(p, baseJid)) poolDirty = true;
+                  }
+                }
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : '';
+              if (this.isRateLimitText(msg)) {
+                this.activePushProgress.rateLimitHits += 1;
+                const ok = await this.runPushCooldown(10, 'Jeda cek nomor (over-limit WA)');
+                if (!ok) break;
+                i -= 15; // retry same batch
+                continue;
+              }
+              for (const p of batch) {
+                const baseJid = `${p}@s.whatsapp.net`;
+                if (!seenVerifiedJids.has(baseJid)) {
+                  seenVerifiedJids.add(baseJid);
+                  verifiedPool.push({ phone: p, jid: baseJid });
+                }
+              }
+            }
+          }
+          if (poolDirty) {
+            this.saveActiveWaPool();
+            poolDirty = false;
+          }
+          return;
+        }
+
+        const maxCheckBudget = Math.max(needed * 30, 500);
+        let checkedForNeed = 0;
+        let consecutiveEmpty = 0;
+
+        while (
+          verifiedPool.length < needed &&
+          checkedForNeed < maxCheckBudget &&
+          !this.pushCancelRequested
+        ) {
+          if (!this.sock || this.status !== 'connected') {
+            const reconnected = await this.waitForConnected(90_000);
+            if (!reconnected || !this.sock) break;
+          }
+          this.activePushProgress.phase = 'checking';
+          const wantNow = Math.max(6, Math.min(checkBatchSize, (needed - verifiedPool.length) * 3));
+          const candidateEntries = this.generateSmartIdCandidates(
+            wantNow,
+            usedPhones,
+            opts.prefixFilter,
+            prefixStats,
+          );
+          if (candidateEntries.length === 0) break;
+
+          const phoneToPrefix = new Map<string, string>();
+          const candidates = candidateEntries.map((c) => {
+            phoneToPrefix.set(c.phone, c.prefix);
+            const st = prefixStats.get(c.prefix) || { checked: 0, found: 0 };
+            st.checked += 1;
+            prefixStats.set(c.prefix, st);
+            const globalSt = this.hlrStats.get(c.prefix) || { checked: 0, found: 0 };
+            globalSt.checked += 1;
+            this.hlrStats.set(c.prefix, globalSt);
+            hlrDirty = true;
+            return c.phone;
+          });
+
+          checkedForNeed += candidates.length;
+          this.activePushProgress.checkedCount += candidates.length;
+
+          try {
+            const res = (await this.sock.onWhatsApp(...candidates)) || [];
+            checkRateLimitStreak = 0;
+            let foundThisBatch = 0;
+
+            for (const item of res) {
+              if (item?.exists && item.jid) {
+                const phone = item.jid.split('@')[0].split(':')[0];
+                const baseJid = `${phone}@s.whatsapp.net`;
+                const pref = phoneToPrefix.get(phone) || phone.slice(0, 5);
+                const st = prefixStats.get(pref) || { checked: 1, found: 0 };
+                st.found += 1;
+                prefixStats.set(pref, st);
+                const globalSt = this.hlrStats.get(pref) || { checked: 1, found: 0 };
+                globalSt.found += 1;
+                this.hlrStats.set(pref, globalSt);
+                hlrDirty = true;
+
+                if (!seenVerifiedJids.has(baseJid)) {
+                  seenVerifiedJids.add(baseJid);
+                  verifiedPool.push({ phone, jid: baseJid });
+                  this.activePushProgress.activeFound = verifiedPool.length;
+                  foundThisBatch += 1;
+                  if (this.addToActiveWaPool(phone, baseJid)) poolDirty = true;
+                }
+              }
+            }
+
+            if (hlrDirty && checkedForNeed % 30 < candidates.length) {
+              this.saveHlrStats();
+              hlrDirty = false;
+            }
+
+            if (foundThisBatch > 0) {
+              consecutiveEmpty = 0;
+              if (poolDirty) {
+                this.saveActiveWaPool();
+                poolDirty = false;
+              }
+            } else {
+              consecutiveEmpty += 1;
+            }
+
+            // Gently step batch size back up when healthy
+            if (checkBatchSize < 15 && consecutiveEmpty < 2) {
+              checkBatchSize += 1;
+            }
+
+            // Natural jittered delay between onWhatsApp queries to stay well below over-limit
+            if (verifiedPool.length < needed && !this.pushCancelRequested) {
+              const jitter = 950 + Math.floor(Math.random() * 750);
+              const ok = await this.sleepWithCancel(jitter);
+              if (!ok) break;
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            checkRateLimitStreak += 1;
+            this.activePushProgress.rateLimitHits += 1;
+            // Shrink batch size aggressively to stop hitting over-limit
+            checkBatchSize = Math.max(6, Math.floor(checkBatchSize * 0.6));
+            const backoffSec = Math.min(45, 5 * Math.pow(1.75, checkRateLimitStreak - 1));
+            const reason = this.isRateLimitText(msg)
+              ? 'Jeda anti over-limit cek nomor'
+              : 'Menunggu koneksi WhatsApp stabil';
+            const ok = await this.runPushCooldown(backoffSec, reason);
+            if (!ok) break;
+          }
+        }
+      };
+
+      const isQueueMode =
+        opts.mode === 'group' || Boolean(opts.resumeFrom) || Boolean(opts.prequeuedByGroup?.length);
+      const checkpointId = opts.resumeFrom?.id || `push-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+      const persistCheckpoint = (gIdx: number, nextTargetIdx: number, reason?: string) => {
+        if (!isQueueMode || opts.dmInviteOnly) return;
+        const remaining: Array<{ groupJid: string; groupName: string; targets: WaPushTarget[] }> = [];
+        for (let gi = gIdx; gi < resumeGroupQueue.length; gi += 1) {
+          const entry = resumeGroupQueue[gi];
+          const slice = gi === gIdx ? entry.targets.slice(nextTargetIdx) : entry.targets;
+          if (slice.length > 0) {
+            remaining.push({ groupJid: entry.groupJid, groupName: entry.groupName, targets: slice });
+          }
+        }
+        const totalRemaining = remaining.reduce((acc, r) => acc + r.targets.length, 0);
+        if (totalRemaining <= 0) {
+          this.savePushCheckpoint(null);
+          return;
+        }
+        this.savePushCheckpoint({
+          id: checkpointId,
+          mode: opts.mode === 'manual' ? 'manual' : 'group',
+          groupJids: opts.groupJids,
+          groupNames: groupNames.length > 0 ? groupNames : resumeGroupQueue.map((r) => r.groupName),
+          remainingByGroup: remaining,
+          summary: { ...summary },
+          results: allResults.slice(0, 500),
+          delayMs: opts.delayMs,
+          batchSize,
+          batchRestSec,
+          autoInviteOn403: Boolean(opts.autoInviteOn403),
+          totalRemaining,
+          stoppedReason: reason,
+          updatedAt: new Date().toISOString(),
+        });
+      };
+
+      // Build uniform list of group jobs to iterate
+      const groupLoopEntries = isQueueMode
+        ? resumeGroupQueue
+        : opts.groupJids.map((gJid) => ({
+            groupJid: gJid,
+            groupName: (participating[gJid]?.subject || 'Grup WhatsApp').trim(),
+            targets: [] as WaPushTarget[],
+          }));
+
+      for (let gi = 0; gi < groupLoopEntries.length; gi += 1) {
+        if (this.pushCancelRequested || stoppedReason) break;
+        const connected = await this.waitForConnected(90_000);
+        if (!connected || !this.sock) {
+          stoppedReason = this.loggedOutByWhatsApp
+            ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+            : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+          persistCheckpoint(gi, 0, stoppedReason);
+          break;
+        }
+
+        const entry = groupLoopEntries[gi];
+        const groupJid = entry.groupJid;
+        const gMeta = await getFreshGroupMeta(groupJid);
+        const groupName = (gMeta?.subject || entry.groupName || 'Grup WhatsApp').trim();
+        if (!groupNames.includes(groupName)) groupNames.push(groupName);
+        this.activePushProgress.currentGroupName = groupName;
+
+        const existingKeys = new Set<string>();
+        if (Array.isArray(gMeta?.participants)) {
+          for (const p of gMeta.participants) {
+            const pId = String(p?.id || '');
+            const pBase = pId.split(':')[0].split('@')[0];
+            const pPhone = String((p as { phoneNumber?: string })?.phoneNumber || '')
+              .split(':')[0]
+              .split('@')[0]
+              .replace(/\D/g, '');
+            const pLid = String((p as { lid?: string })?.lid || '')
+              .split(':')[0]
+              .split('@')[0]
+              .replace(/\D/g, '');
+            if (pId) existingKeys.add(pId.split(':')[0]);
+            if (pBase) existingKeys.add(pBase);
+            if (pPhone) existingKeys.add(pPhone);
+            if (pLid) existingKeys.add(pLid);
+          }
+        }
+
+        const activeTargets = isQueueMode ? entry.targets : verifiedPool;
+        const effectiveTargetForGroup = isQueueMode ? activeTargets.length : opts.targetPerGroup;
+
+        let attemptedForGroup = 0;
+        let addedForGroup = 0;
+        let poolIndex = 0;
+        let abortedForDisconnect = false;
+        const requireAddedTarget = !isQueueMode && opts.mode === 'random' && opts.targetMode === 'added';
+        const maxAttemptsForGroup = requireAddedTarget
+          ? Math.max(effectiveTargetForGroup * 4, effectiveTargetForGroup + 20)
+          : effectiveTargetForGroup;
+
+        const hasMoreWorkForGroup = () =>
+          requireAddedTarget
+            ? addedForGroup < effectiveTargetForGroup && attemptedForGroup < maxAttemptsForGroup
+            : attemptedForGroup < effectiveTargetForGroup;
+
+        while (hasMoreWorkForGroup() && !this.pushCancelRequested) {
+          if (!isQueueMode && poolIndex >= activeTargets.length) {
+            if (opts.mode === 'manual') break;
+            const remaining = requireAddedTarget
+              ? Math.max(1, effectiveTargetForGroup - addedForGroup)
+              : Math.max(1, effectiveTargetForGroup - attemptedForGroup);
+            await ensureVerifiedTargets(activeTargets.length + remaining);
+            if (poolIndex >= activeTargets.length) {
+              stoppedReason = 'Stok nomor aktif baru habis sementara. Coba lagi nanti.';
+              break;
+            }
+          }
+          if (isQueueMode && poolIndex >= activeTargets.length) break;
+
+          // Wait gracefully for transient reconnects BEFORE sending the next add
+          if (!this.sock || this.status !== 'connected') {
+            const reconnected = await this.waitForConnected(90_000);
+            if (!reconnected || !this.sock) {
+              stoppedReason = this.loggedOutByWhatsApp
+                ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+              persistCheckpoint(gi, poolIndex, stoppedReason);
+              abortedForDisconnect = true;
+              break;
+            }
+          }
+
+          const target = activeTargets[poolIndex];
+          const currentIdx = poolIndex;
+          poolIndex += 1;
+
+          const targetBase = target.jid.split(':')[0].split('@')[0];
+          // Skip numbers already in this group (check full jid, base, phone, and lid)
+          if (
+            existingKeys.has(target.jid.split(':')[0]) ||
+            existingKeys.has(targetBase) ||
+            existingKeys.has(target.phone) ||
+            (target.lid && existingKeys.has(target.lid))
+          ) {
+            if (opts.mode === 'manual' || isQueueMode) {
+              pushResult({
+                phoneNumber: target.phone,
+                jid: target.jid,
+                groupJid,
+                groupName,
+                status: 'already',
+                message: 'Sudah jadi anggota',
+              });
+              attemptedForGroup += 1;
+            }
+            continue;
+          }
+
+          // Mark lastUsedAt in persistent pool so next random push rotates fresh active numbers
+          const poolEntry = this.activeWaPool.find((p) => p.phone === target.phone);
+          if (poolEntry) {
+            poolEntry.lastUsedAt = new Date().toISOString();
+            poolDirty = true;
+          }
+
+          this.activePushProgress.phase = 'adding';
+          this.activePushProgress.currentPhone = target.phone;
+
+          // Try adding with smart retry on 429/overlimit, LID fallback on 400/404, AND auto-reconnect retry on socket drop
+          let resolved = false;
+          let groupAdminAborted = false;
+          let triedLidFallback = false;
+          let jidToTry = target.jid;
+
+          // Optional DM-invite-only mode (1-click retry for privacy 403 list from history)
+          if (opts.dmInviteOnly) {
+            this.activePushProgress.phase = 'inviting';
+            const inviteUrl = await getGroupInviteLink(groupJid);
+            if (!inviteUrl) {
+              stoppedReason = `Gagal mengambil link undangan grup "${groupName}". Pastikan nomor kamu masih Admin.`;
+              abortedForDisconnect = true;
+              break;
+            }
+            try {
+              const dmJid = target.jid.endsWith('@s.whatsapp.net')
+                ? target.jid
+                : `${target.phone}@s.whatsapp.net`;
+              await this.sock.sendMessage(dmJid, {
+                text: `Halo, kamu diundang bergabung ke grup WhatsApp *${groupName}*:\n${inviteUrl}`,
+              });
+              summary.dmInvited = (summary.dmInvited || 0) + 1;
+              this.activePushProgress.dmInvited = summary.dmInvited;
+              pushResult({
+                phoneNumber: target.phone,
+                jid: dmJid,
+                groupJid,
+                groupName,
+                status: 'invited',
+                message: 'Link undangan dikirim via DM',
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal kirim DM';
+              pushResult({
+                phoneNumber: target.phone,
+                jid: target.jid,
+                groupJid,
+                groupName,
+                status: 'failed',
+                message: `DM gagal: ${msg.slice(0, 60)}`,
+              });
+            }
+            attemptedForGroup += 1;
+            totalAddsAttempted += 1;
+            if (hasMoreWorkForGroup()) {
+              const ok = await this.sleepWithCancel(2600 + Math.floor(Math.random() * 1800));
+              if (!ok) {
+                abortedForDisconnect = true;
+                break;
+              }
+            }
+            continue;
+          }
+
+          for (let attempt = 0; attempt < 4 && !resolved && !this.pushCancelRequested; attempt += 1) {
+            if (!this.sock || this.status !== 'connected') {
+              const reconnected = await this.waitForConnected(90_000);
+              if (!reconnected || !this.sock) {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+                persistCheckpoint(gi, currentIdx, stoppedReason);
+                abortedForDisconnect = true;
+                resolved = true;
+                break;
+              }
+            }
+
+            try {
+              const resp = await this.sock.groupParticipantsUpdate(groupJid, [jidToTry], 'add');
+              const first = Array.isArray(resp) ? resp[0] : undefined;
+              const statusCode = String(first?.status || '200');
+
+              // Fallback: if phone JID failed with 400/404 and we know the participant's LID, try LID once
+              if (
+                (statusCode === '400' || statusCode === '404') &&
+                !triedLidFallback &&
+                target.lid &&
+                jidToTry !== `${target.lid}@lid`
+              ) {
+                triedLidFallback = true;
+                jidToTry = `${target.lid}@lid`;
+                continue;
+              }
+
+              if (statusCode === '429') {
+                addRateLimitStreak += 1;
+                this.activePushProgress.rateLimitHits += 1;
+                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
+                if (attempt < 3) {
+                  const cd = Math.min(45, 10 * (attempt + 1));
+                  const ok = await this.runPushCooldown(cd, `Limit tambah anggota (429) · coba ulang ${attempt + 2}/4`);
+                  if (!ok) {
+                    if (!this.pushCancelRequested) {
+                      stoppedReason = this.loggedOutByWhatsApp
+                        ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                        : 'Koneksi terputus saat menunggu jeda limit.';
+                      persistCheckpoint(gi, currentIdx, stoppedReason);
+                      abortedForDisconnect = true;
+                    }
+                    resolved = true;
+                    break;
+                  }
+                  this.activePushProgress.phase = 'adding';
+                  continue;
+                }
+              }
+
+              addRateLimitStreak = Math.max(0, addRateLimitStreak - 1);
+              attemptedForGroup += 1;
+              totalAddsAttempted += 1;
+
+              if (statusCode === '403' && opts.autoInviteOn403 && jidToTry.endsWith('@s.whatsapp.net')) {
+                const inviteUrl = await getGroupInviteLink(groupJid);
+                if (inviteUrl && this.sock && this.status === 'connected') {
+                  try {
+                    await this.sock.sendMessage(jidToTry, {
+                      text: `Halo, kamu diundang bergabung ke grup WhatsApp *${groupName}*:\n${inviteUrl}`,
+                    });
+                    summary.dmInvited = (summary.dmInvited || 0) + 1;
+                    this.activePushProgress.dmInvited = summary.dmInvited;
+                    pushResult({
+                      phoneNumber: target.phone,
+                      jid: jidToTry,
+                      groupJid,
+                      groupName,
+                      status: 'invited',
+                      message: 'Privasi — link undangan dikirim via DM',
+                    });
+                    resolved = true;
+                    break;
+                  } catch {
+                    // fall back to regular invited record
+                  }
+                }
+              }
+
+              recordOutcomeFromWa(target.phone, jidToTry, groupJid, groupName, statusCode);
+              if (statusCode === '200') addedForGroup += 1;
+              if (statusCode === '200' || statusCode === '409') {
+                existingKeys.add(targetBase);
+                existingKeys.add(target.phone);
+                if (target.lid) existingKeys.add(target.lid);
+              }
+              if (statusCode === '401') {
+                groupAdminAborted = true;
+                stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
+              }
+              resolved = true;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal menambah anggota';
+              const isOverLimit = this.isRateLimitText(msg);
+              const isConnDrop = this.isConnectionErrorText(msg);
+
+              if (isConnDrop && attempt < 3) {
+                const reconnected = await this.waitForConnected(90_000);
+                if (!reconnected || !this.sock) {
+                  stoppedReason = this.loggedOutByWhatsApp
+                    ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                    : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+                  persistCheckpoint(gi, currentIdx, stoppedReason);
+                  abortedForDisconnect = true;
+                  resolved = true;
+                  break;
+                }
+                this.activePushProgress.phase = 'adding';
+                continue;
+              }
+
+              if (isOverLimit && attempt < 3) {
+                addRateLimitStreak += 1;
+                this.activePushProgress.rateLimitHits += 1;
+                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
+                const cd = Math.min(45, 10 * Math.pow(1.8, addRateLimitStreak - 1));
+                const ok = await this.runPushCooldown(cd, `Jeda anti over-limit WA · coba ulang ${attempt + 2}/4`);
+                if (!ok) {
+                  if (!this.pushCancelRequested) {
+                    stoppedReason = this.loggedOutByWhatsApp
+                      ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                      : 'Koneksi terputus saat menunggu jeda limit.';
+                    persistCheckpoint(gi, currentIdx, stoppedReason);
+                    abortedForDisconnect = true;
+                  }
+                  resolved = true;
+                  break;
+                }
+                this.activePushProgress.phase = 'adding';
+                continue;
+              }
+
+              const codeMatch = msg.match(/\b(401|403|404|408|409|429|500)\b/);
+              attemptedForGroup += 1;
+              totalAddsAttempted += 1;
+              if (codeMatch) {
+                recordOutcomeFromWa(target.phone, jidToTry, groupJid, groupName, codeMatch[1]);
+                if (codeMatch[1] === '401') {
+                  groupAdminAborted = true;
+                  stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
+                }
+              } else {
+                pushResult({
+                  phoneNumber: target.phone,
+                  jid: jidToTry,
+                  groupJid,
+                  groupName,
+                  status: 'failed',
+                  message: isOverLimit ? 'Limit sementara WA' : msg.slice(0, 80),
+                });
+              }
+              resolved = true;
+            }
+          }
+
+          if (abortedForDisconnect || groupAdminAborted) break;
+
+          // Persist checkpoint & active pool periodically so hard restarts never lose progress
+          if (isQueueMode && totalAddsAttempted % 5 === 0) {
+            persistCheckpoint(gi, poolIndex);
+          }
+          if (poolDirty && totalAddsAttempted % 5 === 0) {
+            this.saveActiveWaPool();
+            poolDirty = false;
+          }
+
+          if (this.pushCancelRequested) {
+            persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+            break;
+          }
+
+          // Anti-401 Mode Kloter Otomatis (takes priority over regular 10-add breathing pause)
+          if (
+            hasMoreWorkForGroup() &&
+            batchSize > 0 &&
+            totalAddsAttempted > 0 &&
+            totalAddsAttempted % batchSize === 0
+          ) {
+            const batchNum = Math.floor(totalAddsAttempted / batchSize);
+            persistCheckpoint(gi, poolIndex);
+            const ok = await this.runPushCooldown(
+              batchRestSec,
+              `Istirahat kloter ${batchNum} selesai (anti-401)`,
+            );
+            if (!ok) {
+              if (this.pushCancelRequested) {
+                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+              } else {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus saat istirahat kloter.';
+                persistCheckpoint(gi, poolIndex, stoppedReason);
+                abortedForDisconnect = true;
+              }
+              break;
+            }
+          } else if (
+            hasMoreWorkForGroup() &&
+            batchSize === 0 &&
+            totalAddsAttempted > 0 &&
+            totalAddsAttempted % 10 === 0
+          ) {
+            const restSec = 6 + Math.floor(Math.random() * 5);
+            const ok = await this.runPushCooldown(restSec, 'Istirahat berkala anti over-limit');
+            if (!ok) {
+              if (this.pushCancelRequested) {
+                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+              } else {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus saat istirahat berkala.';
+                persistCheckpoint(gi, poolIndex, stoppedReason);
+                abortedForDisconnect = true;
+              }
+              break;
+            }
+          } else if (hasMoreWorkForGroup()) {
+            // Natural random jitter around selected delay × dynamic multiplier
+            const jitterFactor = 0.85 + Math.random() * 0.55;
+            const waitMs = Math.round(opts.delayMs * dynamicDelayMultiplier * jitterFactor);
+            const ok = await this.sleepWithCancel(waitMs);
+            if (!ok) {
+              if (this.pushCancelRequested) {
+                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+              } else {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus di tengah proses.';
+                persistCheckpoint(gi, poolIndex, stoppedReason);
+                abortedForDisconnect = true;
+              }
+              break;
+            }
+          }
+        }
+
+        if (abortedForDisconnect) break;
+      }
+
+      if (poolDirty) {
+        this.saveActiveWaPool();
+      }
+      if (hlrDirty) {
+        this.saveHlrStats();
+      }
+
+      const completedCleanly = !this.pushCancelRequested && !stoppedReason;
+      if (completedCleanly && isQueueMode) {
+        this.savePushCheckpoint(null);
+      }
+
+      const finalPhase: 'done' | 'stopped' | 'error' = this.pushCancelRequested
+        ? 'stopped'
+        : stoppedReason
+          ? 'error'
+          : 'done';
+
+      this.activePushProgress = {
+        ...this.activePushProgress,
+        running: false,
+        phase: finalPhase,
+        cooldownSec: 0,
+        cooldownReason: undefined,
+        currentPhone: undefined,
+        error: stoppedReason,
+        summary: { ...summary },
+      };
+
+      const shouldRecordHistory = summary.total > 0 || allResults.length > 0 || Boolean(stoppedReason);
+      if (shouldRecordHistory) {
+        const record: WaPushRecord = {
+          id: checkpointId,
+          timestamp: new Date().toISOString(),
+          groupJids: opts.groupJids,
+          groupNames,
+          totalRequested: summary.total,
+          summary: { ...summary },
+          results: allResults.slice(0, 300),
+          ...(stoppedReason ? { error: stoppedReason } : {}),
+        };
+        this.pushHistory.unshift(record);
+        this.savePushHistory();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Proses push berhenti karena kendala koneksi.';
+      this.activePushProgress = {
+        ...this.activePushProgress,
+        running: false,
+        phase: 'error',
+        cooldownSec: 0,
+        cooldownReason: undefined,
+        error: msg,
+        currentPhone: undefined,
+      };
+    } finally {
+      this.pushCancelRequested = false;
+    }
   }
 }

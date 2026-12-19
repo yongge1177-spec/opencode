@@ -23,6 +23,7 @@ import {
   Smartphone,
   Sparkles,
   Monitor,
+  Wrench,
   X,
 } from 'lucide-react';
 import { FileIcon } from './FileIcon';
@@ -54,6 +55,7 @@ export type WorkspaceTab =
   | 'virtual-pc'
   | 'whatsapp'
   | 'wa-admin'
+  | 'wa-tools'
   | 'dashboard';
 
 interface WorkspacePanelProps {
@@ -339,6 +341,7 @@ export function WorkspacePanel({
     { id: 'files', label: 'Files', icon: FolderOpen },
     { id: 'whatsapp', label: 'Tautan WA', icon: MessageCircle },
     { id: 'wa-admin', label: 'WA Admin', icon: Megaphone },
+    { id: 'wa-tools', label: 'Tools', icon: Wrench },
     { id: 'dashboard', label: 'Dashboard', icon: ClipboardList },
     { id: 'providers', label: 'Providers', icon: Cpu },
     { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
@@ -1006,7 +1009,20 @@ export function WorkspacePanel({
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className="flex-1 overflow-y-auto flex flex-col"
           >
-            <WhatsAppAdminTab onOpenWhatsAppLink={() => onTabChange('whatsapp')} />
+            <WhatsAppAdminTab mode="admin" onOpenWhatsAppLink={() => onTabChange('whatsapp')} />
+          </motion.div>
+        )}
+
+        {activeTab === 'wa-tools' && (
+          <motion.div
+            key="ws-tab-wa-tools"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto flex flex-col"
+          >
+            <WhatsAppAdminTab mode="tools" onOpenWhatsAppLink={() => onTabChange('whatsapp')} />
           </motion.div>
         )}
 

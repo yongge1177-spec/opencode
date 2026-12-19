@@ -37,6 +37,12 @@ export interface WaStatusState {
   phoneNumber: string | null;
   connectedJid: string | null;
   connectedName: string | null;
+  hasSavedSession?: boolean;
+  savedPhone?: string | null;
+  savedName?: string | null;
+  lastConnectedAt?: string | null;
+  reconnectAttempts?: number;
+  sessionSaved?: boolean;
   agentEnabled: boolean;
   autoProcess: boolean;
   ownerReviewBeforeSend: boolean;
@@ -58,6 +64,8 @@ export function WhatsAppLinkTab({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [showRelinkForm, setShowRelinkForm] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [stickers, setStickers] = useState<WaStickerItem[]>([]);
   const [stickerBusy, setStickerBusy] = useState(false);
   const [stickerlyInput, setStickerlyInput] = useState('');
@@ -214,7 +222,7 @@ export function WhatsAppLinkTab({
     }
   };
 
-  const handleConnect = async (e?: React.FormEvent) => {
+  const handleConnect = async (e?: React.FormEvent, opts?: { forceReset?: boolean }) => {
     e?.preventDefault();
     setErrorMsg(null);
     if (mode === 'pairing' && phoneInput.replace(/\D/g, '').length < 8) {
@@ -226,13 +234,18 @@ export function WhatsAppLinkTab({
       const res = await fetch('/api/whatsapp/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, phoneNumber: phoneInput.trim() }),
+        body: JSON.stringify({
+          mode,
+          phoneNumber: phoneInput.trim(),
+          forceReset: Boolean(opts?.forceReset),
+        }),
       });
       const data = (await res.json()) as WaStatusState & { error?: string };
       if (!res.ok) {
         setErrorMsg(data.error || 'Gagal memulai koneksi WhatsApp.');
       } else {
         setWaState(data);
+        setShowRelinkForm(true);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Koneksi gagal.');
@@ -241,9 +254,33 @@ export function WhatsAppLinkTab({
     }
   };
 
+  const handleResumeSession = async () => {
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/whatsapp/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'resume' }),
+      });
+      const data = (await res.json()) as WaStatusState & { error?: string };
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Gagal menyambung ulang sesi tersimpan.');
+      } else {
+        setWaState(data);
+        setShowRelinkForm(false);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyambung ulang.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDisconnect = async () => {
     setBusy(true);
     setErrorMsg(null);
+    setConfirmLogout(false);
     try {
       const res = await fetch('/api/whatsapp/disconnect', {
         method: 'POST',
@@ -252,6 +289,7 @@ export function WhatsAppLinkTab({
       });
       const data = (await res.json()) as WaStatusState;
       setWaState(data);
+      setShowRelinkForm(false);
     } catch {
       setErrorMsg('Gagal memutus sesi WhatsApp.');
     } finally {
@@ -346,7 +384,75 @@ export function WhatsAppLinkTab({
 
       {/* Connection Surface */}
       {!isConnected ? (
+        waState?.hasSavedSession && !showRelinkForm ? (
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  {waState.status === 'connecting' ? (
+                    <RefreshCw className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <MessageCircle className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold truncate">
+                    {waState.savedName || 'Sesi WhatsApp Tersimpan'}
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums truncate">
+                    {waState.savedPhone || waState.phoneNumber || 'Nomor tersimpan'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    {waState.status === 'connecting'
+                      ? `Menyambung ulang otomatis tanpa kode pairing${
+                          (waState.reconnectAttempts || 0) > 0 ? ` (percobaan ${waState.reconnectAttempts})` : ''
+                        }...`
+                      : 'Sesi masih tersimpan — langsung sambung ulang tanpa perlu masukin kode.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy || waState.status === 'connecting'}
+                  onClick={() => void handleResumeSession()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busy || waState.status === 'connecting' ? 'animate-spin' : ''}`} />
+                  <span>{waState.status === 'connecting' ? 'Menyambungkan...' : 'Hubungkan Ulang'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setShowRelinkForm(true);
+                    setErrorMsg(null);
+                  }}
+                  className="inline-flex min-h-[40px] items-center rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700/60 whitespace-nowrap"
+                >
+                  Ganti Nomor
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-4">
+          {waState?.hasSavedSession && showRelinkForm && (
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Meminta kode/QR baru akan mengganti sesi tersimpan ({waState.savedPhone || waState.savedName}).
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowRelinkForm(false)}
+                className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 underline underline-offset-2 shrink-0"
+              >
+                Batal
+              </button>
+            </div>
+          )}
+
           {/* Method Switch */}
           <div className="inline-flex rounded-xl bg-zinc-200/70 dark:bg-zinc-800/80 p-1 gap-1">
             <button
@@ -376,7 +482,7 @@ export function WhatsAppLinkTab({
           </div>
 
           {mode === 'pairing' ? (
-            <form onSubmit={handleConnect} className="space-y-3">
+            <form onSubmit={(e) => void handleConnect(e, { forceReset: Boolean(waState?.hasSavedSession) })} className="space-y-3">
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="tel"
@@ -419,7 +525,7 @@ export function WhatsAppLinkTab({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleConnect()}
+                onClick={() => void handleConnect(undefined, { forceReset: Boolean(waState?.hasSavedSession) })}
                 className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-zinc-900 dark:bg-white px-5 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50"
               >
                 {busy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <QrCode className="h-3.5 w-3.5" />}
@@ -439,6 +545,7 @@ export function WhatsAppLinkTab({
             </div>
           )}
         </div>
+        )
       ) : (
         <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -451,18 +558,43 @@ export function WhatsAppLinkTab({
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums truncate">
                   {waState.phoneNumber || waState.connectedJid?.split('@')[0]}
                 </p>
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  Sesi tersimpan otomatis · sambung ulang sendiri jika koneksi sempat turun
+                </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleDisconnect}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Putuskan</span>
-            </button>
+            {confirmLogout ? (
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Hapus sesi?</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmLogout(false)}
+                  className="inline-flex min-h-[36px] items-center rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDisconnect()}
+                  className="inline-flex min-h-[36px] items-center rounded-xl bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  Ya, Keluar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmLogout(true)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Putuskan</span>
+              </button>
+            )}
           </div>
 
           <div className="h-px bg-zinc-200/70 dark:bg-zinc-800" />

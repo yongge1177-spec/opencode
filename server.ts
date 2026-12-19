@@ -5421,9 +5421,12 @@ This archive contains your complete web application formatted for Android instal
 
   app.post('/api/whatsapp/connect', jsonParser, async (req, res) => {
     try {
-      const mode = req.body?.mode === 'qr' ? 'qr' : 'pairing';
+      const rawMode = req.body?.mode;
+      const mode: 'pairing' | 'qr' | 'resume' =
+        rawMode === 'resume' ? 'resume' : rawMode === 'qr' ? 'qr' : 'pairing';
       const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
-      const status = await whatsappService.connect({ mode, phoneNumber });
+      const forceReset = Boolean(req.body?.forceReset);
+      const status = await whatsappService.connect({ mode, phoneNumber, forceReset });
       res.json(status);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghubungkan WhatsApp' });
@@ -5682,6 +5685,154 @@ This archive contains your complete web application formatted for Android instal
       return;
     }
     res.json({ ok: true, channels: whatsappService.listChannels() });
+  });
+
+  // ── Push Anggota Grup (Nomor Random Aktif / Custom) ──
+  app.get('/api/whatsapp/push/status', (_req, res) => {
+    res.json(whatsappService.getPushStatus());
+  });
+
+  app.post('/api/whatsapp/push/preview', jsonParser, async (req, res) => {
+    try {
+      const { groupJids, sourceGroupJids, sourceLimit, indonesiaOnly } = req.body || {};
+      const preview = await whatsappService.previewPushFromGroups({
+        groupJids: Array.isArray(groupJids) ? groupJids.filter((x: unknown): x is string => typeof x === 'string') : [],
+        sourceGroupJids: Array.isArray(sourceGroupJids)
+          ? sourceGroupJids.filter((x: unknown): x is string => typeof x === 'string')
+          : [],
+        sourceLimit:
+          typeof sourceLimit === 'number'
+            ? sourceLimit
+            : sourceLimit !== undefined
+              ? Number(sourceLimit)
+              : undefined,
+        indonesiaOnly: typeof indonesiaOnly === 'boolean' ? indonesiaOnly : undefined,
+      });
+      res.json(preview);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal menganalisa daftar anggota grup.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/push/start', jsonParser, (req, res) => {
+    try {
+      const {
+        groupJids,
+        targetCount,
+        mode,
+        manualNumbers,
+        sourceGroupJids,
+        sourceLimit,
+        prefixFilter,
+        delayMs,
+        indonesiaOnly,
+        batchSize,
+        batchRestSec,
+        autoInviteOn403,
+        targetMode,
+        selectedTargets,
+      } = req.body || {};
+      const parsedMode: 'random' | 'manual' | 'group' =
+        mode === 'manual' ? 'manual' : mode === 'group' ? 'group' : 'random';
+      const parsedSelectedTargets = Array.isArray(selectedTargets)
+        ? selectedTargets
+            .filter(
+              (t: unknown): t is { phone: string; jid: string; lid?: string } =>
+                Boolean(
+                  t &&
+                    typeof t === 'object' &&
+                    typeof (t as { phone?: unknown }).phone === 'string' &&
+                    typeof (t as { jid?: unknown }).jid === 'string',
+                ),
+            )
+            .map((t: { phone: string; jid: string; lid?: string }) => ({
+              phone: t.phone,
+              jid: t.jid,
+              ...(typeof t.lid === 'string' && t.lid ? { lid: t.lid } : {}),
+            }))
+        : undefined;
+      const status = whatsappService.startPushMembers({
+        groupJids: Array.isArray(groupJids) ? groupJids.filter((x: unknown): x is string => typeof x === 'string') : [],
+        targetCount: typeof targetCount === 'number' ? targetCount : Number(targetCount),
+        mode: parsedMode,
+        manualNumbers: typeof manualNumbers === 'string' ? manualNumbers : undefined,
+        sourceGroupJids: Array.isArray(sourceGroupJids)
+          ? sourceGroupJids.filter((x: unknown): x is string => typeof x === 'string')
+          : undefined,
+        sourceLimit:
+          typeof sourceLimit === 'number'
+            ? sourceLimit
+            : sourceLimit !== undefined
+              ? Number(sourceLimit)
+              : undefined,
+        prefixFilter: typeof prefixFilter === 'string' ? prefixFilter : undefined,
+        delayMs: typeof delayMs === 'number' ? delayMs : undefined,
+        indonesiaOnly: typeof indonesiaOnly === 'boolean' ? indonesiaOnly : undefined,
+        batchSize: typeof batchSize === 'number' ? batchSize : batchSize !== undefined ? Number(batchSize) : undefined,
+        batchRestSec:
+          typeof batchRestSec === 'number'
+            ? batchRestSec
+            : batchRestSec !== undefined
+              ? Number(batchRestSec)
+              : undefined,
+        autoInviteOn403: typeof autoInviteOn403 === 'boolean' ? autoInviteOn403 : undefined,
+        targetMode: targetMode === 'added' ? 'added' : 'attempted',
+        selectedTargets: parsedSelectedTargets,
+      });
+      res.json(status);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal memulai push anggota grup.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/push/history/:id/retry', jsonParser, (req, res) => {
+    try {
+      const kind: 'failed' | 'invited_dm' = req.body?.kind === 'invited_dm' ? 'invited_dm' : 'failed';
+      const status = whatsappService.retryPushHistory(req.params.id, kind);
+      res.json(status);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mengulang proses dari riwayat push.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/push/resume', (_req, res) => {
+    try {
+      const status = whatsappService.resumePushCheckpoint();
+      res.json(status);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal melanjutkan progres push tersimpan.',
+      });
+    }
+  });
+
+  app.delete('/api/whatsapp/push/checkpoint', (_req, res) => {
+    const cleared = whatsappService.clearPushCheckpoint();
+    res.json({ ok: cleared, ...whatsappService.getPushStatus() });
+  });
+
+  app.post('/api/whatsapp/push/stop', (_req, res) => {
+    const stopped = whatsappService.stopPush();
+    res.json({ ok: stopped, ...whatsappService.getPushStatus() });
+  });
+
+  app.delete('/api/whatsapp/push/history/:id', (req, res) => {
+    const ok = whatsappService.deletePushHistory(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Riwayat push tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, history: whatsappService.listPushHistory() });
   });
 
   // ── Koleksi Stiker Pemilik untuk AI Agent WhatsApp ──
@@ -6215,6 +6366,7 @@ This archive contains your complete web application formatted for Android instal
 
   function shutdown(): void {
     isShuttingDown = true;
+    whatsappService.pauseForShutdown();
     opencodePool.shutdownAll(false);
     server.close(() => {
       process.exit(0);
