@@ -54,6 +54,19 @@ interface FloatMessage {
 interface HorusFloatWidgetProps {
   pageContext?: string;
   initialOpen?: boolean;
+  /** Dimuat di jendela aksesibilitas Android (di atas aplikasi lain): jendela native mengikuti ukuran widget. */
+  overlay?: boolean;
+}
+
+interface HorusOverlayBridge {
+  setOpen?: (open: boolean) => void;
+  panelHeight?: (px: number) => void;
+  moveBy?: (dx: number, dy: number) => void;
+  dragEnd?: () => void;
+}
+
+function overlayBridge(): HorusOverlayBridge | null {
+  return (window as unknown as { HorusOverlay?: HorusOverlayBridge }).HorusOverlay ?? null;
 }
 
 function getClientId(): string {
@@ -88,7 +101,7 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
-export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloatWidgetProps) {
+export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = false }: HorusFloatWidgetProps) {
   const [open, setOpen] = useState(initialOpen);
   const [controlEnabled, setControlEnabled] = useState(true);
   const [faceState, setFaceState] = useState<LivingFaceState>('idle');
@@ -108,6 +121,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
 
   // Draggable bubble position
   const [bubblePos, setBubblePos] = useState<{ x: number; y: number }>(() => {
+    if (overlay) return { x: 6, y: 6 };
     if (typeof window === 'undefined') return { x: 24, y: 160 };
     return {
       x: Math.max(12, window.innerWidth - 84),
@@ -130,7 +144,26 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   const playbackRafRef = useRef<number>(0);
   const clientId = useMemo(() => getClientId(), []);
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // Mode aksesibilitas: beri tahu jendela native saat panel dibuka/ditutup dan berapa tingginya.
   useEffect(() => {
+    if (!overlay) return;
+    overlayBridge()?.setOpen?.(open);
+  }, [overlay, open]);
+  useEffect(() => {
+    if (!overlay || !open) return;
+    const el = panelRef.current;
+    if (!el) return;
+    const report = () => overlayBridge()?.panelHeight?.(Math.ceil(el.getBoundingClientRect().height));
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [overlay, open]);
+
+  useEffect(() => {
+    if (overlay) return;
     const syncPos = () => {
       if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
       setBubblePos((prev) => ({
@@ -875,7 +908,9 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
     if (Math.abs(dx) + Math.abs(dy) > 6) dragRef.current.moved = true;
-    if (dragRef.current.moved) {
+    if (dragRef.current.moved && overlay) {
+      overlayBridge()?.moveBy?.(dx, dy); // jendela native yang bergeser, jari tetap di tempat
+    } else if (dragRef.current.moved) {
       setBubblePos({
         x: Math.max(8, Math.min(window.innerWidth - 78, dragRef.current.origX + dx)),
         y: Math.max(64, Math.min(window.innerHeight - 104, dragRef.current.origY + dy)),
@@ -894,7 +929,9 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
       // ignore
     }
     if (!info) return;
-    if (info.moved) {
+    if (info.moved && overlay) {
+      overlayBridge()?.dragEnd?.();
+    } else if (info.moved) {
       const snapRight = bubblePos.x + 34 > window.innerWidth / 2;
       setBubblePos((prev) => ({
         x: snapRight ? window.innerWidth - 82 : 12,
@@ -911,6 +948,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
   return (
     <>
       {/* Draggable Living Assistant Directly (no icon box/frame!) */}
+      {!(overlay && open) && (
       <motion.div
         initial={{ scale: 0.6, opacity: 0 }}
         animate={{ scale: 1, opacity: 1, x: bubblePos.x, y: bubblePos.y }}
@@ -931,11 +969,13 @@ export function HorusFloatWidget({ pageContext, initialOpen = false }: HorusFloa
           ariaLabel="Horus"
         />
       </motion.div>
+      )}
 
       {/* Clean Minimal Floating Chat Card (matches reference screenshot!) */}
       <AnimatePresence>
         {open && (
           <motion.div
+            ref={panelRef}
             initial={{ opacity: 0, y: 26, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.96 }}

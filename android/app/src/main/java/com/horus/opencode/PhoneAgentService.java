@@ -63,12 +63,16 @@ public class PhoneAgentService extends AccessibilityService {
     private String lastScreen = "";
 
     private static volatile boolean appInForeground;
+    private WebFloat webFloat;
 
     static void setAppInForeground(boolean foreground) {
         appInForeground = foreground;
         PhoneAgentService svc = instance;
         if (svc != null && svc.overlay != null) {
-            svc.main.post(() -> svc.overlay.setHidden(foreground));
+            svc.main.post(() -> {
+                svc.overlay.setHidden(foreground);
+                if (svc.webFloat != null) svc.webFloat.setHidden(foreground);
+            });
         }
     }
 
@@ -76,9 +80,12 @@ public class PhoneAgentService extends AccessibilityService {
     public void onServiceConnected() {
         instance = this;
         overlay = new AgentOverlay(this);
-        overlay.showBubble();
+        // Ikon melayang di luar app = widget Horus terbaru (dimuat dari server), bukan ikon native lama.
+        webFloat = new WebFloat(this, (android.view.WindowManager) getSystemService(WINDOW_SERVICE), getResources().getDisplayMetrics().density);
+        webFloat.show();
         if (appInForeground) {
             overlay.setHidden(true);
+            webFloat.setHidden(true);
         }
     }
 
@@ -92,6 +99,7 @@ public class PhoneAgentService extends AccessibilityService {
     public boolean onUnbind(Intent intent) {
         stopTask();
         if (overlay != null) overlay.destroy();
+        if (webFloat != null) webFloat.destroy();
         instance = null;
         return super.onUnbind(intent);
     }
@@ -218,6 +226,7 @@ public class PhoneAgentService extends AccessibilityService {
 
     void setServer(String url) {
         prefs().edit().putString("server", url.replaceAll("/+$", "")).apply();
+        if (webFloat != null) main.post(webFloat::reload);
     }
 
     boolean isWorking() {
