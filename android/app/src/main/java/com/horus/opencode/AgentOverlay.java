@@ -29,7 +29,6 @@ import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -183,20 +182,6 @@ final class AgentOverlay {
         v.setGravity(Gravity.CENTER);
         v.setPadding(px(14), px(8), px(14), px(8));
         v.setBackground(shape(background, 999));
-        v.setOnClickListener(x -> {
-            x.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            onClick.run();
-        });
-        return v;
-    }
-
-    private TextView chip(String label, Runnable onClick) {
-        TextView v = text(label, 12, INK);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setPadding(px(12), px(6), px(12), px(6));
-        GradientDrawable bg = shape(SOFT_BG, 999);
-        bg.setStroke(px(1), 0x12000000);
-        v.setBackground(bg);
         v.setOnClickListener(x -> {
             x.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             onClick.run();
@@ -399,10 +384,6 @@ final class AgentOverlay {
         int bottomSafe = screenH() - navBarInset() - px(12);
         int step = px(54) + px(8);
         View[] items = {
-                menuPill(R.drawable.ic_chat, "Buka App", 0xFF334155, () -> {
-                    closeMenu();
-                    service.openMainApp();
-                }),
                 menuPill(R.drawable.ic_camera, "Screenshot", INK, () -> {
                     closeMenu();
                     service.captureScreen();
@@ -410,10 +391,6 @@ final class AgentOverlay {
                 menuPill(R.drawable.ic_mic, "Bicara", CORAL, () -> {
                     closeMenu();
                     openVoice();
-                }),
-                menuPill(R.drawable.ic_model, "Baca Layar", 0xFF0EA5E9, () -> {
-                    closeMenu();
-                    service.readScreenSummary();
                 }),
                 menuPill(R.drawable.ic_chat, "Chat ke Horus", CORAL, () -> {
                     closeMenu();
@@ -525,59 +502,6 @@ final class AgentOverlay {
         head.addView(close);
         box.addView(head);
 
-        // Quick Native Action Bar (Aksesibilitas murni)
-        HorizontalScrollView quickScroll = new HorizontalScrollView(service);
-        quickScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout quickRow = new LinearLayout(service);
-        quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow.setPadding(0, px(8), 0, px(4));
-        Runnable[] actions = {
-                () -> {
-                    closePanel();
-                    service.readScreenSummary();
-                },
-                () -> {
-                    closePanel();
-                    openVoice();
-                },
-                () -> {
-                    closePanel();
-                    service.captureScreen();
-                },
-                () -> {
-                    closePanel();
-                    service.runGlobalQuickAction(AccessibilityService.GLOBAL_ACTION_BACK);
-                },
-                () -> {
-                    closePanel();
-                    service.runGlobalQuickAction(AccessibilityService.GLOBAL_ACTION_HOME);
-                },
-                () -> {
-                    closePanel();
-                    service.runGlobalQuickAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
-                },
-                () -> {
-                    closePanel();
-                    service.openMainApp();
-                },
-                this::askModel,
-                this::askServer,
-                () -> {
-                    messages.clear();
-                    refreshMessages();
-                    flash("Riwayat chat dibersihkan");
-                }
-        };
-        String[] labels = {"Baca layar", "Bicara", "Screenshot", "Kembali", "Home", "App lain", "Buka app", "Model: " + service.modelLabel(), "Server", "Hapus chat"};
-        for (int i = 0; i < labels.length; i++) {
-            TextView c = chip(labels[i], actions[i]);
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
-            if (i > 0) cp.leftMargin = px(6);
-            quickRow.addView(c, cp);
-        }
-        quickScroll.addView(quickRow);
-        box.addView(quickScroll);
-
         chatScroll = new ScrollView(service);
         chatList = new LinearLayout(service);
         chatList.setOrientation(LinearLayout.VERTICAL);
@@ -599,7 +523,7 @@ final class AgentOverlay {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, px(8), 0, 0);
         EditText input = new EditText(service);
-        input.setHint("Suruh Horus apa? (contoh: baca layar ini)");
+        input.setHint("Suruh Horus apa?");
         input.setTextColor(INK);
         input.setHintTextColor(0xFF9CA3AF);
         input.setTextSize(14.5f);
@@ -655,81 +579,6 @@ final class AgentOverlay {
         chatList = null;
         chatScroll = null;
         status(working && !hidden);
-    }
-
-    private void askModel() {
-        closePanel();
-        final String[] ids = {"auto", "smart"};
-        final String[] titles = {
-                "Hemat & Cepat (Rekomendasi)\nGemini 3.5 Flash-Lite — cepat baca layar",
-                "Seimbang (Gemini Helium)\nLebih pintar untuk tugas & analisis rumit"
-        };
-        int checked = "smart".equals(service.model()) || "gemini-pro".equals(service.model()) ? 1 : 0;
-        try {
-            AlertDialog dialog = new AlertDialog.Builder(service, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                    .setTitle("Model AI Agent")
-                    .setSingleChoiceItems(titles, checked, (d, which) -> {
-                        service.setModel(ids[which]);
-                        flash("Model: " + service.modelLabel());
-                        d.dismiss();
-                        openChat();
-                    })
-                    .setNegativeButton("Tutup", (d, w) -> openChat())
-                    .create();
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-            }
-            dialog.show();
-        } catch (Exception e) {
-            flash("Tidak bisa membuka pilihan model");
-        }
-    }
-
-    private void askServer() {
-        closePanel();
-        LinearLayout wrap = new LinearLayout(service);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(px(18), px(8), px(18), px(4));
-
-        EditText input = new EditText(service);
-        input.setText(service.server());
-        input.setSingleLine(true);
-        wrap.addView(input);
-
-        LinearLayout presets = new LinearLayout(service);
-        presets.setOrientation(LinearLayout.HORIZONTAL);
-        presets.setPadding(0, px(8), 0, 0);
-        presets.addView(chip("horus-1.ai.studio", () -> input.setText(PhoneAgentService.DEFAULT_SERVER)));
-        TextView local = chip("localhost:3000", () -> input.setText("http://localhost:3000"));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.leftMargin = px(8);
-        presets.addView(local, lp);
-        wrap.addView(presets);
-
-        try {
-            AlertDialog dialog = new AlertDialog.Builder(service, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                    .setTitle("Alamat server Horus")
-                    .setMessage("Saat ini memakai Aksesibilitas murni (tanpa izin tampil di atas aplikasi lain).")
-                    .setView(wrap)
-                    .setNegativeButton("Batal", (d, w) -> openChat())
-                    .setPositiveButton("Simpan", (d, w) -> {
-                        String url = input.getText().toString().trim();
-                        if (url.startsWith("https://") || url.startsWith("http://")) {
-                            service.setServer(url);
-                            flash("Server disimpan");
-                        } else {
-                            flash("Alamat harus diawali https:// atau http://");
-                        }
-                        openChat();
-                    })
-                    .create();
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-            }
-            dialog.show();
-        } catch (Exception e) {
-            flash("Tidak bisa membuka dialog server");
-        }
     }
 
     void addMessage(boolean fromOwner, String value) {
@@ -821,7 +670,7 @@ final class AgentOverlay {
         if (chatList == null) return;
         chatList.removeAllViews();
         if (messages.isEmpty()) {
-            TextView empty = text("Ketuk \"Baca layar\" untuk meringkas layar ini, atau tulis perintah langsung. Tahan pesan untuk menyalin.", 12.5f, MUTED);
+            TextView empty = text("Tulis perintah untuk Horus di bawah.", 12.5f, MUTED);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(px(16), px(28), px(16), px(20));
             chatList.addView(empty);
