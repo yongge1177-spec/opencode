@@ -17,6 +17,7 @@ export async function chatWithAntigravity(
     previousInteractionId?: string;
     attachments?: Array<{ name: string; mime: string; dataUrl: string }>;
     idToken?: string | null;
+    instant?: boolean;
   }
 ): Promise<AntigravityResponse> {
   const images = (options?.attachments || [])
@@ -39,6 +40,7 @@ export async function chatWithAntigravity(
       prompt,
       previousInteractionId: options?.previousInteractionId,
       images,
+      instant: Boolean(options?.instant),
     }),
   });
 

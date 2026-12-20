@@ -8,6 +8,7 @@ export interface AntigravityRunOptions {
   prompt: string;
   previousInteractionId?: string;
   images?: Array<{ mimeType: string; base64: string }>;
+  instant?: boolean;
 }
 
 export interface AntigravityStepSummary {
@@ -35,20 +36,28 @@ export async function runAntigravityInteraction(options: AntigravityRunOptions):
       }
     }
     const generated = await generateWithAntigravityQuota({
+      systemInstruction: options.instant
+        ? 'Jawab langsung dengan jelas, singkat, dan tanpa proses thinking/penalaran panjang. Gunakan bahasa pengguna.'
+        : undefined,
       contents: [{ role: 'user', parts }],
-      preferredModels: ['gemini-3.1-pro', 'gemini-3-flash', 'gemini-2.5-flash'],
-      googleSearch: true,
-      timeoutMs: 90000,
+      preferredModels: options.instant
+        ? ['gemini-2.5-flash', 'gemini-3-flash']
+        : ['gemini-3.1-pro', 'gemini-3-flash', 'gemini-2.5-flash'],
+      googleSearch: !options.instant,
+      disableThinking: Boolean(options.instant),
+      timeoutMs: options.instant ? 30000 : 90000,
     });
     return {
       interactionId: `ag_oauth_${Date.now()}`,
       text: generated.text,
-      steps: [
-        {
-          type: 'thought',
-          text: `Dijawab langsung memakai jatah Antigravity (${generated.email} · ${generated.model}).`,
-        },
-      ],
+      steps: options.instant
+        ? []
+        : [
+            {
+              type: 'thought',
+              text: `Dijawab langsung memakai jatah Antigravity (${generated.email} · ${generated.model}).`,
+            },
+          ],
     };
   }
 
@@ -68,10 +77,14 @@ export async function runAntigravityInteraction(options: AntigravityRunOptions):
 
   const ai = new GoogleGenAI({ apiKey });
 
-  let input: any = options.prompt;
+  const effectiveTextPrompt = options.instant
+    ? `Jawab langsung dengan ringkas tanpa thinking atau langkah panjang:\n\n${options.prompt}`
+    : options.prompt;
+
+  let input: any = effectiveTextPrompt;
   if (options.images && options.images.length > 0) {
     input = [
-      { type: 'text', text: options.prompt },
+      { type: 'text', text: effectiveTextPrompt },
       ...options.images.map((img) => ({
         type: 'image',
         data: img.base64,
@@ -105,14 +118,16 @@ export async function runAntigravityInteraction(options: AntigravityRunOptions):
           fullOutput += textParts.join('\n');
         }
       } else if (step.type === 'thought') {
-        const thoughtParts = (step.summary || [])
-          .filter((c: any) => c.type === 'text')
-          .map((c: any) => c.text);
-        const thoughtText = thoughtParts.join('\n');
-        stepSummaries.push({
-          type: 'thought',
-          text: thoughtText || 'Penalaran model...',
-        });
+        if (!options.instant) {
+          const thoughtParts = (step.summary || [])
+            .filter((c: any) => c.type === 'text')
+            .map((c: any) => c.text);
+          const thoughtText = thoughtParts.join('\n');
+          stepSummaries.push({
+            type: 'thought',
+            text: thoughtText || 'Penalaran model...',
+          });
+        }
       } else if (step.type === 'code_execution_call') {
         stepSummaries.push({
           type: 'code_execution',

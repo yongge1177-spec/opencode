@@ -492,7 +492,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
               };
 
               const reader = res.body.getReader();
-              let nextPlayTime = audioCtx.currentTime + 0.02;
+              let nextPlayTime = audioCtx.currentTime + 0.002;
               let leftoverByte: number | null = null;
               let streamDone = false;
               let totalSamples = 0;
@@ -540,7 +540,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                 source.buffer = audioBuf;
                 source.connect(analyser);
 
-                const startAt = Math.max(audioCtx.currentTime + 0.015, nextPlayTime);
+                const startAt = Math.max(audioCtx.currentTime + 0.002, nextPlayTime);
                 nextPlayTime = startAt + audioBuf.duration;
 
                 playbackSourcesRef.current.add(source);
@@ -1131,7 +1131,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
             </div>
 
             {/* Clean Chat Body with Living Character Always Present */}
-            <div className="flex flex-col px-4 pb-2 pt-1 min-h-[240px] max-h-[50dvh] overflow-y-auto">
+            <div className="flex flex-col px-4 pb-2 pt-1 min-h-[240px] max-h-[50dvh] overflow-y-auto overflow-x-hidden">
               {/* Living Coral-Red Pill Character (tap to talk/interrupt!) */}
               <div className="flex flex-col items-center justify-center py-2">
                 <HorusLivingFace
@@ -1226,7 +1226,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                   {messages.map((m) => (
                     <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
                       <div
-                        className={`max-w-[88%] rounded-[18px] px-3.5 py-2 text-[14px] leading-snug ${
+                        className={`min-w-0 max-w-[88%] rounded-[18px] px-3.5 py-2 text-[14px] leading-snug break-words [overflow-wrap:anywhere] ${
                           m.role === 'user'
                             ? 'bg-[#0F172A] text-white dark:bg-white dark:text-zinc-900'
                             : m.error

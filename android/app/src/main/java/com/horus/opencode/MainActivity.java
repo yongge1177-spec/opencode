@@ -14,16 +14,31 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private static boolean askedAgent;
 
-    // Tampilan app tidak diubah; cukup sekali ditawarkan untuk menyalakan ikon melayang
+    private void syncServerFromBridge() {
+        try {
+            if (getBridge() != null && getBridge().getServerUrl() != null) {
+                PhoneAgentService.syncAutoServer(this, getBridge().getServerUrl());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    // Tawarkan aktivasi ikon melayang native (murni lewat Aksesibilitas, tanpa izin "Tampil di atas aplikasi lain")
     private void offerAgent() {
-        SharedPreferences prefs = getSharedPreferences("horus-agent", MODE_PRIVATE);
-        if (askedAgent || PhoneAgentService.instance != null || prefs.getBoolean("noAsk", false)) return;
+        SharedPreferences prefs = getSharedPreferences(PhoneAgentService.PREFS_NAME, MODE_PRIVATE);
+        if (askedAgent
+                || PhoneAgentService.instance != null
+                || HorusNativePlugin.isAccessibilityEnabled(this)
+                || prefs.getBoolean("noAsk", false)) {
+            return;
+        }
         askedAgent = true;
         new AlertDialog.Builder(this)
-                .setTitle("Aktifkan Horus melayang?")
-                .setMessage("Horus bisa membaca layar dan menggerakkan HP saat kamu suruh.\n\n"
+                .setTitle("Aktifkan Horus melayang native?")
+                .setMessage("Ikon Horus sekarang tampil murni lewat Aksesibilitas — tanpa izin \"Tampil di atas aplikasi lain\".\n\n"
+                        + "Horus bisa membaca layar, mengetuk, mengetik, menggeser, screenshot, dan kontrol suara saat kamu suruh.\n\n"
                         + "Buka Aksesibilitas > Horus Agent > nyalakan.\n\n"
-                        + "Kalau tombolnya abu-abu: tekan \"Info app\", ketuk titik tiga, lalu \"Izinkan setelan terbatas\".")
+                        + "Kalau tombolnya abu-abu (Android 13+): tekan \"Info app\", ketuk titik tiga, lalu \"Izinkan setelan terbatas\".")
                 .setPositiveButton("Aksesibilitas", (d, w) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
                 .setNeutralButton("Info app", (d, w) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
                 .setNegativeButton("Jangan tanya lagi", (d, w) -> prefs.edit().putBoolean("noAsk", true).apply())
@@ -34,6 +49,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(HorusNativePlugin.class);
         super.onCreate(savedInstanceState);
+        syncServerFromBridge();
     }
 
     @Override
@@ -66,6 +82,7 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         PhoneAgentService.setAppInForeground(true);
         HorusNativePlugin.clearBackgroundNotification(this);
+        syncServerFromBridge();
         offerAgent();
     }
 }

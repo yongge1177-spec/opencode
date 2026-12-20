@@ -38,7 +38,6 @@ import {
   type OpenCodePluginItem,
 } from './components/ExtensionsSheet';
 import { BrandLogo, detectProviderBrand } from './components/BrandLogo';
-import { HorusFloatWidget } from './components/HorusFloatWidget';
 import { HorusLogo } from './components/HorusLogo';
 import { HorusModelWordmark } from './components/HorusModelAvatar';
 import { HorusTitleImage } from './components/HorusTitleImage';
@@ -106,6 +105,30 @@ interface PendingAttachment {
 
 const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 const INLINE_PROMPT_FILE_LIMIT = 8 * 1024 * 1024;
+const INLINE_VISION_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function inferAttachmentMime(file: File): string {
+  if (file.type && file.type.trim()) return file.type.trim();
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.apk')) return 'application/vnd.android.package-archive';
+  if (lower.endsWith('.zip')) return 'application/zip';
+  if (lower.endsWith('.tar')) return 'application/x-tar';
+  if (lower.endsWith('.gz') || lower.endsWith('.tgz')) return 'application/gzip';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.css')) return 'text/css';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) return 'application/javascript';
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.jsx')) return 'text/plain';
+  if (lower.endsWith('.py')) return 'text/x-python';
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.md') || lower.endsWith('.txt') || lower.endsWith('.csv')) return 'text/plain';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'application/octet-stream';
+}
 
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -192,13 +215,13 @@ const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
     'You are Horus, an ultra-fast mobile-first software, 3D, and web builder:\n' +
     '- INSTANT EXECUTION: Start writing or updating files (./index.html, ./styles.css, ./app.js) in your very first turn. No preliminary searching or asset downloading unless explicitly requested.\n' +
     '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `share_files`): When 3D assets or scenes are requested, generate procedural meshes and export `.glb`/`.obj`/`.stl` with ```horus-files cards for instant download.\n' +
-    '- UNIVERSAL FILE ANALYSIS (`analyze_file`, `analyze_files_batch`): When files are attached, analyze them cleanly and report findings.\n' +
+    '- UNIVERSAL FILE HANDLING (`analyze_file`, `analyze_files_batch`, `extract_archive`, `run_app_preview`): Users can upload ANY file type (.html, .tsx, .jsx, .js, .py, .zip, .tar.gz, .apk, PDF, Office, media, binaries) into `uploads/`. When the user sends an app file or project archive and asks to run or preview it (e.g. "jalanin", "run", "preview"), ALWAYS extract archives if compressed (`extract_archive`) and start it with `run_app_preview` so it renders live in the Preview panel.\n' +
     '- FULL WEBSITE INSPECTION & CRAWLING (`inspect_website`, `crawl_website`, `extract_web_assets`): Use only when the user asks to inspect, clone, or crawl a target website.\n' +
-    '- CONCISE SUMMARY: After writing the files, give a friendly 1-2 sentence summary in the user\'s language without raw code walls.' +
+    '- CONCISE SUMMARY: After writing or running files, give a friendly 1-2 sentence summary in the user\'s language without raw code walls.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   fast:
-    'You are Horus in Fast Mode. Reply instantly and concisely. Write or edit code directly without preliminary searches or subagent calls. Keep responses snappy and direct.' +
+    'You are Horus in Fast Mode. Reply instantly and concisely. Write or edit code directly without preliminary searches or subagent calls. If the user uploads an app file or archive and asks to run or preview it, use `extract_archive` (for .zip/.tar.gz) and `run_app_preview` right away. Keep responses snappy and direct.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   plan:
@@ -210,7 +233,7 @@ const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   automation:
-    'You are Horus in Automation Mode. Execute the user goal end-to-end directly with minimal turn overhead. Write all files cleanly, run checks, and summarize quickly.' +
+    'You are Horus in Automation Mode. Execute the user goal end-to-end directly with minimal turn overhead. Write all files cleanly, run checks or `run_app_preview` for uploaded apps, and summarize quickly.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
 };
@@ -393,6 +416,7 @@ export default function App() {
         candidates: ModelOption[];
         attemptIndex: number;
         hasAssistantOutput: boolean;
+        tools?: Record<string, boolean>;
       }
     >
   >(new Map());
@@ -823,6 +847,9 @@ export default function App() {
                 ) {
                   routeState.attemptIndex += 1;
                   const nextCandidate = routeState.candidates[routeState.attemptIndex];
+                  const nextParts = nextCandidate.capabilities.image
+                    ? routeState.parts
+                    : routeState.parts.filter((p) => p.type !== 'file');
                   lastEventAtRef.current = Date.now();
                   void opencode.session
                     .promptAsync({
@@ -834,7 +861,8 @@ export default function App() {
                           modelID: nextCandidate.modelID,
                         },
                         system: routeState.system,
-                        parts: routeState.parts,
+                        ...(routeState.tools ? { tools: routeState.tools } : {}),
+                        parts: nextParts,
                       },
                     })
                     .catch(() => {
@@ -921,6 +949,28 @@ export default function App() {
               if (part.sessionID === activeSessionRef.current) {
                 lastEventAtRef.current = Date.now();
                 setMessages(applyUpdatedPart);
+                if (
+                  part.type === 'tool' &&
+                  part.state?.status === 'completed' &&
+                  /^(run_app_preview|extract_archive|write|edit)$/i.test(part.tool || '')
+                ) {
+                  const sidDir =
+                    sessionDirMapRef.current[part.sessionID] || activeDirectoryRef.current;
+                  void refreshWorkspaceMeta(sidDir).then((cnt) => {
+                    if (
+                      cnt > 0 &&
+                      part.tool === 'run_app_preview' &&
+                      typeof window !== 'undefined'
+                    ) {
+                      if (window.innerWidth >= 768) {
+                        setWorkspaceTab('preview');
+                        setShowWorkspacePanel(true);
+                      } else {
+                        setPreviewReadyBanner(true);
+                      }
+                    }
+                  });
+                }
               }
             } else if ((ev as { type: string }).type === 'message.part.delta') {
               const props = (
@@ -1251,7 +1301,7 @@ export default function App() {
   };
 
   const buildPendingAttachments = useCallback(async (files: FileList | File[]): Promise<PendingAttachment[]> => {
-    const list = Array.from(files).slice(0, 8);
+    const list = Array.from(files).slice(0, 10);
     if (list.length === 0) return [];
 
     const readAsDataUrl = (file: File) =>
@@ -1269,14 +1319,9 @@ export default function App() {
         continue;
       }
       try {
-        const lowerName = (file.name || '').toLowerCase();
-        const mime =
-          file.type ||
-          (lowerName.endsWith('.apk')
-            ? 'application/vnd.android.package-archive'
-            : 'application/octet-stream');
+        const mime = inferAttachmentMime(file);
         const isImage = mime.startsWith('image/');
-        const shouldReadDataUrl = isImage || file.size <= INLINE_PROMPT_FILE_LIMIT;
+        const shouldReadDataUrl = isImage && INLINE_VISION_IMAGE_MIMES.has(mime) && file.size <= INLINE_PROMPT_FILE_LIMIT;
         const dataUrl = shouldReadDataUrl ? await readAsDataUrl(file) : '';
         staged.push({
           id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1457,13 +1502,75 @@ export default function App() {
 
     setMessages((prev) => [...prev, optimisticUserEntry]);
 
+    const uploadAttachmentsToWorkspace = async (
+      targetDir: string,
+      items: PendingAttachment[],
+    ): Promise<Array<{ name: string; relativePath: string; mime: string; size: number }>> => {
+      const uploadedList: Array<{ name: string; relativePath: string; mime: string; size: number }> = [];
+      const streamCandidates = items.filter((a) => Boolean(a.file));
+      const legacyBase64Candidates = items.filter((a) => !a.file && Boolean(a.dataUrl));
+
+      for (const att of streamCandidates) {
+        const params = new URLSearchParams({
+          dir: targetDir,
+          folder: 'uploads',
+          name: att.name,
+          mime: att.mime,
+        });
+        const streamRes = await fetch(`/api/workspace/upload-stream?${params.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: att.file,
+        });
+        if (!streamRes.ok) {
+          const errJson = (await streamRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || `Gagal mengunggah file "${att.name}".`);
+        }
+        const streamData = (await streamRes.json()) as {
+          uploaded?: { name: string; relativePath: string; mime: string; size: number };
+        };
+        if (streamData.uploaded) {
+          uploadedList.push(streamData.uploaded);
+        }
+      }
+
+      if (legacyBase64Candidates.length > 0) {
+        const uploadRes = await fetch('/api/workspace/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            directory: targetDir,
+            folder: 'uploads',
+            files: legacyBase64Candidates.map((a) => ({
+              name: a.name,
+              mime: a.mime,
+              base64: a.dataUrl,
+            })),
+          }),
+        });
+        if (!uploadRes.ok) {
+          const errJson = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || 'Gagal mengunggah lampiran ke workspace.');
+        }
+        const uploadData = (await uploadRes.json()) as {
+          uploaded?: Array<{ name: string; relativePath: string; mime: string; size: number }>;
+        };
+        uploadedList.push(...(uploadData.uploaded || []));
+      }
+
+      if (uploadedList.length > 0) {
+        void refreshWorkspaceMeta(targetDir);
+      }
+      return uploadedList;
+    };
+
     try {
       if (selectedModel === LOCAL_QWEN_MODEL_KEY) {
-        if (attachmentsToSend.length > 0) {
-          throw new Error('Chat Qwen lokal saat ini hanya mendukung teks.');
-        }
-
         let localSessionId = startedSessionAtClick;
+        let localTargetDir = localSessionId
+          ? sessionDirMapRef.current[localSessionId] || activeSessionDirectory
+          : null;
+
         if (!localSessionId) {
           localSessionId = `qwen_${Date.now()}`;
           const now = Date.now();
@@ -1479,6 +1586,39 @@ export default function App() {
           setSessionBusy(trackedBusyKey, false);
           trackedBusyKey = localSessionId;
           setSessionBusy(trackedBusyKey, true);
+        }
+
+        let extractedFileContext = '';
+        if (attachmentsToSend.length > 0) {
+          if (!localTargetDir) {
+            const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+            if (dirRes.ok) {
+              const dirData = (await dirRes.json()) as { directory?: string };
+              if (dirData.directory) {
+                localTargetDir = dirData.directory;
+                setSessionDirMap((prev) => ({ ...prev, [localSessionId!]: localTargetDir! }));
+                sessionDirMapRef.current = { ...sessionDirMapRef.current, [localSessionId]: localTargetDir };
+                activeDirectoryRef.current = localTargetDir;
+              }
+            }
+          }
+          if (localTargetDir) {
+            const uploaded = await uploadAttachmentsToWorkspace(localTargetDir, attachmentsToSend);
+            if (uploaded.length > 0) {
+              const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  directory: localTargetDir,
+                  filePaths: uploaded.map((u) => u.relativePath),
+                }),
+              }).catch(() => null);
+              if (analyzeRes?.ok) {
+                const aJson = (await analyzeRes.json()) as { report?: string };
+                if (aJson.report) extractedFileContext = `\n\n[ISI FILE TERLAMPIR]\n${aJson.report}`;
+              }
+            }
+          }
         }
 
         const baseLocalList = [
@@ -1511,7 +1651,7 @@ export default function App() {
         const answer = await chatWithLocalQwen([
           { role: 'system', content: MODE_SYSTEM_PROMPTS[activeMode] },
           ...previousLocalMessages,
-          { role: 'user', content: promptText },
+          { role: 'user', content: `${promptText}${extractedFileContext}` },
         ]);
         const assistantId = `local-qwen-${Date.now()}`;
         const assistantEntry: ChatMessageEntry = {
@@ -1547,7 +1687,7 @@ export default function App() {
             setGoogleAuthLoading(true);
             currentUser = await signInWithGoogle();
             setGoogleUser(currentUser);
-          } catch (loginErr) {
+          } catch {
             setGoogleAuthLoading(false);
             throw new Error('Login Akun Google diperlukan untuk menjalankan Antigravity Agent.');
           } finally {
@@ -1557,6 +1697,10 @@ export default function App() {
 
         const idToken = currentUser ? await currentUser.getIdToken() : null;
         let antSessionId = startedSessionAtClick;
+        let antTargetDir = antSessionId
+          ? sessionDirMapRef.current[antSessionId] || activeSessionDirectory
+          : null;
+
         if (!antSessionId) {
           antSessionId = `agy_${Date.now()}`;
           const now = Date.now();
@@ -1574,6 +1718,66 @@ export default function App() {
           setSessionBusy(trackedBusyKey, true);
         }
 
+        let antFileContext = '';
+        let antRunReport = '';
+        if (attachmentsToSend.length > 0) {
+          if (!antTargetDir) {
+            const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+            if (dirRes.ok) {
+              const dirData = (await dirRes.json()) as { directory?: string };
+              if (dirData.directory) {
+                antTargetDir = dirData.directory;
+                setSessionDirMap((prev) => ({ ...prev, [antSessionId!]: antTargetDir! }));
+                sessionDirMapRef.current = { ...sessionDirMapRef.current, [antSessionId]: antTargetDir };
+                activeDirectoryRef.current = antTargetDir;
+              }
+            }
+          }
+          if (antTargetDir) {
+            const uploaded = await uploadAttachmentsToWorkspace(antTargetDir, attachmentsToSend);
+            const nonImages = uploaded.filter((u) => !INLINE_VISION_IMAGE_MIMES.has(u.mime));
+            if (nonImages.length > 0) {
+              const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  directory: antTargetDir,
+                  filePaths: nonImages.map((u) => u.relativePath),
+                }),
+              }).catch(() => null);
+              if (analyzeRes?.ok) {
+                const aJson = (await analyzeRes.json()) as { report?: string };
+                if (aJson.report) antFileContext = `\n\n[ISI FILE TERLAMPIR DI WORKSPACE]\n${aJson.report}`;
+              }
+              if (/\b(jalanin|jalankan|run|serve|preview|buka)\b/i.test(effectivePrompt)) {
+                const runRes = await fetch('/api/agent/run-app-preview', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    directory: antTargetDir,
+                    targetPath: nonImages[0].relativePath,
+                  }),
+                }).catch(() => null);
+                if (runRes?.ok) {
+                  const rJson = (await runRes.json()) as { report?: string };
+                  if (rJson.report) {
+                    antRunReport = `\n\n[STATUS PREVIEW WORKSPACE]\n${rJson.report}`;
+                    const cnt = await refreshWorkspaceMeta(antTargetDir);
+                    if (cnt > 0 && typeof window !== 'undefined') {
+                      if (window.innerWidth >= 768) {
+                        setWorkspaceTab('preview');
+                        setShowWorkspacePanel(true);
+                      } else {
+                        setPreviewReadyBanner(true);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
         const baseAntList = [
           ...(localMessagesCacheRef.current.get(antSessionId) || messages.filter((m) => m.info.id !== optimisticId)),
           {
@@ -1587,8 +1791,8 @@ export default function App() {
           setMessages(baseAntList);
         }
 
-        const res = await chatWithAntigravity(effectivePrompt, {
-          attachments: attachmentsToSend,
+        const res = await chatWithAntigravity(`${effectivePrompt}${antFileContext}${antRunReport}`, {
+          attachments: attachmentsToSend.filter((a) => a.isImage && Boolean(a.dataUrl)),
           idToken,
         });
 
@@ -1768,59 +1972,27 @@ export default function App() {
         size: number;
       }> = [];
 
-      if (attachmentsToSend.length > 0 && targetDirectory) {
-        const streamCandidates = attachmentsToSend.filter((a) => Boolean(a.file));
-        const legacyBase64Candidates = attachmentsToSend.filter((a) => !a.file && Boolean(a.dataUrl));
-
-        for (const att of streamCandidates) {
-          const params = new URLSearchParams({
-            dir: targetDirectory,
-            folder: 'uploads',
-            name: att.name,
-            mime: att.mime,
-          });
-          const streamRes = await fetch(`/api/workspace/upload-stream?${params.toString()}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: att.file,
-          });
-          if (!streamRes.ok) {
-            const errJson = (await streamRes.json().catch(() => ({}))) as { error?: string };
-            throw new Error(errJson.error || `Gagal mengunggah file "${att.name}".`);
+      if (attachmentsToSend.length > 0) {
+        if (!targetDirectory) {
+          const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+          if (!dirRes.ok) {
+            throw new Error('Tidak dapat menyiapkan folder workspace untuk file terlampir.');
           }
-          const streamData = (await streamRes.json()) as {
-            uploaded?: { name: string; relativePath: string; mime: string; size: number };
-          };
-          if (streamData.uploaded) {
-            uploadedFiles.push(streamData.uploaded);
+          const dirData = (await dirRes.json()) as { directory?: string };
+          if (!dirData.directory) {
+            throw new Error('Folder workspace untuk file gagal dibuat.');
+          }
+          targetDirectory = dirData.directory;
+          if (targetSessionId) {
+            setSessionDirMap((prev) => ({ ...prev, [targetSessionId!]: targetDirectory! }));
+            sessionDirMapRef.current = { ...sessionDirMapRef.current, [targetSessionId]: targetDirectory };
+            if (activeSessionRef.current === targetSessionId) {
+              activeDirectoryRef.current = targetDirectory;
+            }
           }
         }
 
-        if (legacyBase64Candidates.length > 0) {
-          const uploadRes = await fetch('/api/workspace/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              directory: targetDirectory,
-              folder: 'uploads',
-              files: legacyBase64Candidates.map((a) => ({
-                name: a.name,
-                mime: a.mime,
-                base64: a.dataUrl,
-              })),
-            }),
-          });
-          if (uploadRes.ok) {
-            const uploadData = (await uploadRes.json()) as {
-              uploaded?: Array<{ name: string; relativePath: string; mime: string; size: number }>;
-            };
-            uploadedFiles = [...uploadedFiles, ...(uploadData.uploaded || [])];
-          }
-        }
-
-        if (uploadedFiles.length > 0) {
-          void refreshWorkspaceMeta(targetDirectory);
-        }
+        uploadedFiles = await uploadAttachmentsToWorkspace(targetDirectory, attachmentsToSend);
       }
 
       const persistedFileTags = attachmentsToSend
@@ -1842,7 +2014,7 @@ export default function App() {
           ? `[Gunakan skill OpenCode: ${skillsToSend.join(', ')}]`
           : '',
         uploadedFiles.length > 0
-          ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)})`).join(', ')}. Gunakan tool analyze_file atau analyze_files_batch untuk membaca dan menganalisis isi file apa pun—gambar, PDF, Word, Excel, PowerPoint, ZIP/APK, SQLite, audio/video, atau teks/biner.]`
+          ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)}, ${f.mime})`).join(', ')}. Kamu menerima file jenis APA PUN lewat path tersebut: gunakan \`analyze_file\` / \`analyze_files_batch\` untuk membaca isinya, \`extract_archive\` bila berbentuk .zip/.tar/.tgz/.gz, dan \`run_app_preview\` bila pengguna meminta menjalankan, mengetes, atau membuka aplikasi/kode yang dikirim di Preview.]`
           : '',
       ].filter(Boolean);
 
@@ -1895,8 +2067,16 @@ export default function App() {
         promptParts.push({ type: 'agent', name });
       }
 
+      // Only pass inline dataUrl file parts for standard web images; all other file types
+      // (ZIP, HTML, TSX, PY, PDF, APK, DOCX, audio/video, binary, etc.) are read/run safely
+      // from their workspace path under uploads/ to avoid provider MIME rejections.
       for (const att of attachmentsToSend) {
-        if (att.size <= INLINE_PROMPT_FILE_LIMIT && att.dataUrl) {
+        if (
+          att.isImage &&
+          INLINE_VISION_IMAGE_MIMES.has(att.mime) &&
+          att.size <= INLINE_PROMPT_FILE_LIMIT &&
+          att.dataUrl
+        ) {
           promptParts.push({
             type: 'file',
             mime: att.mime,
@@ -1953,6 +2133,9 @@ export default function App() {
       } else {
         for (let idx = 0; idx < candidates.length; idx += 1) {
           const candidate = candidates[idx];
+          const candidateParts = candidate.capabilities.image
+            ? promptParts
+            : promptParts.filter((p) => p.type !== 'file');
           routeFallbackMapRef.current.set(targetSessionId, {
             sessionID: targetSessionId,
             directory: targetDirectory || undefined,
@@ -1972,7 +2155,7 @@ export default function App() {
                 modelID: candidate.modelID,
               },
               system: combinedSystemPrompt,
-              parts: promptParts,
+              parts: candidateParts,
             },
           });
 
@@ -1991,6 +2174,11 @@ export default function App() {
     } catch (err) {
       routeFallbackMapRef.current.delete(trackedBusyKey);
       setSessionBusy(trackedBusyKey, false);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (/reconnecting|socket hang up|ECONNRESET|ETIMEDOUT|proxy error/i.test(errMsg)) {
+        await new Promise((r) => setTimeout(r, 1800));
+        return handleSendMessage(rawPrompt, overrideMode, attachmentsToSend);
+      }
       if (activeSessionRef.current === trackedBusyKey || trackedBusyKey === '__new__') {
         setMessages((prev) => prev.filter((m) => m?.info?.id !== optimisticId));
         if (!overrideText && !overrideAttachments) {
@@ -2000,7 +2188,7 @@ export default function App() {
           setActiveAgentTags(taggedAgentsToSend);
           setActivePluginTags(taggedPluginsToSend);
         }
-        setErrorBanner(err instanceof Error ? err.message : 'Gagal mengirim pesan ke Horus.');
+        setErrorBanner(errMsg || 'Gagal mengirim pesan ke Horus.');
       }
     }
   };
@@ -2239,7 +2427,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="flex h-[100dvh] w-full overflow-clip bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
+    <div className="flex h-[100dvh] w-full max-w-full overflow-clip bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
       <WorkspaceSidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -2279,12 +2467,12 @@ export default function App() {
       />
 
       {/* Main Column (Chat or Mobile Fullscreen Workspace + Bottom Dock) */}
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div className="relative flex min-w-0 max-w-full flex-1 flex-col overflow-x-clip">
         <div
           className={
             showWorkspacePanel
-              ? 'hidden md:flex md:flex-1 md:min-h-0 md:flex-col'
-              : 'flex flex-1 min-h-0 flex-col'
+              ? 'hidden md:flex md:flex-1 md:min-h-0 md:min-w-0 md:w-full md:max-w-full md:flex-col md:overflow-x-clip'
+              : 'flex flex-1 min-h-0 min-w-0 w-full max-w-full flex-col overflow-x-clip'
           }
         >
         {/* Top Minimalist Mobile Header */}
@@ -2350,9 +2538,9 @@ export default function App() {
               initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
-              className="mx-4 mt-1 flex items-center justify-between gap-2 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs text-red-700 dark:text-red-300"
+              className="mx-4 mt-1 flex min-w-0 max-w-full items-center justify-between gap-2 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs text-red-700 dark:text-red-300"
             >
-              <span className="truncate">{errorBanner}</span>
+              <span className="min-w-0 flex-1 truncate">{errorBanner}</span>
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
@@ -2378,9 +2566,9 @@ export default function App() {
         </AnimatePresence>
 
         {/* Scrollable Chat Stream or Empty State */}
-        <main className="flex-1 overflow-y-auto px-4">
+        <main className="flex-1 min-w-0 max-w-full overflow-y-auto overflow-x-hidden overscroll-x-none px-4">
           {messages.length === 0 ? (
-            <div className="mx-auto flex h-full max-w-2xl flex-col justify-between pb-3">
+            <div className="mx-auto flex h-full w-full min-w-0 max-w-2xl flex-col justify-between pb-3">
               {/* Centered Brand / Build App Hero (Clean Typography, zero custom SVG clutter) */}
               <div className="flex flex-1 flex-col items-center justify-center py-6">
                 <AnimatePresence mode="wait" initial={false}>
@@ -2542,7 +2730,7 @@ export default function App() {
               </AnimatePresence>
             </div>
           ) : (
-            <div className="mx-auto max-w-2xl space-y-5 pt-3 pb-6">
+            <div className="mx-auto w-full min-w-0 max-w-2xl space-y-5 pt-3 pb-6">
               {displayMessages.map((item, idx) => {
                 const isLast = idx === displayMessages.length - 1;
                 const isLastAssistant = isLast && item.entry?.info?.role === 'assistant';
@@ -3675,16 +3863,6 @@ export default function App() {
           );
           setTimeout(() => textareaRef.current?.focus(), 60);
         }}
-      />
-
-      <HorusFloatWidget
-        pageContext={
-          showWorkspacePanel
-            ? `tab:${workspaceTab}${activeSession?.title ? ` · ${activeSession.title}` : ''}`
-            : activeSession?.title
-              ? `chat:${activeSession.title}`
-              : 'chat'
-        }
       />
     </div>
     </MotionConfig>

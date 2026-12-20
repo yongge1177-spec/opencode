@@ -156,7 +156,7 @@ export function ChatImageGallery({
   };
 
   return (
-    <div className="my-2.5 space-y-2">
+    <div className="my-2.5 min-w-0 max-w-full space-y-2">
       {hintTitle && (
         <p className="font-display text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
           {hintTitle}
@@ -184,7 +184,7 @@ export function ChatImageGallery({
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.18, delay: Math.min(idx * 0.04, 0.2) }}
-              className="flex flex-col gap-1.5"
+              className="flex min-w-0 flex-col gap-1.5"
             >
               {isFailed ? (
                 <a

@@ -774,6 +774,7 @@ export interface AntigravityGenerateInput {
   temperature?: number;
   maxOutputTokens?: number;
   googleSearch?: boolean;
+  disableThinking?: boolean;
   timeoutMs?: number;
 }
 
@@ -835,6 +836,9 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
         };
         if (input.maxOutputTokens) generationConfig.maxOutputTokens = input.maxOutputTokens;
         if (input.jsonMode) generationConfig.responseMimeType = 'application/json';
+        if (input.disableThinking && model.includes('2.5-flash')) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
 
         const innerRequest: Record<string, unknown> = {
           contents: input.contents,

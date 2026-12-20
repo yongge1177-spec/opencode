@@ -20,6 +20,7 @@ import {
   MessageCircle,
   Minimize2,
   RefreshCw,
+  Server,
   Smartphone,
   Sparkles,
   Monitor,
@@ -33,6 +34,7 @@ import { ProvidersTab } from './ProvidersTab';
 import { VirtualPcTab } from './VirtualPcTab';
 import { WhatsAppAdminTab } from './WhatsAppAdminTab';
 import { WhatsAppLinkTab } from './WhatsAppLinkTab';
+import { ApiStudioTab } from './ApiStudioTab';
 import {
   buildPreviewDocument,
   downloadArtifactsAsZip,
@@ -56,7 +58,8 @@ export type WorkspaceTab =
   | 'whatsapp'
   | 'wa-admin'
   | 'wa-tools'
-  | 'dashboard';
+  | 'dashboard'
+  | 'api-studio';
 
 interface WorkspacePanelProps {
   activeTab: WorkspaceTab;
@@ -168,10 +171,13 @@ export function WorkspacePanel({
     try {
       const res = await fetch(`/api/workspace/html-files?dir=${encodeURIComponent(sessionDirectory)}`);
       if (!res.ok) return;
-      const data = (await res.json()) as { files?: string[] };
+      const data = (await res.json()) as { files?: string[]; activePreview?: string | null };
       const list = data.files || [];
       setWorkspaceHtmlFiles(list);
       setSelectedHtmlFile((prev) => {
+        if (data.activePreview && list.includes(data.activePreview)) {
+          return data.activePreview;
+        }
         if (prev && list.includes(prev)) return prev;
         if (list.length === 0) return '';
         const indexFirst = list.find((f) => f === 'index.html' || f.endsWith('/index.html'));
@@ -345,6 +351,7 @@ export function WorkspacePanel({
     { id: 'dashboard', label: 'Dashboard', icon: ClipboardList },
     { id: 'providers', label: 'Providers', icon: Cpu },
     { id: 'virtual-pc', label: 'Virtual PC', icon: Monitor },
+    { id: 'api-studio', label: 'Server Studio', icon: Server },
   ];
 
   const parentDir = currentDir.includes('/') ? currentDir.split('/').slice(0, -1).join('/') || '.' : '.';
@@ -358,11 +365,11 @@ export function WorkspacePanel({
     (previewSource === 'workspace' && Boolean(selectedHtmlFile) && Boolean(previewDirKey));
 
   return (
-    <div className="flex h-full flex-col bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
+    <div className="flex h-full w-full min-w-0 max-w-full flex-col overflow-x-hidden bg-white dark:bg-[#0B0F17] text-zinc-900 dark:text-zinc-100">
       {/* Header + Tabs (hidden on mobile fullscreen preview to maximize viewport) */}
       {!(isMobileFullscreen && activeTab === 'preview') && (
-        <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex min-w-0 items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-zinc-800 px-3.5 py-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar">
             {visibleTabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -419,7 +426,7 @@ export function WorkspacePanel({
       )}
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-hidden flex flex-col">
+      <div className="min-w-0 flex-1 overflow-hidden flex flex-col">
         <AnimatePresence mode="wait" initial={false}>
         {activeTab === 'preview' && (
           <motion.div
@@ -484,7 +491,11 @@ export function WorkspacePanel({
                     >
                       {workspaceHtmlFiles.map((f) => (
                         <option key={f} value={f}>
-                          {f === '__horus_app_preview__.html' ? 'React App' : f}
+                          {f === '__horus_runtime_preview__.html'
+                            ? 'Live App'
+                            : f === '__horus_app_preview__.html'
+                              ? 'React App'
+                              : f}
                         </option>
                       ))}
                     </select>
@@ -561,8 +572,12 @@ export function WorkspacePanel({
                   <iframe
                     key={`ws-${previewDirKey}-${selectedHtmlFile}-${previewNonce}`}
                     title={selectedHtmlFile}
-                    src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
-                    sandbox="allow-scripts allow-same-origin allow-forms"
+                    src={
+                      selectedHtmlFile === '__horus_runtime_preview__.html'
+                        ? `/api/workspace/app-proxy/${encodeURIComponent(previewDirKey)}/?v=${previewNonce}`
+                        : `/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`
+                    }
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
                     className={
                       isMobileFullscreen && previewViewport === 'mobile'
                         ? 'h-full w-full border-0 bg-white'
@@ -611,8 +626,12 @@ export function WorkspacePanel({
                     ) : previewSource === 'workspace' && selectedHtmlFile && previewDirKey ? (
                       <iframe
                         title={selectedHtmlFile}
-                        src={`/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`}
-                        sandbox="allow-scripts allow-same-origin allow-forms"
+                        src={
+                          selectedHtmlFile === '__horus_runtime_preview__.html'
+                            ? `/api/workspace/app-proxy/${encodeURIComponent(previewDirKey)}/?v=${previewNonce}`
+                            : `/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewNonce}`
+                        }
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
                         className="h-full w-full border-0 bg-white block"
                       />
                     ) : null}
@@ -1038,6 +1057,22 @@ export function WorkspacePanel({
             <ProjectDashboardTab
               googleUser={googleUser}
               onOpenWhatsApp={() => onTabChange('whatsapp')}
+            />
+          </motion.div>
+        )}
+
+        {activeTab === 'api-studio' && (
+          <motion.div
+            key="ws-tab-api-studio"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex-1 overflow-y-auto flex flex-col"
+          >
+            <ApiStudioTab
+              previewDirKey={previewDirKey}
+              sessionDirectory={sessionDirectory}
             />
           </motion.div>
         )}

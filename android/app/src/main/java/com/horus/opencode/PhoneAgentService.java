@@ -2,12 +2,15 @@ package com.horus.opencode;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -35,18 +38,26 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Agent Horus yang membaca layar dan menggerakkan HP.
- * Tugas hanya bisa dimulai dari ikon melayang di HP ini; server cuma menjawab "langkah berikutnya".
+ * Agent Horus native berbasis AccessibilityService (tanpa izin SYSTEM_ALERT_WINDOW).
+ * Menampilkan ikon melayang lewat TYPE_ACCESSIBILITY_OVERLAY, membaca isi layar,
+ * mengambil screenshot (API 30+), dan menjalankan gestur/ketikan dengan aturan pengaman lokal.
  */
 public class PhoneAgentService extends AccessibilityService {
     static final String DEFAULT_SERVER = "https://horus-1.ai.studio";
-    private static final int MAX_STEPS = 80;
+    static final String PREFS_NAME = "horus-agent";
+    private static final int MAX_STEPS = 60;
+    private static final int MAX_NODES = 120;
+    private static final int MAX_SCREEN_CHARS = 4500;
+    private static final int MAX_DEPTH = 28;
+    private static final int MAX_VISITED = 450;
 
     static volatile PhoneAgentService instance;
 
@@ -61,36 +72,47 @@ public class PhoneAgentService extends AccessibilityService {
     private volatile String otp; // kode OTP hanya disimpan di HP, tidak pernah dikirim ke server
     private boolean otpApproved;
     private String lastScreen = "";
+    private volatile String activePackage = "";
 
     private static volatile boolean appInForeground;
-    private WebFloat webFloat;
 
     static void setAppInForeground(boolean foreground) {
         appInForeground = foreground;
         PhoneAgentService svc = instance;
         if (svc != null && svc.overlay != null) {
-            svc.main.post(() -> {
-                svc.overlay.setHidden(foreground);
-                if (svc.webFloat != null) svc.webFloat.setHidden(foreground);
-            });
+            svc.main.post(() -> svc.overlay.setHidden(foreground));
         }
     }
 
     @Override
     public void onServiceConnected() {
         instance = this;
+        if (overlay != null) overlay.destroy();
         overlay = new AgentOverlay(this);
-        // Ikon melayang di luar app = widget Horus terbaru (dimuat dari server), bukan ikon native lama.
-        webFloat = new WebFloat(this, (android.view.WindowManager) getSystemService(WINDOW_SERVICE), getResources().getDisplayMetrics().density);
-        webFloat.show();
+        overlay.showBubble();
         if (appInForeground) {
             overlay.setHidden(true);
-            webFloat.setHidden(true);
         }
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) {}
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getPackageName() != null) {
+            String pkg = event.getPackageName().toString();
+            if (!pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui")) {
+                activePackage = pkg;
+            }
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (overlay != null) {
+            main.post(() -> overlay.onScreenChanged());
+        }
+    }
 
     @Override
     public void onInterrupt() {}
@@ -98,14 +120,51 @@ public class PhoneAgentService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         stopTask();
-        if (overlay != null) overlay.destroy();
-        if (webFloat != null) webFloat.destroy();
+        if (overlay != null) {
+            overlay.destroy();
+            overlay = null;
+        }
+        synchronized (nodes) {
+            nodes.clear();
+        }
         instance = null;
         return super.onUnbind(intent);
     }
 
+    @Override
+    public void onDestroy() {
+        stopTask();
+        if (overlay != null) {
+            overlay.destroy();
+            overlay = null;
+        }
+        instance = null;
+        super.onDestroy();
+    }
+
     private SharedPreferences prefs() {
-        return getSharedPreferences("horus-agent", Context.MODE_PRIVATE);
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    String clientId() {
+        String id = prefs().getString("client_id", "");
+        if (id.isEmpty()) {
+            id = "apk-" + UUID.randomUUID().toString();
+            prefs().edit().putString("client_id", id).apply();
+        }
+        return id;
+    }
+
+    int getBubbleX(int fallback) {
+        return prefs().getInt("bubble_x", fallback);
+    }
+
+    int getBubbleY(int fallback) {
+        return prefs().getInt("bubble_y", fallback);
+    }
+
+    void saveBubblePosition(int x, int y) {
+        prefs().edit().putInt("bubble_x", x).putInt("bubble_y", y).apply();
     }
 
     boolean isControlEnabled() {
@@ -124,7 +183,6 @@ public class PhoneAgentService extends AccessibilityService {
         prefs().edit().putString("gemini_key", key == null ? "" : key.trim()).apply();
     }
 
-    /** Hanya 4 huruf terakhir yang ditampilkan. */
     String maskedKey() {
         String k = geminiKey();
         return k.length() < 8 ? "" : "••••" + k.substring(k.length() - 4);
@@ -145,6 +203,7 @@ public class PhoneAgentService extends AccessibilityService {
                 c.setReadTimeout(25000);
                 c.setRequestMethod("POST");
                 c.setRequestProperty("x-gemini-key", key);
+                c.setRequestProperty("x-horus-client", clientId());
                 c.setFixedLengthStreamingMode(0);
                 c.setDoOutput(true);
                 c.getOutputStream().close();
@@ -182,19 +241,15 @@ public class PhoneAgentService extends AccessibilityService {
     }
 
     String modelLabel() {
-        switch (model()) {
-            case "gemini-flash": return "Gemini Flash";
-            case "gemini-pro": return "Gemini Pro";
-            case "opencode-free": return "Model gratis";
-            default: return "Otomatis";
-        }
+        String m = model();
+        if ("smart".equals(m) || "gemini-pro".equals(m)) return "Seimbang";
+        return "Hemat & Cepat";
     }
 
     interface ModelsCallback {
         void done(JSONArray options);
     }
 
-    /** Ambil daftar model dari server (yang belum aktif ditandai). */
     void fetchModels(ModelsCallback callback) {
         new Thread(() -> {
             JSONArray list = null;
@@ -202,6 +257,7 @@ public class PhoneAgentService extends AccessibilityService {
                 HttpURLConnection c = (HttpURLConnection) new URL(server() + "/api/phone/models").openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
+                c.setRequestProperty("x-horus-client", clientId());
                 if (!geminiKey().isEmpty()) c.setRequestProperty("x-gemini-key", geminiKey());
                 if (c.getResponseCode() == 200) {
                     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -221,19 +277,38 @@ public class PhoneAgentService extends AccessibilityService {
     }
 
     String server() {
-        return prefs().getString("server", DEFAULT_SERVER);
+        String custom = prefs().getString("server", "");
+        if (custom != null && !custom.trim().isEmpty()) return custom.trim().replaceAll("/+$", "");
+        String synced = prefs().getString("server_auto", "");
+        if (synced != null && !synced.trim().isEmpty()) return synced.trim().replaceAll("/+$", "");
+        return DEFAULT_SERVER;
     }
 
     void setServer(String url) {
-        prefs().edit().putString("server", url.replaceAll("/+$", "")).apply();
-        if (webFloat != null) main.post(webFloat::reload);
+        String clean = url == null ? "" : url.trim().replaceAll("/+$", "");
+        prefs().edit().putString("server", clean).apply();
+    }
+
+    static void syncAutoServer(Context context, String url) {
+        if (context == null || url == null) return;
+        String clean = url.trim().replaceAll("/+$", "");
+        if (!(clean.startsWith("https://") || clean.startsWith("http://"))) return;
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("server_auto", clean)
+                .apply();
     }
 
     boolean isWorking() {
         return working;
     }
 
-    private static final String[] DONE_LINES = {"Beres, sudah kukerjain.", "Sip, udah selesai ya.", "Oke, udah beres nih.", "Done, udah kuurus."};
+    private static final String[] DONE_LINES = {
+            "Beres, sudah kukerjain.",
+            "Sip, udah selesai ya.",
+            "Oke, udah beres nih.",
+            "Done, udah kuurus."
+    };
 
     static String pick(String[] lines) {
         return lines[(int) (Math.random() * lines.length)];
@@ -243,17 +318,53 @@ public class PhoneAgentService extends AccessibilityService {
         return waitingReply;
     }
 
+    void openChatOverlay() {
+        if (overlay != null) main.post(() -> overlay.openChat());
+    }
+
+    void openVoiceOverlay() {
+        if (overlay != null) main.post(() -> overlay.openVoice());
+    }
+
+    void openMainApp() {
+        try {
+            Intent launch = new Intent(this, MainActivity.class);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(launch);
+        } catch (Exception e) {
+            if (overlay != null) overlay.flash("Tidak bisa membuka Horus");
+        }
+    }
+
+    void runGlobalQuickAction(int action) {
+        boolean ok = performGlobalAction(action);
+        if (!ok && overlay != null) overlay.flash("Aksi gagal dijalankan");
+    }
+
+    /** 1-tap baca & ringkas layar saat ini tanpa harus mengetik. */
+    void readScreenSummary() {
+        if (working) {
+            openChatOverlay();
+            return;
+        }
+        String prompt = "Baca dan ringkas isi layar HP saat ini secara singkat, jelas, dan langsung ke inti dalam bahasa Indonesia. Jangan menyentuh atau menekan apa pun.";
+        if (overlay != null) {
+            overlay.addMessage(true, "Baca layar ini");
+        }
+        startTask(prompt, false);
+    }
+
     /** Hanya untuk uji di emulator. */
     void debugVoice(String what) {
         if (overlay != null) overlay.debugVoice(what);
     }
 
-    /** Dipanggil dari kolom chat: perintah baru, atau jawaban untuk pertanyaan agent. */
+    /** Dipanggil dari kolom chat atau mode suara: perintah baru, atau jawaban pertanyaan agent. */
     void submit(String text) {
         if (waitingReply) {
             replies.offer(text);
         } else if (!working) {
-            startTask(text);
+            startTask(text, true);
         }
     }
 
@@ -263,61 +374,98 @@ public class PhoneAgentService extends AccessibilityService {
         waitingReply = false;
         otp = null;
         replies.offer("\u0000");
-        pendingConfirm.offer(Boolean.FALSE);
-        uiWorking(false, "");
+        if (overlay != null) {
+            overlay.setWorking(false, "");
+            overlay.endSteps();
+        }
     }
 
     void startTask(String task) {
+        startTask(task, true);
+    }
+
+    void startTask(String task, boolean allowControl) {
         final int mine = ++run;
         working = true;
-        // perintah dari pemilik = izin untuk bergerak; tombol Gerak hanya rem darurat
-        setControlEnabled(true);
+        if (allowControl) {
+            // perintah dari pemilik = izin bergerak; tombol Gerak berfungsi sebagai rem darurat
+            setControlEnabled(true);
+        }
+        final boolean taskControl = allowControl && isControlEnabled();
         otp = null;
         otpApproved = false;
         replies.clear();
-        uiWorking(true, "Membaca layar…");
-        new Thread(() -> loop(task, mine), "horus-agent").start();
+        if (overlay != null) {
+            overlay.setWorking(true, taskControl ? "Membaca layar…" : "Menganalisis layar…");
+        }
+        new Thread(() -> loop(task, mine, taskControl), "horus-agent").start();
     }
 
     // ---------- loop utama ----------
-    private void loop(String task, int mine) {
+    private void loop(String task, int mine, boolean allowControl) {
         List<String> history = new ArrayList<>(memory);
         String finalText = null;
         try {
-            sleep(700); // tunggu panel chat tertutup
+            sleep(450); // tunggu panel chat tertutup supaya layar aplikasi asli terbaca
             int failures = 0;
             String prevScreen = null;
             int sameScreen = 0;
             String prevName = "";
             for (int step = 1; step <= MAX_STEPS && mine == run; step++) {
                 String screen = readScreen();
+                if ("(layar tidak terbaca)".equals(screen)) {
+                    sleep(320);
+                    screen = readScreen();
+                }
                 lastScreen = screen;
-                // Hemat: layar tidak berubah berkali-kali (selain menunggu) = macet, berhenti saja.
-                if (screen.equals(prevScreen) && !prevName.equals("wait")) sameScreen++; else sameScreen = 0;
-                prevScreen = screen;
+                boolean controlNow = allowControl && isControlEnabled();
+
+                if ("(layar tidak terbaca)".equals(screen) && !controlNow) {
+                    finalText = "Layar belum bisa dibaca sekarang. Coba pastikan aplikasi sudah terbuka penuh lalu ulangi ya.";
+                    break;
+                }
+
+                // Hemat & cegah macet: layar tidak berubah berulang kali (selain menunggu)
+                String signature = activePackage + "|" + screen;
+                if (signature.equals(prevScreen) && !prevName.equals("wait")) sameScreen++;
+                else sameScreen = 0;
+                prevScreen = signature;
                 if (sameScreen >= 4) {
                     finalText = "Layar tidak berubah setelah beberapa langkah, jadi aku berhenti dulu. Coba perintah yang lebih jelas atau kirim \"lanjut\".";
                     break;
                 }
+
+                if (overlay != null && mine == run) {
+                    String thinkingLabel = controlNow ? "Berpikir…" : "Meringkas layar…";
+                    main.post(() -> {
+                        if (mine == run && overlay != null) overlay.setWorking(true, thinkingLabel);
+                    });
+                }
+
                 JSONObject body = new JSONObject();
                 body.put("task", task);
                 body.put("screen", screen);
-                body.put("control", isControlEnabled());
+                body.put("control", controlNow);
                 body.put("step", step);
                 body.put("otpReady", otp != null);
                 body.put("model", model());
-                if (step == 1) body.put("apps", new JSONArray(installedApps()));
-                body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - 25), history.size())));
+                if (step == 1 && controlNow) body.put("apps", new JSONArray(installedApps()));
+                body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - 18), history.size())));
 
                 JSONObject action;
                 try {
-                    action = post(server() + "/api/phone/step", body, "");
+                    action = post(server() + "/api/phone/step", body, "", clientId());
                     failures = 0;
                 } catch (Exception e) {
-                    if (++failures >= 4) throw e;
-                    step(mine, "Koneksi tersendat, mencoba lagi…", "");
+                    String msg = e.getMessage() == null ? "" : e.getMessage();
+                    // Jangan retry kalau limit kuota (429) atau error 400
+                    if (msg.contains("429") || msg.contains("Limit pemakaian") || msg.contains("400")) {
+                        throw e;
+                    }
+                    if (++failures >= 2) throw e;
+                    step(mine, "Koneksi lambat, mencoba ulang…", msg);
                     finishStep(mine, false);
-                    sleep(2500);
+                    sleep(1200);
                     continue;
                 }
                 if (mine != run) return;
@@ -335,10 +483,7 @@ public class PhoneAgentService extends AccessibilityService {
                 }
 
                 String emotion = action.optString("emotion");
-                if (!emotion.isEmpty()) {
-                    lastEmotion = emotion;
-                    ui(j("type", "emotion", "emotion", emotion));
-                }
+                if (!emotion.isEmpty() && overlay != null) main.post(() -> overlay.voiceEmotion(emotion));
                 if (name.equals("done")) {
                     finalText = action.optString("summary", note.isEmpty() ? pick(DONE_LINES) : note);
                     break;
@@ -349,8 +494,8 @@ public class PhoneAgentService extends AccessibilityService {
                     history.add("Horus bertanya: " + action.optString("question") + " | Pemilik menjawab: " + answer);
                     continue;
                 }
-                if (!isControlEnabled()) {
-                    finalText = note.isEmpty() ? "Kendali layar sedang OFF, jadi aku tidak menyentuh apa pun." : note;
+                if (!controlNow) {
+                    finalText = !note.isEmpty() ? note : "Mode baca layar selesai. Aktifkan sakelar Gerak kalau mau aku mengontrol layar.";
                     break;
                 }
                 step(mine, note.isEmpty() ? autoLabel(name, action) : note, detailOf(action));
@@ -358,12 +503,17 @@ public class PhoneAgentService extends AccessibilityService {
                 if (mine != run) return;
                 finishStep(mine, result.startsWith("ok"));
                 prevName = name;
-                history.add("Langkah " + step + ": " + name + " " + action.optString("target", action.optString("app", action.optString("url", action.optString("text")))) + " → " + result);
-                sleep(name.equals("open_app") || name.equals("open_url") ? 2500 : 1100);
-                if (step == MAX_STEPS) finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
+                history.add("Langkah " + step + ": " + name + " "
+                        + action.optString("target", action.optString("app", action.optString("url", action.optString("text"))))
+                        + " → " + result);
+                long waitMs = name.equals("open_app") || name.equals("open_url") ? 2200 : name.equals("wait") ? 200 : 950;
+                sleep(waitMs);
+                if (step == MAX_STEPS) {
+                    finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
+                }
             }
         } catch (Exception e) {
-            finalText = "Gagal: " + e.getMessage() + "\nServer: " + server();
+            finalText = "Gagal: " + (e.getMessage() == null ? "tidak bisa terhubung" : e.getMessage()) + "\nServer: " + server();
         }
         if (mine != run || finalText == null) return;
         working = false;
@@ -371,42 +521,28 @@ public class PhoneAgentService extends AccessibilityService {
         memory.add("Tugas sebelumnya: " + task + " | Hasil: " + finalText);
         while (memory.size() > 6) memory.remove(0);
         String text = finalText;
-        uiWorking(false, "");
-        ui(j("type", "message", "text", text, "emotion", lastEmotion));
-    }
-
-    private void step(int mine, String title, String detail) {
-        if (mine != run) return;
-        uiWorking(true, title);
-        ui(j("type", "step", "title", title, "detail", detail));
-    }
-
-    private void finishStep(int mine, boolean ok) {
-        if (mine == run) ui(j("type", "stepdone", "ok", ok));
-    }
-
-    // ---------- kabar ke widget Horus (WebView) ----------
-    private volatile String lastEmotion = "happy";
-    final BlockingQueue<Boolean> pendingConfirm = new ArrayBlockingQueue<>(1);
-
-    static JSONObject j(Object... kv) {
-        JSONObject o = new JSONObject();
-        try {
-            for (int i = 0; i + 1 < kv.length; i += 2) o.put(String.valueOf(kv[i]), kv[i + 1]);
-        } catch (Exception ignored) {
-            // kunci selalu string
-        }
-        return o;
-    }
-
-    private void ui(JSONObject event) {
         main.post(() -> {
-            if (webFloat != null) webFloat.dispatch(event.toString());
+            if (overlay == null) return;
+            overlay.setWorking(false, "");
+            overlay.endSteps();
+            overlay.addMessage(false, text);
+            if (overlay.voiceActive()) overlay.voiceSay(text);
+            else overlay.openChat();
         });
     }
 
-    private void uiWorking(boolean on, String title) {
-        ui(j("type", "working", "on", on, "title", title == null ? "" : title));
+    private void step(int mine, String title, String detail) {
+        main.post(() -> {
+            if (mine != run || overlay == null) return;
+            overlay.setWorking(true, title);
+            overlay.addStep(title, detail);
+        });
+    }
+
+    private void finishStep(int mine, boolean ok) {
+        main.post(() -> {
+            if (mine == run && overlay != null) overlay.finishStep(ok);
+        });
     }
 
     private String labelOf(int id) {
@@ -439,7 +575,6 @@ public class PhoneAgentService extends AccessibilityService {
         }
     }
 
-    /** Rincian teknis untuk dibuka di baris langkah. Teks yang diketik dan kode OTP tidak ditampilkan penuh. */
     private String detailOf(JSONObject action) {
         StringBuilder d = new StringBuilder(action.optString("action"));
         if (action.has("id")) d.append(" #").append(action.optInt("id"));
@@ -449,45 +584,64 @@ public class PhoneAgentService extends AccessibilityService {
         if (action.has("text")) d.append(" \"").append(clip(action.optString("text"))).append('"');
         if (action.has("site")) d.append(" untuk ").append(action.optString("site"));
         return d.toString();
-        }
+    }
 
     private String waitReply(int mine, String question) throws InterruptedException {
         replies.clear();
         waitingReply = true;
-        ui(j("type", "ask", "question", question, "emotion", lastEmotion));
+        main.post(() -> {
+            if (overlay == null) return;
+            overlay.addMessage(false, question);
+            if (overlay.voiceActive()) overlay.voiceSay(question);
+            else overlay.openChat();
+        });
         String answer = replies.poll(10, TimeUnit.MINUTES);
         waitingReply = false;
         if (answer == null || answer.equals("\u0000") || mine != run) {
             if (mine == run) stopTask();
             return null;
         }
-        uiWorking(true, "Melanjutkan…");
-        sleep(700);
+        if (overlay != null) main.post(overlay::closePanel);
+        sleep(500);
         return answer;
     }
 
     private boolean confirm(int mine, String what) throws InterruptedException {
-        pendingConfirm.clear();
-        ui(j("type", "confirm", "what", what));
+        BlockingQueue<Boolean> answer = new ArrayBlockingQueue<>(1);
+        main.post(() -> {
+            if (overlay != null) overlay.askConfirm(what, answer::offer);
+            else answer.offer(false);
+        });
         for (int i = 0; i < 600 && mine == run; i++) {
-            Boolean yes = pendingConfirm.poll(500, TimeUnit.MILLISECONDS);
+            Boolean yes = answer.poll(500, TimeUnit.MILLISECONDS);
             if (yes != null) {
-                ui(j("type", "confirm", "what", ""));
-                sleep(500);
+                sleep(350);
                 return yes;
             }
         }
-        ui(j("type", "confirm", "what", ""));
+        if (overlay != null) main.post(overlay::dismissConfirm);
         return false;
     }
 
     // ---------- membaca layar ----------
     private AccessibilityNodeInfo appRoot() {
-        for (AccessibilityWindowInfo window : getWindows()) {
-            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-            AccessibilityNodeInfo root = window.getRoot();
-            if (root != null) return root;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityNodeInfo fallback = null;
+        if (windows != null) {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null) continue;
+                String pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
+                if (pkg.equals(getPackageName())) {
+                    fallback = root;
+                    continue;
+                }
+                if (window.isActive() || window.isFocused()) return root;
+                if (fallback == null) fallback = root;
+            }
         }
+        if (fallback != null) return fallback;
         return getRootInActiveWindow();
     }
 
@@ -512,42 +666,83 @@ public class PhoneAgentService extends AccessibilityService {
             AccessibilityNodeInfo root = appRoot();
             if (root == null) return "(layar tidak terbaca)";
             String pkg = String.valueOf(root.getPackageName());
+            activePackage = pkg;
             if (blockedNow(root)) {
                 return "APP: " + appLabel(pkg) + "\n(App ini berisi data sensitif. Isinya tidak dibaca dan tidak boleh disentuh. Gunakan home/back/open_app. Kode OTP dari email diambil lewat get_otp.)";
             }
             StringBuilder out = new StringBuilder("APP: " + appLabel(pkg) + " (" + pkg + ")\n");
-            collect(root, out, 0);
-            return out.length() > 9000 ? out.substring(0, 9000) : out.toString();
+            int[] visited = {0};
+            String[] lastLine = {""};
+            collect(root, out, 0, visited, lastLine);
+            return out.length() > MAX_SCREEN_CHARS ? out.substring(0, MAX_SCREEN_CHARS) : out.toString();
         }
     }
 
-    private void collect(AccessibilityNodeInfo node, StringBuilder out, int depth) {
-        if (node == null || depth > 40 || nodes.size() >= 150) return;
-        if (node.isVisibleToUser()) {
-            String text = node.isPassword() ? "(kata sandi disembunyikan)" : node.getText() != null ? node.getText().toString() : "";
-            String desc = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
-            boolean usable = node.isClickable() || node.isEditable() || node.isScrollable() || node.isCheckable();
-            if (usable || !text.isEmpty() || !desc.isEmpty()) {
-                nodes.add(node);
-                String kind = String.valueOf(node.getClassName());
-                out.append('[').append(nodes.size()).append("] ").append(kind.substring(kind.lastIndexOf('.') + 1));
-                if (!text.isEmpty()) out.append(" \"").append(clip(text)).append('"');
-                if (!desc.isEmpty() && !desc.equals(text)) out.append(" ket=\"").append(clip(desc)).append('"');
-                String id = node.getViewIdResourceName();
-                if (id != null) out.append(" id=").append(id.substring(id.indexOf('/') + 1));
-                if (node.isClickable()) out.append(" klik");
-                if (node.isEditable()) out.append(" isian");
-                if (node.isScrollable()) out.append(" gulir");
-                if (node.isChecked()) out.append(" tercentang");
-                out.append('\n');
+    private void collect(AccessibilityNodeInfo node, StringBuilder out, int depth, int[] visited, String[] lastLine) {
+        if (node == null || depth > MAX_DEPTH || visited[0] >= MAX_VISITED || nodes.size() >= MAX_NODES || out.length() >= MAX_SCREEN_CHARS) return;
+        visited[0]++;
+        try {
+            if (node.isVisibleToUser()) {
+                String text = node.isPassword()
+                        ? "(kata sandi disembunyikan)"
+                        : node.getText() != null ? node.getText().toString() : "";
+                String desc = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+                String hint = "";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && text.isEmpty() && node.isEditable()) {
+                    CharSequence h = node.getHintText();
+                    if (h != null) hint = h.toString();
+                }
+                String stateDesc = "";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && node.getStateDescription() != null) {
+                    stateDesc = node.getStateDescription().toString();
+                }
+                boolean interactive = node.isClickable() || node.isEditable() || node.isScrollable() || node.isCheckable() || node.isLongClickable();
+                boolean hasLabel = !text.isEmpty() || !desc.isEmpty() || !hint.isEmpty();
+                if (interactive || hasLabel) {
+                    String clippedText = clip(text);
+                    String clippedDesc = clip(desc);
+                    String dedupeKey = !interactive ? (clippedText + "|" + clippedDesc) : "";
+                    if (interactive || !dedupeKey.equals(lastLine[0])) {
+                        if (!interactive) lastLine[0] = dedupeKey;
+                        nodes.add(node);
+                        String kind = String.valueOf(node.getClassName());
+                        int dot = kind.lastIndexOf('.');
+                        out.append('[').append(nodes.size()).append("] ").append(dot >= 0 ? kind.substring(dot + 1) : kind);
+                        if (!clippedText.isEmpty()) out.append(" \"").append(clippedText).append('"');
+                        if (!hint.isEmpty()) out.append(" hint=\"").append(clip(hint)).append('"');
+                        if (!clippedDesc.isEmpty() && !clippedDesc.equals(clippedText)) out.append(" ket=\"").append(clippedDesc).append('"');
+                        if (!stateDesc.isEmpty()) out.append(" st=\"").append(clip(stateDesc)).append('"');
+                        if (interactive) {
+                            String id = node.getViewIdResourceName();
+                            if (id != null) {
+                                int slash = id.indexOf('/');
+                                out.append(" id=").append(slash >= 0 ? id.substring(slash + 1) : id);
+                            }
+                        }
+                        if (node.isClickable()) out.append(" klik");
+                        if (node.isLongClickable()) out.append(" tahan");
+                        if (node.isEditable()) out.append(" isian");
+                        if (node.isScrollable()) out.append(" gulir");
+                        if (node.isChecked()) out.append(" tercentang");
+                        if (node.isSelected()) out.append(" terpilih");
+                        if (node.isFocused()) out.append(" fokus");
+                        if (!node.isEnabled()) out.append(" nonaktif");
+                        out.append('\n');
+                    }
+                }
             }
+            int count = node.getChildCount();
+            for (int i = 0; i < count && visited[0] < MAX_VISITED && nodes.size() < MAX_NODES && out.length() < MAX_SCREEN_CHARS; i++) {
+                collect(node.getChild(i), out, depth + 1, visited, lastLine);
+            }
+        } catch (Exception ignored) {
+            // node bisa berubah/stale saat layar bergeser cepat
         }
-        for (int i = 0; i < node.getChildCount(); i++) collect(node.getChild(i), out, depth + 1);
     }
 
     private static String clip(String text) {
-        String one = text.replace('\n', ' ');
-        return one.length() > 90 ? one.substring(0, 90) + "…" : one;
+        String one = text.replace('\n', ' ').trim();
+        return one.length() > 72 ? one.substring(0, 72) + "…" : one;
     }
 
     private List<String> installedApps() {
@@ -572,9 +767,11 @@ public class PhoneAgentService extends AccessibilityService {
                 return performGlobalAction(GLOBAL_ACTION_RECENTS) ? "ok" : "gagal";
             case "notifications":
                 return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) ? "ok" : "gagal";
-            case "wait":
-                sleep(2000);
+            case "wait": {
+                long ms = Math.max(400L, Math.min(5000L, action.optLong("ms", 1800L)));
+                sleep(ms);
                 return "ok";
+            }
             case "open_app":
                 return openApp(action.optString("app"));
             case "open_url":
@@ -595,26 +792,33 @@ public class PhoneAgentService extends AccessibilityService {
         if (node == null || !node.refresh()) return "nomor elemen tidak ada, baca layar lagi";
         Rect box = new Rect();
         node.getBoundsInScreen(box);
-        String label = clip(String.valueOf(node.getText() != null ? node.getText() : node.getContentDescription() != null ? node.getContentDescription() : "tombol ini"));
+        String label = clip(String.valueOf(
+                node.getText() != null ? node.getText()
+                        : node.getContentDescription() != null ? node.getContentDescription() : "tombol ini"));
 
         if (name.equals("tap") || name.equals("long_press")) {
-            if (SafetyRules.isRisky(node) && !confirm(mine, "Horus mau menekan \"" + label + "\" di " + appLabel(String.valueOf(node.getPackageName())) + ".\n\n" + typedText() + "Lanjutkan?")) {
+            AccessibilityNodeInfo target = node;
+            int wanted = name.equals("tap") ? AccessibilityNodeInfo.ACTION_CLICK : AccessibilityNodeInfo.ACTION_LONG_CLICK;
+            while (target != null && !(name.equals("tap") ? target.isClickable() : target.isLongClickable())) {
+                target = target.getParent();
+            }
+            boolean risky = SafetyRules.isRisky(node) || (target != null && SafetyRules.isRisky(target));
+            if (risky && !confirm(mine, "Horus mau menekan \"" + label + "\" di "
+                    + appLabel(String.valueOf(node.getPackageName())) + ".\n\n" + typedText() + "Lanjutkan?")) {
                 return "DITOLAK pemilik HP, jangan ulangi";
             }
             if (mine != run) return "dihentikan";
-            overlay.showTouch(box.centerX(), box.centerY());
-            sleep(350);
-            AccessibilityNodeInfo target = node;
-            int wanted = name.equals("tap") ? AccessibilityNodeInfo.ACTION_CLICK : AccessibilityNodeInfo.ACTION_LONG_CLICK;
-            while (target != null && !(name.equals("tap") ? target.isClickable() : target.isLongClickable())) target = target.getParent();
+            if (overlay != null) overlay.showTouch(box.centerX(), box.centerY());
+            sleep(280);
             if (target != null && target.performAction(wanted)) return "ok";
-            return swipe(box.centerX(), box.centerY(), box.centerX(), box.centerY(), name.equals("tap") ? 60 : 700) ? "ok" : "gagal";
+            return swipe(box.centerX(), box.centerY(), box.centerX(), box.centerY(), name.equals("tap") ? 65 : 700)
+                    ? "ok" : "gagal";
         }
         if (name.equals("type_otp")) {
             String code = otp;
             if (code == null) return "belum ada kode, panggil get_otp dulu";
             if (node.isPassword()) return "ditolak: kolom kata sandi";
-            overlay.showTouch(box.centerX(), box.centerY());
+            if (overlay != null) overlay.showTouch(box.centerX(), box.centerY());
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             Bundle otpArgs = new Bundle();
             otpArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
@@ -624,24 +828,63 @@ public class PhoneAgentService extends AccessibilityService {
         }
         if (name.equals("type")) {
             if (node.isPassword()) return "ditolak: kolom kata sandi harus diisi pemilik HP sendiri";
-            overlay.showTouch(box.centerX(), box.centerY());
+            String value = action.optString("text");
+            if (overlay != null) overlay.showTouch(box.centerX(), box.centerY());
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            sleep(150);
             Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.optString("text"));
-            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "gagal mengetik, coba tap kolomnya dulu";
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+            boolean ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            if (!ok) {
+                // Fallback untuk input Compose/WebView yang mengabaikan ACTION_SET_TEXT
+                ok = pasteTextSafely(node, value);
+            }
+            if (!ok) return "gagal mengetik, coba tap kolomnya dulu";
             if (action.optBoolean("submit") && Build.VERSION.SDK_INT >= 30) {
-                // tombol enter di app chat bisa berarti kirim
                 String pkg = String.valueOf(node.getPackageName());
                 if (pkg.matches("(?i).*(whatsapp|telegram|messag|mms|sms|instagram|discord|line).*")
-                        && !confirm(mine, "Horus mau mengirim:\n\n\"" + action.optString("text") + "\"\n\nLanjutkan?")) {
+                        && !confirm(mine, "Horus mau mengirim:\n\n\"" + value + "\"\n\nLanjutkan?")) {
                     return "DITOLAK pemilik HP";
                 }
-                sleep(300);
+                sleep(250);
                 node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
             }
             return "ok";
         }
         return "aksi tidak dikenal";
+    }
+
+    private boolean pasteTextSafely(AccessibilityNodeInfo node, String value) {
+        if (node == null || node.isPassword() || value == null) return false;
+        final boolean[] ok = {false};
+        CountDownLatch latch = new CountDownLatch(1);
+        main.post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return;
+                ClipData previous = cm.getPrimaryClip();
+                cm.setPrimaryClip(ClipData.newPlainText("horus-input", value));
+                boolean pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                ok[0] = pasted;
+                if (previous != null) {
+                    main.postDelayed(() -> {
+                        try {
+                            cm.setPrimaryClip(previous);
+                        } catch (Exception ignored) {
+                        }
+                    }, 900);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(2000, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return ok[0];
     }
 
     // ---------- OTP dari email, dibaca di HP saja ----------
@@ -694,7 +937,6 @@ public class PhoneAgentService extends AccessibilityService {
             collectTexts(appRoot(), texts, 0);
             code = OtpScanner.find(texts, site);
             if (code == null) {
-                // kode kadang tidak muncul di daftar: buka email pertama yang mirip kode lalu baca isinya
                 AccessibilityNodeInfo row = firstCodeMailRow(appRoot(), 0);
                 if (row != null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     sleep(2200);
@@ -707,7 +949,6 @@ public class PhoneAgentService extends AccessibilityService {
                 }
             }
             if (code == null) {
-                // tunggu email baru: tarik daftar ke bawah untuk menyegarkan
                 int w = getResources().getDisplayMetrics().widthPixels;
                 int h = getResources().getDisplayMetrics().heightPixels;
                 swipe(w / 2f, h * 0.3f, w / 2f, h * 0.7f, 400);
@@ -715,7 +956,6 @@ public class PhoneAgentService extends AccessibilityService {
             }
         }
 
-        // kembali ke app semula (browser)
         if (backPackage != null && !SafetyRules.isEmailApp(backPackage)) {
             Intent back = getPackageManager().getLaunchIntentForPackage(backPackage);
             if (back != null) startActivity(back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -728,7 +968,6 @@ public class PhoneAgentService extends AccessibilityService {
         return "ok: kode " + code.length() + " digit tersimpan di HP, pakai type_otp";
     }
 
-    /** Isi kolom teks yang sedang tampil, supaya pemilik tahu apa yang akan dikirim. */
     private String typedText() {
         synchronized (nodes) {
             for (AccessibilityNodeInfo n : nodes) {
@@ -743,16 +982,21 @@ public class PhoneAgentService extends AccessibilityService {
     private String openApp(String wanted) {
         PackageManager pm = getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        String want = wanted.toLowerCase().trim();
-        ResolveInfo best = null;
+        String want = wanted == null ? "" : wanted.toLowerCase(Locale.ROOT).trim();
+        ResolveInfo exact = null;
+        ResolveInfo starts = null;
+        ResolveInfo contains = null;
         for (ResolveInfo info : pm.queryIntentActivities(launcher, 0)) {
-            String label = info.loadLabel(pm).toString().toLowerCase();
-            if (label.equals(want)) {
-                best = info;
+            String label = info.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
+            String pkg = info.activityInfo.packageName.toLowerCase(Locale.ROOT);
+            if (label.equals(want) || pkg.equals(want)) {
+                exact = info;
                 break;
             }
-            if (best == null && !want.isEmpty() && label.contains(want)) best = info;
+            if (starts == null && !want.isEmpty() && label.startsWith(want)) starts = info;
+            if (contains == null && !want.isEmpty() && (label.contains(want) || pkg.contains(want))) contains = info;
         }
+        ResolveInfo best = exact != null ? exact : (starts != null ? starts : contains);
         if (best == null) return "app tidak ditemukan";
         String pkg = best.activityInfo.packageName;
         if (SafetyRules.isBlockedApp(pkg, best.loadLabel(pm).toString())) return "ditolak: app sensitif";
@@ -769,7 +1013,7 @@ public class PhoneAgentService extends AccessibilityService {
     private String openUrl(String url) {
         if (url == null) return "alamat kosong";
         String u = url.trim();
-        String lower = u.toLowerCase();
+        String lower = u.toLowerCase(Locale.ROOT);
         boolean allowed = lower.startsWith("https://")
                 || lower.startsWith("http://")
                 || lower.startsWith("tel:")
@@ -785,19 +1029,37 @@ public class PhoneAgentService extends AccessibilityService {
         }
     }
 
+    private AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 25) return null;
+        if (node.isVisibleToUser() && node.isScrollable()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findScrollable(node.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     private String scroll(String direction) {
         int w = getResources().getDisplayMetrics().widthPixels;
         int h = getResources().getDisplayMetrics().heightPixels;
         boolean ok;
-        if (direction.equals("up")) ok = swipe(w / 2, h * 0.3f, w / 2, h * 0.75f, 350);
-        else if (direction.equals("left")) ok = swipe(w * 0.85f, h / 2, w * 0.15f, h / 2, 300);
-        else if (direction.equals("right")) ok = swipe(w * 0.15f, h / 2, w * 0.85f, h / 2, 300);
-        else ok = swipe(w / 2, h * 0.75f, w / 2, h * 0.3f, 350);
+        if (direction.equals("up")) ok = swipe(w / 2f, h * 0.3f, w / 2f, h * 0.75f, 340);
+        else if (direction.equals("left")) ok = swipe(w * 0.85f, h / 2f, w * 0.15f, h / 2f, 300);
+        else if (direction.equals("right")) ok = swipe(w * 0.15f, h / 2f, w * 0.85f, h / 2f, 300);
+        else ok = swipe(w / 2f, h * 0.75f, w / 2f, h * 0.3f, 340);
+        if (!ok && (direction.equals("down") || direction.equals("up"))) {
+            AccessibilityNodeInfo scroller = findScrollable(appRoot(), 0);
+            if (scroller != null) {
+                ok = scroller.performAction(direction.equals("up")
+                        ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            }
+        }
         return ok ? "ok" : "gagal";
     }
 
     private boolean swipe(float x1, float y1, float x2, float y2, long ms) {
-        overlay.showTouch((int) x1, (int) y1);
+        if (overlay != null) overlay.showTouch((int) x1, (int) y1);
         Path path = new Path();
         path.moveTo(x1, y1);
         path.lineTo(x2, y2);
@@ -833,30 +1095,37 @@ public class PhoneAgentService extends AccessibilityService {
             Toast.makeText(this, "Screenshot butuh Android 11 ke atas", Toast.LENGTH_LONG).show();
             return;
         }
-        overlay.setHidden(true);
-        if (webFloat != null) webFloat.setHidden(true);
+        if (overlay != null) overlay.setHidden(true);
         main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
-                if (!appInForeground) {
-                    overlay.setHidden(false);
-                    if (webFloat != null) webFloat.setHidden(false);
+                if (!appInForeground && overlay != null) overlay.setHidden(false);
+                boolean saved = false;
+                try {
+                    Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
+                    Bitmap soft = hardware == null ? null : hardware.copy(Bitmap.Config.ARGB_8888, false);
+                    if (soft != null) {
+                        saved = savePicture(soft);
+                        soft.recycle();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        result.getHardwareBuffer().close();
+                    } catch (Exception ignored) {
+                    }
                 }
-                Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
-                boolean saved = hardware != null && savePicture(hardware.copy(Bitmap.Config.ARGB_8888, false));
-                result.getHardwareBuffer().close();
-                overlay.flash(saved ? "Screenshot tersimpan di Galeri" : "Screenshot gagal disimpan");
+                if (overlay != null) {
+                    overlay.flash(saved ? "Screenshot tersimpan di Galeri" : "Screenshot gagal disimpan");
+                }
             }
 
             @Override
             public void onFailure(int errorCode) {
-                if (!appInForeground) {
-                    overlay.setHidden(false);
-                    if (webFloat != null) webFloat.setHidden(false);
-                }
-                overlay.flash("Screenshot gagal (kode " + errorCode + ")");
+                if (!appInForeground && overlay != null) overlay.setHidden(false);
+                if (overlay != null) overlay.flash("Screenshot gagal (kode " + errorCode + ")");
             }
-        }), 350);
+        }), 300);
     }
 
     private boolean savePicture(Bitmap bitmap) {
@@ -874,11 +1143,12 @@ public class PhoneAgentService extends AccessibilityService {
     }
 
     // ---------- jaringan ----------
-    private static JSONObject post(String address, JSONObject body, String key) throws Exception {
+    private static JSONObject post(String address, JSONObject body, String key, String clientId) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         if (key != null && !key.isEmpty()) connection.setRequestProperty("x-gemini-key", key);
-        connection.setConnectTimeout(20000);
-        connection.setReadTimeout(120000);
+        if (clientId != null && !clientId.isEmpty()) connection.setRequestProperty("x-horus-client", clientId);
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(35000);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json");
         connection.setDoOutput(true);
@@ -897,6 +1167,15 @@ public class PhoneAgentService extends AccessibilityService {
         connection.disconnect();
         String text = buffer.toString("UTF-8");
         if (status == 404) throw new Exception("Server belum punya kode terbaru (404)");
+        if (status == 429) {
+            try {
+                JSONObject err = new JSONObject(text);
+                throw new Exception("429: " + err.optString("error", "Limit pemakaian tercapai"));
+            } catch (Exception inner) {
+                if (inner.getMessage() != null && inner.getMessage().startsWith("429:")) throw inner;
+                throw new Exception("429: Limit pemakaian tercapai");
+            }
+        }
         if (status >= 400) throw new Exception("Server menjawab " + status + ": " + clip(text));
         return new JSONObject(text);
     }

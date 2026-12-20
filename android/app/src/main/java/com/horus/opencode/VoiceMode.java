@@ -148,7 +148,11 @@ final class VoiceMode {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         cardParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         cardParams.y = px(20);
-        windows.addView(card, cardParams);
+        try {
+            windows.addView(card, cardParams);
+        } catch (Exception ignored) {
+            return;
+        }
         card.setTranslationY(px(90));
         card.setAlpha(0f);
         card.animate().translationY(0).alpha(1f).setDuration(320).setInterpolator(new OvershootInterpolator(1.1f)).start();
@@ -169,9 +173,12 @@ final class VoiceMode {
             face.setLayoutParams(fp);
         }
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | (thinking ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
-        if (cardParams.flags != flags) {
+        if (cardParams != null && cardParams.flags != flags) {
             cardParams.flags = flags;
-            windows.updateViewLayout(card, cardParams);
+            try {
+                if (card.isAttachedToWindow()) windows.updateViewLayout(card, cardParams);
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -495,7 +502,11 @@ final class VoiceMode {
         for (int i = 0; i < chunks.size(); i++) {
             String id = "v" + my + "_" + i + (i == chunks.size() - 1 ? "_L" : "");
             chunkText.put(id, chunks.get(i));
-            tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, new Bundle(), id);
+            try {
+                tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, new Bundle(), id);
+            } catch (Exception ignored) {
+                finished(id);
+            }
         }
     }
 

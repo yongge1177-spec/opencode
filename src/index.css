@@ -12,13 +12,20 @@
   body,
   #root {
     height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
   }
 
   #root {
     height: 100dvh;
-    overflow: clip;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-y: clip;
   }
 
   h1,

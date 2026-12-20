@@ -85,7 +85,7 @@ export function DiffPreviewCard({
 
   if (mode === 'edit' && visibleDiff.length > 0) {
     return (
-      <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#131518] font-mono text-[12px] leading-[1.55] shadow-xs">
+      <div className="mt-2 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#131518] font-mono text-[12px] leading-[1.55] shadow-xs">
         <div className={expanded ? 'max-h-72 overflow-y-auto overflow-x-auto' : 'overflow-x-hidden'}>
           {visibleDiff.map((row, i) => {
             const isDel = row.type === 'del';
@@ -135,7 +135,7 @@ export function DiffPreviewCard({
 
   if (mode === 'create' && visibleCode.length > 0) {
     return (
-      <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#12261c] font-mono text-[12px] leading-[1.55] shadow-xs">
+      <div className="mt-2 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#12261c] font-mono text-[12px] leading-[1.55] shadow-xs">
         <div className={expanded ? 'max-h-80 overflow-y-auto overflow-x-auto' : 'overflow-x-hidden'}>
           {visibleCode.map((row) => {
             const highlighted = highlightCodeTokens(row.text);

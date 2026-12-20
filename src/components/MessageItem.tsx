@@ -200,13 +200,13 @@ function MarkdownBlock({ text }: { text: string }) {
   }, [text]);
 
   return (
-    <div className="space-y-2.5 text-[16px] leading-relaxed text-zinc-900 dark:text-zinc-100">
+    <div className="min-w-0 max-w-full overflow-x-hidden space-y-2.5 text-[16px] leading-relaxed text-zinc-900 dark:text-zinc-100">
       {chunks.map((chunk) => {
         if (chunk.kind === 'spacer') return <div key={chunk.key} className="h-1" />;
         if (chunk.kind === 'gallery') return <ChatImageGallery key={chunk.key} items={chunk.items} />;
         if (chunk.kind === 'table') {
           return (
-            <div key={chunk.key} className="max-w-full overflow-x-auto rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80">
+            <div key={chunk.key} className="min-w-0 w-full max-w-full overflow-x-auto rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80">
               <table className="min-w-full text-left text-[13px] leading-snug">
                 <tbody>
                   {chunk.rows.map((row, r) => (
@@ -228,21 +228,21 @@ function MarkdownBlock({ text }: { text: string }) {
         }
         if (chunk.kind === 'h4') {
           return (
-            <h4 key={chunk.key} className="font-display text-[15px] font-semibold text-zinc-950 dark:text-white pt-1">
+            <h4 key={chunk.key} className="font-display text-[15px] font-semibold text-zinc-950 dark:text-white pt-1 break-words [overflow-wrap:anywhere]">
               {chunk.text}
             </h4>
           );
         }
         if (chunk.kind === 'h3') {
           return (
-            <h3 key={chunk.key} className="font-display text-base font-semibold text-zinc-950 dark:text-white pt-1">
+            <h3 key={chunk.key} className="font-display text-base font-semibold text-zinc-950 dark:text-white pt-1 break-words [overflow-wrap:anywhere]">
               {chunk.text}
             </h3>
           );
         }
         if (chunk.kind === 'h2') {
           return (
-            <h2 key={chunk.key} className="font-display text-lg font-bold text-zinc-950 dark:text-white pt-1">
+            <h2 key={chunk.key} className="font-display text-lg font-bold text-zinc-950 dark:text-white pt-1 break-words [overflow-wrap:anywhere]">
               {chunk.text}
             </h2>
           );
@@ -257,16 +257,16 @@ function MarkdownBlock({ text }: { text: string }) {
         const inlineParts = renderInlineMarkdown(rawContent);
 
         return (
-          <div key={chunk.key} className={isBullet ? 'flex items-start gap-2.5 pl-1' : ''}>
+          <div key={chunk.key} className={isBullet ? 'flex min-w-0 max-w-full items-start gap-2.5 pl-1' : 'min-w-0 max-w-full'}>
             {isBullet && (
               <span className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400 dark:bg-zinc-500" />
             )}
-            <p className="break-words">
+            <p className="min-w-0 flex-1 max-w-full break-words [overflow-wrap:anywhere]">
               {inlineParts.map((tok, idx) =>
                 typeof tok === 'string' ? (
                   tok
                 ) : tok.type === 'bold' ? (
-                  <strong key={idx} className="font-semibold text-zinc-950 dark:text-white">
+                  <strong key={idx} className="font-semibold text-zinc-950 dark:text-white break-words [overflow-wrap:anywhere]">
                     {tok.val}
                   </strong>
                 ) : tok.type === 'link' ? (
@@ -275,14 +275,14 @@ function MarkdownBlock({ text }: { text: string }) {
                     href={tok.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-medium text-sky-600 dark:text-sky-400 underline decoration-sky-500/40 underline-offset-2 hover:decoration-sky-500"
+                    className="font-medium text-sky-600 dark:text-sky-400 underline decoration-sky-500/40 underline-offset-2 hover:decoration-sky-500 break-words [overflow-wrap:anywhere]"
                   >
                     {tok.label}
                   </a>
                 ) : (
                   <code
                     key={idx}
-                    className="rounded-md bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[13.5px] text-zinc-900 dark:text-zinc-100"
+                    className="rounded-md bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[13.5px] text-zinc-900 dark:text-zinc-100 break-words [overflow-wrap:anywhere]"
                   >
                     {tok.val}
                   </code>
@@ -388,7 +388,7 @@ function InlineSnippet({ segment }: { segment: TextSegment }) {
   };
 
   return (
-    <div className="my-2 overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-950 text-zinc-100">
+    <div className="my-2 min-w-0 w-full max-w-full overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-950 text-zinc-100">
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-zinc-800 text-[11px] font-mono text-zinc-400">
         <span>{segment.language || 'text'}</span>
         <motion.button
@@ -411,7 +411,7 @@ function InlineSnippet({ segment }: { segment: TextSegment }) {
           </AnimatePresence>
         </motion.button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">
+      <pre className="max-w-full overflow-x-auto p-3 font-mono text-xs leading-relaxed">
         <code>{segment.content}</code>
       </pre>
     </div>
@@ -620,10 +620,10 @@ export function MessageItem({
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16 }}
-        className="flex flex-col items-end gap-1.5"
+        className="flex min-w-0 max-w-full flex-col items-end gap-1.5"
       >
         {(userPlugins.length > 0 || userAgents.length > 0 || userSkills.length > 0) && (
-          <div className="flex max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+          <div className="flex min-w-0 max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
             {userPlugins.map((pl, idx) => (
               <motion.span
                 key={`msg-pl-${pl.id}`}
@@ -664,7 +664,7 @@ export function MessageItem({
         )}
 
         {imageFiles.length > 0 && (
-          <div className="flex max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+          <div className="flex min-w-0 max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
             {imageFiles.map((img, idx) => (
               <motion.img
                 key={img.id}
@@ -680,7 +680,7 @@ export function MessageItem({
         )}
 
         {displayFiles.length > 0 && (
-          <div className="flex max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+          <div className="flex min-w-0 max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
             {displayFiles.map((f, idx) => {
               const sizeStr = formatByteLabel(f.size);
               return (
@@ -689,12 +689,12 @@ export function MessageItem({
                   initial={{ opacity: 0, scale: 0.9 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ duration: 0.16, delay: Math.min(idx * 0.03, 0.12) }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                  className="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
                 >
-                  <Paperclip className="h-3.5 w-3.5 text-zinc-400" />
-                  <span className="max-w-[180px] truncate">{f.name}</span>
+                  <Paperclip className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  <span className="min-w-0 max-w-[180px] truncate">{f.name}</span>
                   {sizeStr && (
-                    <span className="text-[11px] font-normal text-zinc-400 dark:text-zinc-500">
+                    <span className="shrink-0 text-[11px] font-normal text-zinc-400 dark:text-zinc-500">
                       {sizeStr}
                     </span>
                   )}
@@ -705,8 +705,8 @@ export function MessageItem({
         )}
 
         {cleanUserText && (
-          <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl bg-[#F4F4F5] dark:bg-zinc-800 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100">
-            <p className="whitespace-pre-wrap break-words">{cleanUserText}</p>
+          <div className="min-w-0 max-w-[85%] sm:max-w-[75%] overflow-hidden rounded-3xl bg-[#F4F4F5] dark:bg-zinc-800 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100">
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{cleanUserText}</p>
           </div>
         )}
       </motion.div>
@@ -718,7 +718,7 @@ export function MessageItem({
   const renderTextPart = (part: Extract<Part, { type: 'text' }>) => {
         const segments = parseCodeSegments(part.text || '');
         return (
-          <div key={part.id} className="space-y-2.5">
+          <div key={part.id} className="min-w-0 w-full max-w-full space-y-2.5">
             {segments.map((seg, idx) => {
               if (seg.type === 'markdown') {
                 const unclosedIdx = seg.content.search(/```horus-(?:ui|palette|images|files|plan)\b/i);
@@ -729,7 +729,7 @@ export function MessageItem({
                   const isFiles = /```horus-files\b/i.test(tail);
                   const isPlan = /^```horus-plan\b/i.test(tail);
                   return (
-                    <div key={idx} className="space-y-2.5">
+                    <div key={idx} className="min-w-0 max-w-full space-y-2.5">
                       {before.trim() && <MarkdownBlock text={before} />}
                       <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-3.5 py-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
                         <DottedSpinner active />
@@ -857,7 +857,7 @@ export function MessageItem({
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18 }}
-      className="space-y-3"
+      className="min-w-0 w-full max-w-full overflow-x-hidden space-y-3"
     >
       {/* Aktivitas dan teks berselang-seling; tiap baris aktivitas hanya berisi tugasnya sendiri */}
       {blocks.map((block, blockPos) => {
@@ -875,9 +875,9 @@ export function MessageItem({
             key={`activity-${block.index}`}
             type="button"
             onClick={() => onOpenThoughts(entry.info.id, block.index)}
-            className="group flex max-w-full flex-col items-start gap-1 py-0.5 text-left transition-opacity active:opacity-60"
+            className="group flex w-full min-w-0 max-w-full flex-col items-start gap-1 py-0.5 text-left transition-opacity active:opacity-60"
           >
-            <div className="inline-flex min-h-[30px] max-w-full items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
+            <div className="inline-flex min-h-[30px] min-w-0 max-w-full items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
               {isLive ? (
                 <DottedSpinner active />
               ) : node.kind !== 'thought' ? (
@@ -885,16 +885,16 @@ export function MessageItem({
               ) : (
                 <Clock3 className="h-4 w-4 shrink-0 text-zinc-400 dark:text-zinc-500" />
               )}
-              <span className="truncate max-w-[260px] sm:max-w-lg">{node.label}</span>
+              <span className="min-w-0 truncate max-w-full sm:max-w-lg">{node.label}</span>
               {nodes.length > 1 && (
                 <span className="shrink-0 text-[11.5px] text-zinc-400 dark:text-zinc-500">+{nodes.length - 1}</span>
               )}
               <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5" />
             </div>
             {isLive && agentActivity.runningNames.length > 0 && (
-              <div className="pl-6 flex items-center gap-1.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">
+              <div className="pl-6 flex min-w-0 max-w-full items-center gap-1.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">
                 <Bot className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span className="truncate">
+                <span className="min-w-0 truncate">
                   {agentActivity.runningNames.slice(0, 3).map((n) => `@${n}`).join(' · ')}
                 </span>
               </div>

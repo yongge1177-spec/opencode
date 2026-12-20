@@ -30,7 +30,7 @@ export function collectWebCaptures(parts: Part[]): WebCapture[] {
 
 export function WebCaptureCards({ items }: { items: WebCapture[] }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 max-w-full flex-col gap-3">
       {items.map((item) => {
         const src = `/api/workspace/file?dir=${encodeURIComponent(item.dir)}&path=${encodeURIComponent(item.path)}`;
         if (item.type === 'apk-form') return <ApkFormCard key={item.path} item={item} />;

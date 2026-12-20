@@ -130,7 +130,7 @@ function TimelineRow({
         delay: Math.min(idx * 0.025, 0.16),
         duration: 0.16,
       }}
-      className="flex items-stretch gap-3.5"
+      className="flex min-w-0 items-stretch gap-3.5"
     >
       {/* Left Rail: SVG Icon / Dot + Connecting Vertical Line */}
       <div className="flex w-6 shrink-0 flex-col items-center">
@@ -152,7 +152,7 @@ function TimelineRow({
           >
             <div className="min-w-0 flex-1">
               <p
-                className={`text-[15px] leading-snug break-words ${
+                className={`text-[15px] leading-snug break-words [overflow-wrap:anywhere] ${
                   node.running
                     ? 'font-semibold text-zinc-950 dark:text-white'
                     : isToolLike
@@ -184,9 +184,9 @@ function TimelineRow({
             />
           </button>
         ) : (
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-start justify-between gap-2">
             <p
-              className={`text-[14.5px] leading-relaxed whitespace-pre-wrap break-words ${
+              className={`min-w-0 flex-1 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
                 node.running
                   ? 'font-medium text-zinc-950 dark:text-white'
                   : isToolLike
@@ -234,15 +234,15 @@ function TimelineRow({
               )}
 
               {(node.commandText || (node.outputPreview && node.kind !== 'edit' && node.kind !== 'create')) && (
-                <div className="overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#131518] p-2.5 font-mono text-[11.5px] leading-relaxed text-zinc-200">
+                <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-[#131518] p-2.5 font-mono text-[11.5px] leading-relaxed text-zinc-200">
                   {node.commandText && (
-                    <div className="text-sky-300 whitespace-pre-wrap break-all">
+                    <div className="text-sky-300 whitespace-pre-wrap break-all [overflow-wrap:anywhere]">
                       $ {node.commandText}
                     </div>
                   )}
                   {node.outputPreview && (
                     <pre
-                      className={`max-h-48 overflow-auto whitespace-pre-wrap break-words text-zinc-300 ${
+                      className={`max-h-48 max-w-full overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-zinc-300 ${
                         node.commandText ? 'mt-2 border-t border-zinc-800 pt-2' : ''
                       }`}
                     >
@@ -312,7 +312,7 @@ export function ThoughtsSheet({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.85 }}
-            className="relative z-10 flex max-h-[82dvh] w-full max-w-xl flex-col rounded-t-[28px] bg-white dark:bg-[#1A1B1E] text-zinc-900 dark:text-zinc-100 shadow-2xl"
+            className="relative z-10 flex max-h-[82dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] bg-white dark:bg-[#1A1B1E] text-zinc-900 dark:text-zinc-100 shadow-2xl"
           >
             {/* Grab Handle */}
             <div className="flex justify-center pt-3 pb-1">
@@ -337,7 +337,7 @@ export function ThoughtsSheet({
             </div>
 
             {/* Connected Vertical Timeline with Custom SVG Icons & Diff Cards */}
-            <div className="flex-1 overflow-y-auto px-5 pb-10 pt-1">
+            <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-5 pb-10 pt-1">
               <div className="flex flex-col">
                 {displayNodes.map((node, idx) => (
                   <TimelineRow

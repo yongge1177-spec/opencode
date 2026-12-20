@@ -125,11 +125,16 @@ export interface HorusRouteResult {
 
 const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i;
 const VIDEO_EXT_RE = /\.(mp4|mov|webm|mkv|avi|m4v)$/i;
-const DOC_EXT_RE = /\.(pdf|docx?|odt|rtf|xlsx?|xls|ods|csv|pptx?|odp|epub|zip|apk|jar|tar|gz|tgz|db|sqlite)$/i;
+const DOC_EXT_RE = /\.(pdf|docx?|odt|rtf|xlsx?|xls|ods|csv|pptx?|odp|epub|db|sqlite)$/i;
+const ARCHIVE_OR_PKG_EXT_RE = /\.(zip|apk|jar|tar|gz|tgz)$/i;
+const APP_CODE_EXT_RE = /\.(html?|css|scss|js|mjs|cjs|jsx|ts|tsx|py|json|sh|sql|yaml|yml)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|ico|heic|avif)$/i;
 
+const RUN_APP_PROMPT_RE =
+  /\b(jalanin|jalankan|jalan|run|start|serve|execute|eksekusi|preview|pratinjau|buka|live|test app|coba app)\b/i;
+
 const CODING_PROMPT_RE =
-  /\b(build|buat|buatkan|bikin|bikinin|code|koding|ngoding|coding|fix|perbaiki|debug|error|bug|crash|html|css|js|ts|tsx|jsx|react|vite|next|node|express|python|sql|sqlite|postgres|api|endpoint|backend|frontend|ui|ux|component|komponen|website|web|landing|dashboard|game|aplikasi|app|refactor|deploy|script|regex)\b/i;
+  /\b(build|buat|buatkan|bikin|bikinin|code|koding|ngoding|coding|fix|perbaiki|debug|error|bug|crash|html|css|js|ts|tsx|jsx|react|vite|next|node|express|python|sql|sqlite|postgres|api|endpoint|backend|frontend|ui|ux|component|komponen|website|web|landing|dashboard|game|aplikasi|app|refactor|deploy|script|regex|jalanin|jalankan|run|preview|eksekusi)\b/i;
 
 const VISION_PROMPT_RE =
   /\b(gambar|foto|image|screenshot|ss|desain|mockup|ui clone|clone ui|ocr|baca teks di gambar|lihat gambar|warna|palet|logo|ikon|icon)\b/i;
@@ -139,6 +144,8 @@ const ANALYSIS_PROMPT_RE =
 
 export function classifyTaskIntent(ctx: HorusRouteContext): HorusRouteIntent {
   const attachments = ctx.attachments || [];
+  const prompt = (ctx.prompt || '').trim();
+
   const hasAudioVideo = attachments.some((a) => {
     const mime = (a.mime || '').toLowerCase();
     return (
@@ -150,6 +157,12 @@ export function classifyTaskIntent(ctx: HorusRouteContext): HorusRouteIntent {
   });
   if (hasAudioVideo) return 'audio_video';
 
+  const hasAppCodeOrRunIntent =
+    attachments.some((a) => APP_CODE_EXT_RE.test(a.name)) ||
+    (RUN_APP_PROMPT_RE.test(prompt) &&
+      attachments.some((a) => APP_CODE_EXT_RE.test(a.name) || ARCHIVE_OR_PKG_EXT_RE.test(a.name)));
+  if (hasAppCodeOrRunIntent) return 'coding';
+
   const hasDocument = attachments.some((a) => {
     const mime = (a.mime || '').toLowerCase();
     return (
@@ -160,7 +173,8 @@ export function classifyTaskIntent(ctx: HorusRouteContext): HorusRouteIntent {
       mime.includes('presentation') ||
       mime.includes('zip') ||
       mime.includes('android.package') ||
-      DOC_EXT_RE.test(a.name)
+      DOC_EXT_RE.test(a.name) ||
+      ARCHIVE_OR_PKG_EXT_RE.test(a.name)
     );
   });
   if (hasDocument) return 'document';
@@ -169,8 +183,6 @@ export function classifyTaskIntent(ctx: HorusRouteContext): HorusRouteIntent {
     (a) => a.isImage || (a.mime || '').toLowerCase().startsWith('image/') || IMAGE_EXT_RE.test(a.name),
   );
   if (hasImage) return 'vision';
-
-  const prompt = (ctx.prompt || '').trim();
   if (VISION_PROMPT_RE.test(prompt) && !CODING_PROMPT_RE.test(prompt)) {
     return 'vision';
   }
@@ -224,7 +236,8 @@ function scoreCandidate(
   opt: ModelOption,
   tierId: HorusModelId,
   intent: HorusRouteIntent,
-  needs: { image: boolean; pdf: boolean; audio: boolean; video: boolean },
+  needs: { image: boolean; pdf: boolean; audio: boolean; video: boolean; workspaceTool: boolean },
+  mode?: HorusRouteContext['mode'],
 ): number {
   const id = `${opt.providerID}/${opt.modelID}`.toLowerCase();
   const rawModelId = opt.modelID.toLowerCase();
@@ -253,14 +266,15 @@ function scoreCandidate(
     score -= 220;
   }
 
-  // Hard capability alignment for attached media
-  if (needs.audio && !caps.audio) score -= 500;
-  if (needs.video && !caps.video) score -= 350;
+  // Hard capability alignment for attached media (non-image files are handled via workspace tools!)
+  if (needs.audio && !caps.audio) score -= 220;
+  if (needs.video && !caps.video) score -= 180;
   if (needs.image && !caps.image) score -= 450;
-  if (needs.pdf && !caps.pdf && !caps.attachment) score -= 180;
+  if (needs.pdf && !caps.pdf && !caps.toolcall) score -= 160;
+  if (needs.workspaceTool && !caps.toolcall) score -= 500;
 
   // Base reliability & tool readiness
-  if (caps.toolcall) score += 55;
+  if (caps.toolcall) score += needs.workspaceTool ? 220 : 55;
   if (opt.status === 'active') score += 25;
   if (opt.status === 'beta') score -= 12;
   if (opt.providerID === 'opencode' && opt.isFree) score += 160;
@@ -352,8 +366,12 @@ function scoreCandidate(
     if (id.includes('deepseek-v4.1-flash')) score += 130;
     if (id.includes('mimo-v2.6-flash')) score += 125;
     if (id.includes('hy4-flash')) score += 115;
-    if (id.includes('flash') || id.includes('mini') || id.includes('haiku')) score += 90;
+    if (id.includes('flash') || id.includes('mini') || id.includes('haiku') || id.includes('nano')) score += 95;
     if (isGeminiStrong && id.includes('flash')) score += 135;
+  }
+
+  if (mode === 'plan') {
+    if (caps.reasoning || isClaudeStrong || isGeminiStrong || isOpenAIStrong) score += 180;
   }
 
   return score;
@@ -402,10 +420,15 @@ export function resolveHorusRoute(
     video: attachments.some(
       (a) => (a.mime || '').toLowerCase().startsWith('video/') || VIDEO_EXT_RE.test(a.name),
     ),
+    workspaceTool: attachments.some(
+      (a) => !(a.isImage || (a.mime || '').toLowerCase().startsWith('image/') || IMAGE_EXT_RE.test(a.name)),
+    ),
   };
 
   const ranked = [...pool].sort(
-    (a, b) => scoreCandidate(b, tier.id, intent, needs) - scoreCandidate(a, tier.id, intent, needs),
+    (a, b) =>
+      scoreCandidate(b, tier.id, intent, needs, ctx.mode) -
+      scoreCandidate(a, tier.id, intent, needs, ctx.mode),
   );
 
   return {

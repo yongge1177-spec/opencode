@@ -38,6 +38,11 @@ import {
   searchInternetImages,
 } from './horus-web-tools.ts';
 import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
+import {
+  AppRunnerRegistry,
+  extractWorkspaceArchive,
+  rewriteProxiedAppHtml,
+} from './horus-app-runner.ts';
 import { captureWeb } from './horus-browser.ts';
 import {
   isBlenderRuntimeAvailable,
@@ -92,6 +97,10 @@ const WORKSPACE_ROOT = path.resolve(process.cwd(), 'workspace');
 const SESSIONS_ROOT = path.resolve(WORKSPACE_ROOT, 'sessions');
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
+const sessionsPkgPath = path.join(SESSIONS_ROOT, 'package.json');
+if (!fs.existsSync(sessionsPkgPath)) {
+  fs.writeFileSync(sessionsPkgPath, '{}\n', 'utf8');
+}
 
 let isShuttingDown = false;
 
@@ -1856,6 +1865,50 @@ export default (async () => {
           return data.report;
         },
       }),
+
+      extract_archive: tool({
+        description:
+          "Safely extract an uploaded or workspace archive (.zip, .tar, .tgz, .tar.gz, .gz) into the workspace, detect its project type (vite, node-app, python, static-web, react-component), and list extracted files.",
+        args: {
+          archivePath: tool.schema.string().describe("Relative path to archive in workspace, e.g. 'uploads/my-app.zip'"),
+          targetDir: tool.schema.string().optional().describe("Optional relative folder to extract into (defaults to apps/<archive-name>)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/extract-archive", {
+            directory: context.directory,
+            archivePath: args.archivePath,
+            targetDir: args.targetDir,
+          }, 60000);
+          return data.report;
+        },
+      }),
+
+      run_app_preview: tool({
+        description:
+          "Run ANY uploaded or workspace app file/project (.html, .tsx, .jsx, .js, .ts, .py, .zip, .tar.gz, Vite, React, Node/Express, Flask, FastAPI, Streamlit, or CLI script) and expose it live inside the user's Preview panel.",
+        args: {
+          targetPath: tool.schema.string().optional().describe("Relative file or directory inside workspace (e.g. 'uploads/app.html', 'uploads/my-app.zip', 'uploads/app.py', 'apps/todo', or '.')"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/run-app-preview", {
+            directory: context.directory,
+            targetPath: args.targetPath || ".",
+          }, 120000);
+          return data.report;
+        },
+      }),
+
+      stop_app_preview: tool({
+        description:
+          "Stop any currently running background app server for the current workspace preview.",
+        args: {},
+        async execute(_args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/stop-app-preview", {
+            directory: context.directory,
+          }, 15000);
+          return data.report;
+        },
+      }),
     },
   };
 }) satisfies Plugin;
@@ -1974,6 +2027,7 @@ async function bootstrap(): Promise<void> {
   }, 20_000).unref();
 
   const app = express();
+  const appRunner = new AppRunnerRegistry();
 
   const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', '.next', '.cache']);
 
@@ -2447,6 +2501,11 @@ async function bootstrap(): Promise<void> {
         return;
       }
     }
+    const appProxyMatch = subPath.match(/^\/app-proxy\/([^/]+)/);
+    if (appProxyMatch && appRunner.get(appProxyMatch[1])) {
+      next();
+      return;
+    }
 
     forwardRemoteHttp(req, res, remoteConnectorState.horusOrigin, `/api/workspace${req.url || subPath}`);
   });
@@ -2586,6 +2645,10 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  function getDirKeyFromBaseDir(baseDir: string): string {
+    return baseDir.startsWith(`${SESSIONS_ROOT}${path.sep}`) ? path.basename(baseDir) : 'root';
+  }
+
   function detectReactEntryFile(baseDir: string): string | null {
     const candidates = [
       'src/main.tsx',
@@ -2603,7 +2666,29 @@ async function bootstrap(): Promise<void> {
         return rel;
       }
     }
-    return null;
+    // Also detect React/TSX components uploaded under uploads/ or extracted into apps/
+    const found: string[] = [];
+    const walk = (dir: string, rel: string, depth: number) => {
+      if (depth > 3 || found.length > 10) return;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (IGNORED_DIRS.has(ent.name) || isBlockedFile(ent.name) || ent.name.startsWith('.')) continue;
+        if (dir === WORKSPACE_ROOT && ent.name === 'sessions') continue;
+        const nextRel = rel ? `${rel}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          walk(path.join(dir, ent.name), nextRel, depth + 1);
+        } else if (ent.isFile() && /\.(tsx|jsx)$/i.test(ent.name)) {
+          found.push(nextRel);
+        }
+      }
+    };
+    walk(baseDir, '', 0);
+    if (found.length === 0) return null;
+    found.sort((a, b) => {
+      const score = (p: string) =>
+        /(?:^|\/)main\.(tsx|jsx)$/i.test(p) ? 0 : /(?:^|\/)App\.(tsx|jsx)$/i.test(p) ? 1 : 2;
+      return score(a) - score(b) || a.localeCompare(b);
+    });
+    return found[0];
   }
 
   app.get('/api/workspace/html-files', (req, res) => {
@@ -2613,6 +2698,9 @@ async function bootstrap(): Promise<void> {
         res.json({ files: [] });
         return;
       }
+      const dirKey = getDirKeyFromBaseDir(baseDir);
+      const activeRuntime = appRunner.get(dirKey);
+
       const allFound = listHtmlFilesRecursive(baseDir);
       const htmlOnly = allFound.filter((f) => /\.(html?)$/i.test(f));
       const nonUploadSvgs = allFound.filter((f) => /\.svg$/i.test(f) && !f.startsWith('uploads/'));
@@ -2628,11 +2716,38 @@ async function bootstrap(): Promise<void> {
         ...nonUploadSvgs,
       ];
 
-      if (htmlOnly.length === 0 && detectReactEntryFile(baseDir)) {
+      let activePreview: string | null = null;
+      if (activeRuntime) {
+        if (activeRuntime.kind === 'proxy' || activeRuntime.kind === 'terminal-wrapper') {
+          if (!ordered.includes('__horus_runtime_preview__.html')) {
+            ordered.unshift('__horus_runtime_preview__.html');
+          }
+          activePreview = '__horus_runtime_preview__.html';
+        } else if (activeRuntime.kind === 'react') {
+          const withoutReact = ordered.filter((f) => f !== '__horus_app_preview__.html');
+          ordered.length = 0;
+          ordered.push('__horus_app_preview__.html', ...withoutReact);
+          activePreview = '__horus_app_preview__.html';
+        } else if (activeRuntime.kind === 'html' && activeRuntime.entryPath) {
+          const idx = ordered.indexOf(activeRuntime.entryPath);
+          if (idx > 0) {
+            ordered.splice(idx, 1);
+            ordered.unshift(activeRuntime.entryPath);
+          } else if (idx === -1) {
+            ordered.unshift(activeRuntime.entryPath);
+          }
+          activePreview = activeRuntime.entryPath;
+        }
+      } else if (htmlOnly.length === 0 && detectReactEntryFile(baseDir)) {
         ordered.unshift('__horus_app_preview__.html');
       }
 
-      res.json({ files: ordered });
+      res.json({
+        files: ordered,
+        activePreview,
+        runtimeKind: activeRuntime?.kind || null,
+        runtimeStatus: activeRuntime?.status || null,
+      });
     } catch {
       res.json({ files: [] });
     }
@@ -3341,7 +3456,7 @@ async function bootstrap(): Promise<void> {
 
   app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step, otpReady } = req.body || {};
+      const { task, screen, history, apps, control, step, otpReady, model } = req.body || {};
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
@@ -3356,24 +3471,25 @@ async function bootstrap(): Promise<void> {
         });
         return;
       }
+      const selectedModel = normalizePhoneModel(model);
       const list = (value: unknown, max: number) =>
         Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, 400)) : [];
-      const baseHistory = list(history, 15);
+      const baseHistory = list(history, 12);
       const serverSteps: Array<{ title: string; detail: string; result: string }> = [];
       const build = () =>
         buildPhonePrompt({
           task: task.slice(0, 2000),
-          screen: screen.slice(0, 6000),
-          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-20),
-          apps: list(apps, 150),
+          screen: screen.slice(0, 4800),
+          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-16),
+          apps: control !== false ? list(apps, 120) : [],
           control: control !== false,
           step: Number(step) || 1,
           otpReady: otpReady === true,
         });
       const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
-      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), 'auto');
+      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel);
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
-      for (let i = 0; i < 5 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
+      for (let i = 0; i < 4 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
         const title =
           typeof action.say === 'string' && action.say
             ? action.say
@@ -3394,14 +3510,14 @@ async function bootstrap(): Promise<void> {
           detail = `${String(action.action)}`;
           result = `gagal: ${err instanceof Error ? err.message : 'tidak bisa dibuka'}`;
         }
-        serverSteps.push({ title, detail, result: result.slice(0, 1500) });
-        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), 'auto');
+        serverSteps.push({ title, detail, result: result.slice(0, 1400) });
+        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel);
       }
       if (action.action === 'web_search' || action.action === 'web_read') {
         action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
       }
-      console.log(`[phone] langkah ${Number(step) || 1}: ${String(action.action)} (server ${serverSteps.length})`);
-      res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota } : { ...action, quota });
+      console.log(`[phone] langkah ${Number(step) || 1} (${selectedModel}): ${String(action.action)} (server ${serverSteps.length})`);
+      res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota, model: selectedModel } : { ...action, quota, model: selectedModel });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Gemini tidak menjawab' });
     }
@@ -3781,6 +3897,83 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  app.post('/api/agent/extract-archive', agentJson, async (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const archivePath = typeof req.body?.archivePath === 'string' ? req.body.archivePath.trim() : '';
+      if (!archivePath) {
+        res.status(400).json({ error: 'Missing archivePath parameter' });
+        return;
+      }
+      const targetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir.trim() : undefined;
+      const result = await extractWorkspaceArchive({ baseDir, archivePath, targetDir });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to extract archive' });
+    }
+  });
+
+  app.post('/api/agent/run-app-preview', agentJson, async (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const dirKey = getDirKeyFromBaseDir(baseDir);
+      const targetPath = typeof req.body?.targetPath === 'string' ? req.body.targetPath.trim() : '.';
+      const result = await appRunner.runAppPreview({
+        dirKey,
+        baseDir,
+        targetPath,
+      });
+      res.json({ ok: true, dirKey, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start app preview' });
+    }
+  });
+
+  app.post('/api/agent/stop-app-preview', agentJson, (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const dirKey = getDirKeyFromBaseDir(baseDir);
+      const stopped = appRunner.stop(dirKey);
+      res.json({
+        ok: true,
+        stopped,
+        report: stopped ? 'Stopped active app preview server.' : 'No active app server was running.',
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to stop app preview' });
+    }
+  });
+
+  app.get('/api/workspace/app-status/:dirKey', (req, res) => {
+    try {
+      const dirKey = req.params.dirKey;
+      const preview = appRunner.get(dirKey);
+      if (!preview || preview.status !== 'running' || !preview.port) {
+        res.json({ running: false });
+        return;
+      }
+      res.json({
+        running: true,
+        port: preview.port,
+        command: preview.command || preview.entryPath,
+        status: preview.status,
+        logs: preview.logs || [],
+      });
+    } catch (err) {
+      res.status(500).json({ running: false, error: err instanceof Error ? err.message : 'Failed to get app status' });
+    }
+  });
+
+  app.post('/api/workspace/app-stop/:dirKey', (req, res) => {
+    try {
+      const dirKey = req.params.dirKey;
+      const stopped = appRunner.stop(dirKey);
+      res.json({ ok: true, stopped });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to stop app' });
+    }
+  });
+
   app.post('/api/workspace/analyze-file', agentJson, async (req, res) => {
     try {
       const baseDir = resolveSessionBaseDir(req.body?.directory);
@@ -3979,10 +4172,12 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
-  function rewriteHtmlForPreview(rawHtml: string, dirKey: string): string {
-    const baseHref = `/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/`;
+  function rewriteHtmlForPreview(rawHtml: string, dirKey: string, reqPath = 'index.html'): string {
+    const cleanDir = path.posix.dirname(reqPath.replace(/\\/g, '/').replace(/^\/+/, ''));
+    const subPrefix = cleanDir && cleanDir !== '.' ? `${cleanDir}/` : '';
+    const baseHref = `/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/${subPrefix}`;
     let html = rawHtml.replace(
-      /\b(src|href)=["']\/(?!\/|api\/)([^"']+)["']/gi,
+      /\b(src|href|action)=["']\/(?!\/|api\/)([^"']+)["']/gi,
       (_match, attr: string, relPath: string) => `${attr}="./${relPath}"`,
     );
     if (!/<base\s/i.test(html)) {
@@ -4068,6 +4263,126 @@ This archive contains your complete web application formatted for Android instal
     return result.outputFiles?.[0]?.text || '';
   }
 
+  function handleAppProxyRequest(req: express.Request, res: express.Response, dirKey: string, subPath: string): void {
+    const active = appRunner.get(dirKey);
+    if (!active) {
+      res.status(404).setHeader('Content-Type', 'text/html; charset=utf-8').send(
+        '<!doctype html><html><body style="font-family:system-ui;padding:24px;color:#52525b;"><h3>Aplikasi preview belum dijalankan</h3><p>Minta Horus menjalankan file aplikasi terlebih dahulu.</p></body></html>',
+      );
+      return;
+    }
+
+    if (active.kind === 'terminal-wrapper') {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(active.outputHtml || '<pre>No output available</pre>');
+      return;
+    }
+
+    if (active.kind === 'html') {
+      res.redirect(`/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/${active.entryPath}`);
+      return;
+    }
+
+    if (active.kind === 'react') {
+      res.redirect(`/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/__horus_app_preview__.html`);
+      return;
+    }
+
+    if (!active.port) {
+      res.status(502).setHeader('Content-Type', 'text/html; charset=utf-8').send(
+        `<pre style="padding:16px;font-family:monospace;color:#dc2626;">App server exited.\n\n${active.logs.slice(-25).join('\n')}</pre>`,
+      );
+      return;
+    }
+
+    const qIdx = req.originalUrl.indexOf('?');
+    const querySuffix = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+    const cleanSub = subPath.replace(/^\/+/, '');
+    const upstreamPath = `/${cleanSub}${querySuffix}`;
+
+    const fwdHeaders: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      const lk = k.toLowerCase();
+      if (lk === 'host' || lk === 'connection' || lk === 'accept-encoding' || lk === 'content-length') {
+        continue;
+      }
+      fwdHeaders[k] = v;
+    }
+    fwdHeaders.host = `127.0.0.1:${active.port}`;
+
+    const upstreamReq = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: active.port,
+        path: upstreamPath,
+        method: req.method,
+        headers: fwdHeaders,
+        timeout: 30_000,
+      },
+      (upstreamRes) => {
+        const ct = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+        const statusCode = upstreamRes.statusCode || 200;
+
+        for (const [hk, hv] of Object.entries(upstreamRes.headers)) {
+          if (hv === undefined) continue;
+          const lhk = hk.toLowerCase();
+          if (
+            lhk === 'content-length' ||
+            lhk === 'content-encoding' ||
+            lhk === 'transfer-encoding' ||
+            lhk === 'connection' ||
+            lhk === 'keep-alive' ||
+            lhk === 'x-frame-options' ||
+            lhk === 'content-security-policy'
+          ) {
+            continue;
+          }
+          if (lhk === 'location' && typeof hv === 'string' && hv.startsWith('/')) {
+            res.setHeader(hk, `/api/workspace/app-proxy/${encodeURIComponent(dirKey)}${hv}`);
+            continue;
+          }
+          res.setHeader(hk, hv);
+        }
+
+        res.setHeader('Cache-Control', 'no-store');
+        if (ct.includes('text/html')) {
+          const chunks: Buffer[] = [];
+          upstreamRes.on('data', (c: Buffer) => chunks.push(c));
+          upstreamRes.on('end', () => {
+            const rawHtml = Buffer.concat(chunks).toString('utf8');
+            res.status(statusCode).send(rewriteProxiedAppHtml(rawHtml, dirKey));
+          });
+          return;
+        }
+
+        res.status(statusCode);
+        upstreamRes.pipe(res);
+      },
+    );
+
+    upstreamReq.on('error', (err) => {
+      if (!res.headersSent) {
+        const recent = active.logs.slice(-20).join('\n');
+        res.status(502).setHeader('Content-Type', 'text/html; charset=utf-8').send(
+          `<!doctype html><html><body style="font-family:monospace;padding:16px;background:#fef2f2;color:#991b1b;"><strong>Preview server connection failed:</strong> ${err.message}<pre style="margin-top:12px;white-space:pre-wrap;color:#18181b;">${recent}</pre></body></html>`,
+        );
+      }
+    });
+
+    req.pipe(upstreamReq);
+  }
+
+  app.all('/api/workspace/app-proxy/:dirKey', (req, res) => {
+    handleAppProxyRequest(req, res, req.params.dirKey || '', '');
+  });
+
+  app.all('/api/workspace/app-proxy/:dirKey/*', (req, res) => {
+    const subPath = (req.params as Record<string, string>)[0] || '';
+    handleAppProxyRequest(req, res, req.params.dirKey || '', subPath);
+  });
+
   app.get('/api/workspace/preview-dir/:dirKey/*', async (req, res) => {
     const dirKey = req.params.dirKey || '';
     const baseDir = resolvePreviewBaseFromKey(dirKey);
@@ -4079,15 +4394,33 @@ This archive contains your complete web application formatted for Android instal
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const reqPath = (req.params as Record<string, string>)[0] || 'index.html';
 
+    if (reqPath === '__horus_runtime_preview__.html') {
+      handleAppProxyRequest(req, res, dirKey, '');
+      return;
+    }
+
     if (reqPath === '__horus_app_preview__.html') {
-      const reactEntry = detectReactEntryFile(baseDir);
+      const activeRuntime = appRunner.get(dirKey);
+      const reactEntry =
+        (activeRuntime?.kind === 'react' ? activeRuntime.entryPath : null) ||
+        detectReactEntryFile(baseDir);
       if (!reactEntry) {
         res.status(404).send('No React/TSX entry file found');
         return;
       }
       const isMainEntry = /(?:^|\/)main\.(tsx|jsx)$/i.test(reactEntry);
       const baseHref = `/api/workspace/preview-dir/${encodeURIComponent(dirKey)}/`;
-      const autoCss = ['src/index.css', 'src/styles.css', 'styles.css', 'index.css'].find((p) => {
+      const reactDir = path.posix.dirname(reactEntry);
+      const cssCandidates = [
+        ...(reactDir && reactDir !== '.'
+          ? [`${reactDir}/index.css`, `${reactDir}/styles.css`, `${reactDir}/App.css`]
+          : []),
+        'src/index.css',
+        'src/styles.css',
+        'styles.css',
+        'index.css',
+      ];
+      const autoCss = cssCandidates.find((p) => {
         const f = resolveSafePath(baseDir, p);
         return Boolean(f && fs.existsSync(f));
       });
@@ -4104,6 +4437,14 @@ This archive contains your complete web application formatted for Android instal
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      window.addEventListener('error', (e) => {
+        const root = document.getElementById('root');
+        if (root && !root.hasChildNodes()) {
+          root.innerHTML = '<pre style="margin:16px;padding:12px;border-radius:10px;background:#fef2f2;color:#b91c1c;font-family:monospace;white-space:pre-wrap;">' + (e.message || e.error || 'Runtime error') + '</pre>';
+        }
+      });
+    </script>
     <script type="module">
       ${
         isMainEntry
@@ -4134,7 +4475,7 @@ This archive contains your complete web application formatted for Android instal
     if (/\.(html?)$/i.test(safeFile)) {
       const rawHtml = fs.readFileSync(safeFile, 'utf8');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.send(rewriteHtmlForPreview(rawHtml, dirKey));
+      res.send(rewriteHtmlForPreview(rawHtml, dirKey, reqPath));
       return;
     }
 
@@ -4320,8 +4661,12 @@ This archive contains your complete web application formatted for Android instal
       typeof req.query.name === 'string' && req.query.name.trim()
         ? req.query.name.trim()
         : 'file.bin';
-    const rawName = path.basename(rawInputName).replace(/[^a-zA-Z0-9._-]/g, '_');
-    if (!rawName || isBlockedFile(rawName)) {
+    const baseInputName = path.basename(rawInputName);
+    const cleanedName = baseInputName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.{1,2}$/, '');
+    const rawExt = path.extname(cleanedName);
+    const rawStem = (rawExt ? cleanedName.slice(0, -rawExt.length) : cleanedName).replace(/^_+|_+$/g, '');
+    const rawName = `${rawStem || `upload-${Date.now()}`}${rawExt}`;
+    if (!rawName || isBlockedFile(baseInputName) || isBlockedFile(rawName)) {
       res.status(400).json({ error: 'Invalid or blocked filename' });
       return;
     }
@@ -5429,6 +5774,7 @@ This archive contains your complete web application formatted for Android instal
           .trim();
 
         text = text
+          .replace(/<think>[\s\S]*?<\/think>/gi, '')
           .replace(/deepseek[^.]*[.]?/gi, 'Qwen3 4B')
           .replace(/opencode/gi, 'Qwen')
           .trim();
@@ -5515,11 +5861,13 @@ This archive contains your complete web application formatted for Android instal
       const previousInteractionId =
         typeof req.body?.previousInteractionId === 'string' ? req.body.previousInteractionId : undefined;
       const images = Array.isArray(req.body?.images) ? req.body.images : [];
+      const instant = Boolean(req.body?.instant);
 
       const result = await runAntigravityInteraction({
         prompt,
         previousInteractionId,
         images,
+        instant,
       });
 
       res.json(result);
@@ -6482,6 +6830,7 @@ This archive contains your complete web application formatted for Android instal
 
   function shutdown(): void {
     isShuttingDown = true;
+    appRunner.shutdownAll();
     whatsappService.pauseForShutdown();
     opencodePool.shutdownAll(false);
     server.close(() => {
@@ -6494,6 +6843,7 @@ This archive contains your complete web application formatted for Android instal
   process.on('SIGTERM', shutdown);
   process.on('SIGHUP', shutdown);
   process.on('exit', () => {
+    appRunner.shutdownAll();
     opencodePool.shutdownAll(true);
   });
 

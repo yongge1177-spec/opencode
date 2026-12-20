@@ -168,7 +168,7 @@ export function PaletteShowcaseCard({
   if (palettes.length === 0) return null;
 
   return (
-    <div className="my-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+    <div className="my-2.5 grid min-w-0 max-w-full grid-cols-1 sm:grid-cols-2 gap-2.5">
       {palettes.map((pal, idx) => {
         const isPicked = pickedName === pal.name;
         return (
@@ -302,7 +302,7 @@ export function UiReferenceCard({
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
-        className="my-2.5 overflow-hidden rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs"
+        className="my-2.5 min-w-0 max-w-full overflow-hidden rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs"
       >
         {/* Scaled Live Visual Mockup */}
         <div

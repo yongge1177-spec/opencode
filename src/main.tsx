@@ -2,7 +2,6 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { GoogleAuthBridge } from './components/GoogleAuthBridge';
-import { OverlayFloatPage } from './components/OverlayFloatPage';
 import './index.css';
 import './lib/nativeDownload';
 import { initializeBackgroundNotification } from './lib/backgroundNotification';
@@ -42,15 +41,12 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
   }
 }
 
-const isOverlayFloat = new URLSearchParams(window.location.search).get('horus_overlay') === '1';
 const isGoogleAuthBridge = new URLSearchParams(window.location.search).get('horus_auth') === 'google';
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>{isGoogleAuthBridge ? <GoogleAuthBridge /> : isOverlayFloat ? <OverlayFloatPage /> : <App />}</ErrorBoundary>,
+  <ErrorBoundary>{isGoogleAuthBridge ? <GoogleAuthBridge /> : <App />}</ErrorBoundary>,
 );
 
-if (!isOverlayFloat) {
-  void initializeBackgroundNotification().catch((error) => {
-    console.warn('[Horus background notification]', error);
-  });
-}
+void initializeBackgroundNotification().catch((error) => {
+  console.warn('[Horus background notification]', error);
+});

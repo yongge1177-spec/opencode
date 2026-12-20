@@ -582,7 +582,7 @@ export function ChatFileDownloads({
   const downloadFiles = uniqueItems;
 
   return (
-    <div className="pt-1 space-y-2.5">
+    <div className="min-w-0 max-w-full pt-1 space-y-2.5">
       {previewImages.length > 0 && (
         <div className={`grid gap-2.5 ${previewImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1 max-w-xs'}`}>
           {previewImages.map((img) => {
@@ -623,7 +623,7 @@ export function ChatFileDownloads({
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.18, delay: Math.min(idx * 0.04, 0.16) }}
-              className="group flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-zinc-200/85 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/75 px-3.5 py-2.5"
+              className="group flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 overflow-hidden rounded-2xl border border-zinc-200/85 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-900/75 px-3.5 py-2.5"
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <span className="relative flex h-11 w-11 shrink-0 items-center justify-center transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3">

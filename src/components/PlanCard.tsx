@@ -42,7 +42,7 @@ export function PlanCard({
   const current = sections[Math.min(active, sections.length - 1)];
 
   return (
-    <div className="min-w-0 overflow-hidden rounded-3xl border border-zinc-200/90 dark:border-zinc-700/80 bg-white dark:bg-zinc-900">
+    <div className="w-full min-w-0 max-w-full overflow-hidden rounded-3xl border border-zinc-200/90 dark:border-zinc-700/80 bg-white dark:bg-zinc-900">
       <div className="flex items-center justify-between px-4 pt-3">
         <span className="font-display text-[15px] font-semibold text-zinc-950 dark:text-white">PRD</span>
         <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{sections.length} bagian</span>
@@ -63,7 +63,7 @@ export function PlanCard({
           </button>
         ))}
       </div>
-      <div className="max-h-[60dvh] overflow-y-auto px-4 py-3">{renderBody(current.body.join('\n'))}</div>
+      <div className="min-w-0 max-w-full max-h-[60dvh] overflow-y-auto overflow-x-hidden px-4 py-3">{renderBody(current.body.join('\n'))}</div>
       {actions && (
         <div className="border-t border-zinc-100 dark:border-zinc-800 px-4 py-3">
           {decision === 'approved' ? (

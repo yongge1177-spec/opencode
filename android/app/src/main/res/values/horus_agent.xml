@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="horus_accessibility_description">Menampilkan ikon Horus melayang. Saat kamu memberi perintah, Horus membaca isi layar (teksnya dikirim ke server Horus dan model AI) lalu mengetuk, mengetik, dan menggeser untuk kamu. Kirim, bayar, dan hapus selalu ditanyakan dulu. App bank dan dompet digital tidak dibaca.</string>
+    <string name="horus_accessibility_description">Menampilkan ikon Horus melayang murni lewat Aksesibilitas (tanpa izin tampil di atas aplikasi lain). Saat kamu memberi perintah, Horus membaca isi layar lalu mengetuk, mengetik, menggeser, atau mengambil screenshot untuk kamu. Kirim, bayar, hapus, dan order selalu ditanyakan dulu. App bank, dompet digital, dan kata sandi tetap diblokir.</string>
 </resources>
