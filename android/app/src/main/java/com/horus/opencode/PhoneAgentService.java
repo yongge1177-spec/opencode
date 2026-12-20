@@ -263,10 +263,8 @@ public class PhoneAgentService extends AccessibilityService {
         waitingReply = false;
         otp = null;
         replies.offer("\u0000");
-        if (overlay != null) {
-            overlay.setWorking(false, "");
-            overlay.endSteps();
-        }
+        pendingConfirm.offer(Boolean.FALSE);
+        uiWorking(false, "");
     }
 
     void startTask(String task) {
@@ -277,7 +275,7 @@ public class PhoneAgentService extends AccessibilityService {
         otp = null;
         otpApproved = false;
         replies.clear();
-        overlay.setWorking(true, "Membaca layar…");
+        uiWorking(true, "Membaca layar…");
         new Thread(() -> loop(task, mine), "horus-agent").start();
     }
 
@@ -337,7 +335,10 @@ public class PhoneAgentService extends AccessibilityService {
                 }
 
                 String emotion = action.optString("emotion");
-                if (!emotion.isEmpty()) main.post(() -> overlay.voiceEmotion(emotion));
+                if (!emotion.isEmpty()) {
+                    lastEmotion = emotion;
+                    ui(j("type", "emotion", "emotion", emotion));
+                }
                 if (name.equals("done")) {
                     finalText = action.optString("summary", note.isEmpty() ? pick(DONE_LINES) : note);
                     break;
@@ -370,27 +371,42 @@ public class PhoneAgentService extends AccessibilityService {
         memory.add("Tugas sebelumnya: " + task + " | Hasil: " + finalText);
         while (memory.size() > 6) memory.remove(0);
         String text = finalText;
-        main.post(() -> {
-            overlay.setWorking(false, "");
-            overlay.endSteps();
-            overlay.addMessage(false, text);
-            if (overlay.voiceActive()) overlay.voiceSay(text);
-            else overlay.openChat();
-        });
+        uiWorking(false, "");
+        ui(j("type", "message", "text", text, "emotion", lastEmotion));
     }
 
     private void step(int mine, String title, String detail) {
-        main.post(() -> {
-            if (mine != run) return;
-            overlay.setWorking(true, title);
-            overlay.addStep(title, detail);
-        });
+        if (mine != run) return;
+        uiWorking(true, title);
+        ui(j("type", "step", "title", title, "detail", detail));
     }
 
     private void finishStep(int mine, boolean ok) {
+        if (mine == run) ui(j("type", "stepdone", "ok", ok));
+    }
+
+    // ---------- kabar ke widget Horus (WebView) ----------
+    private volatile String lastEmotion = "happy";
+    final BlockingQueue<Boolean> pendingConfirm = new ArrayBlockingQueue<>(1);
+
+    static JSONObject j(Object... kv) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < kv.length; i += 2) o.put(String.valueOf(kv[i]), kv[i + 1]);
+        } catch (Exception ignored) {
+            // kunci selalu string
+        }
+        return o;
+    }
+
+    private void ui(JSONObject event) {
         main.post(() -> {
-            if (mine == run) overlay.finishStep(ok);
+            if (webFloat != null) webFloat.dispatch(event.toString());
         });
+    }
+
+    private void uiWorking(boolean on, String title) {
+        ui(j("type", "working", "on", on, "title", title == null ? "" : title));
     }
 
     private String labelOf(int id) {
@@ -438,33 +454,30 @@ public class PhoneAgentService extends AccessibilityService {
     private String waitReply(int mine, String question) throws InterruptedException {
         replies.clear();
         waitingReply = true;
-        main.post(() -> {
-            overlay.addMessage(false, question);
-            if (overlay.voiceActive()) overlay.voiceSay(question);
-            else overlay.openChat();
-        });
+        ui(j("type", "ask", "question", question, "emotion", lastEmotion));
         String answer = replies.poll(10, TimeUnit.MINUTES);
         waitingReply = false;
         if (answer == null || answer.equals("\u0000") || mine != run) {
             if (mine == run) stopTask();
             return null;
         }
-        main.post(overlay::closePanel);
+        uiWorking(true, "Melanjutkan…");
         sleep(700);
         return answer;
     }
 
     private boolean confirm(int mine, String what) throws InterruptedException {
-        BlockingQueue<Boolean> answer = new ArrayBlockingQueue<>(1);
-        main.post(() -> overlay.askConfirm(what, answer::offer));
+        pendingConfirm.clear();
+        ui(j("type", "confirm", "what", what));
         for (int i = 0; i < 600 && mine == run; i++) {
-            Boolean yes = answer.poll(500, TimeUnit.MILLISECONDS);
+            Boolean yes = pendingConfirm.poll(500, TimeUnit.MILLISECONDS);
             if (yes != null) {
+                ui(j("type", "confirm", "what", ""));
                 sleep(500);
                 return yes;
             }
         }
-        main.post(overlay::dismissConfirm);
+        ui(j("type", "confirm", "what", ""));
         return false;
     }
 
@@ -821,10 +834,14 @@ public class PhoneAgentService extends AccessibilityService {
             return;
         }
         overlay.setHidden(true);
+        if (webFloat != null) webFloat.setHidden(true);
         main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
-                if (!appInForeground) overlay.setHidden(false);
+                if (!appInForeground) {
+                    overlay.setHidden(false);
+                    if (webFloat != null) webFloat.setHidden(false);
+                }
                 Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
                 boolean saved = hardware != null && savePicture(hardware.copy(Bitmap.Config.ARGB_8888, false));
                 result.getHardwareBuffer().close();
@@ -833,7 +850,10 @@ public class PhoneAgentService extends AccessibilityService {
 
             @Override
             public void onFailure(int errorCode) {
-                if (!appInForeground) overlay.setHidden(false);
+                if (!appInForeground) {
+                    overlay.setHidden(false);
+                    if (webFloat != null) webFloat.setHidden(false);
+                }
                 overlay.flash("Screenshot gagal (kode " + errorCode + ")");
             }
         }), 350);

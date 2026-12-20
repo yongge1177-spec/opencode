@@ -186,6 +186,12 @@ final class WebFloat {
         web.loadUrl(base + "/?horus_overlay=1");
     }
 
+    /** Kirim kabar dari agent HP ke widget (window.__horusPhone). */
+    void dispatch(String json) {
+        if (web == null) return;
+        web.evaluateJavascript("window.__horusPhone&&window.__horusPhone(JSON.parse(" + org.json.JSONObject.quote(json) + "))", null);
+    }
+
     void setHidden(boolean value) {
         hidden = value;
         if (root != null) root.setVisibility(value ? View.INVISIBLE : View.VISIBLE);
@@ -257,6 +263,29 @@ final class WebFloat {
                 open = value;
                 apply();
             });
+        }
+
+        /** Perintah dari widget: jalankan di HP (atau jawab pertanyaan agent). */
+        @JavascriptInterface
+        public void startTask(String text) {
+            if (text == null || text.trim().isEmpty()) return;
+            main.post(() -> service.submit(text.trim()));
+        }
+
+        @JavascriptInterface
+        public void stopTask() {
+            main.post(service::stopTask);
+        }
+
+        /** Rem darurat: Gerak OFF = agent berhenti menyentuh layar. */
+        @JavascriptInterface
+        public void setControl(boolean on) {
+            service.setControlEnabled(on);
+        }
+
+        @JavascriptInterface
+        public void answerConfirm(boolean yes) {
+            service.pendingConfirm.offer(yes);
         }
 
         @JavascriptInterface

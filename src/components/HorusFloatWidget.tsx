@@ -63,6 +63,21 @@ interface HorusOverlayBridge {
   panelHeight?: (px: number) => void;
   moveBy?: (dx: number, dy: number) => void;
   dragEnd?: () => void;
+  /** Kendali HP lewat layanan aksesibilitas Android. */
+  startTask?: (text: string) => void;
+  stopTask?: () => void;
+  setControl?: (on: boolean) => void;
+  answerConfirm?: (yes: boolean) => void;
+}
+
+interface PhoneEvent {
+  type: 'working' | 'step' | 'stepdone' | 'message' | 'ask' | 'confirm' | 'emotion';
+  on?: boolean;
+  title?: string;
+  text?: string;
+  question?: string;
+  what?: string;
+  emotion?: string;
 }
 
 function overlayBridge(): HorusOverlayBridge | null {
@@ -118,6 +133,15 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
   const [agAuthBusy, setAgAuthBusy] = useState(false);
   const [agAuthError, setAgAuthError] = useState('');
   const [messages, setMessages] = useState<FloatMessage[]>([]);
+  // Agent HP (hanya di ikon melayang): sedang bekerja / menunggu jawaban / minta izin
+  const [phone, setPhone] = useState<{ working: boolean; title: string; asking: boolean; confirm: string }>({
+    working: false,
+    title: '',
+    asking: false,
+    confirm: '',
+  });
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
 
   // Draggable bubble position
   const [bubblePos, setBubblePos] = useState<{ x: number; y: number }>(() => {
@@ -619,6 +643,23 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
+      const phoneBridge = overlay ? overlayBridge() : null;
+      // Gerak ON di ikon melayang: perintah dijalankan langsung di HP (atau jadi jawaban untuk pertanyaan agent)
+      if (text && phoneBridge?.startTask && (phoneRef.current.asking || (controlEnabled && !phoneRef.current.working))) {
+        unlockAudioContext();
+        stopListening();
+        stopSpeaking();
+        const answering = phoneRef.current.asking;
+        setMessages((prev) => [...prev.slice(-30), { id: `u_${Date.now()}`, role: 'user', text }]);
+        setInput('');
+        setPhone((p) => ({ ...p, working: true, asking: false, title: answering ? 'Melanjutkan…' : 'Membaca layar…' }));
+        setFaceState('thinking');
+        setEmotion('focused');
+        phoneBridge.startTask(text);
+        // tutup panel supaya layar yang dikerjakan kelihatan; panel muncul lagi saat ada kabar
+        setOpen(false);
+        return;
+      }
       if (!text || isBusy) return;
       unlockAudioContext();
       stopListening();
@@ -707,8 +748,52 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
         setIsBusy(false);
       }
     },
-    [clientId, controlEnabled, isBusy, messages, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking, unlockAudioContext],
+    [clientId, controlEnabled, isBusy, messages, overlay, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking, unlockAudioContext],
   );
+
+  // Kabar dari agent HP (Android) -> widget
+  useEffect(() => {
+    if (!overlay) return;
+    const w = window as unknown as { __horusPhone?: (ev: PhoneEvent) => void };
+    const toEmotion = (e?: string): LivingFaceEmotion => (e ? (e as LivingFaceEmotion) : 'happy');
+    w.__horusPhone = (ev) => {
+      switch (ev.type) {
+        case 'working':
+          setPhone((p) => ({ ...p, working: !!ev.on, title: ev.on ? ev.title || p.title : '', confirm: ev.on ? p.confirm : '' }));
+          if (ev.on) {
+            setFaceState('thinking');
+          } else {
+            setFaceState((f) => (f === 'thinking' ? 'idle' : f));
+          }
+          break;
+        case 'step':
+          setPhone((p) => ({ ...p, title: ev.title || p.title }));
+          break;
+        case 'emotion':
+          setTempEmotion(toEmotion(ev.emotion), 4000);
+          break;
+        case 'message':
+        case 'ask': {
+          const text = (ev.type === 'ask' ? ev.question : ev.text) || 'Siap!';
+          const emo = toEmotion(ev.emotion);
+          setMessages((prev) => [...prev.slice(-30), { id: `p_${Date.now()}`, role: 'assistant', text, emotion: emo }]);
+          setPhone((p) => ({ ...p, asking: ev.type === 'ask', working: ev.type === 'ask' ? p.working : false }));
+          setOpen(true);
+          speakText(text, emo);
+          break;
+        }
+        case 'confirm':
+          setPhone((p) => ({ ...p, confirm: ev.what || '' }));
+          if (ev.what) setOpen(true);
+          break;
+        default:
+          break;
+      }
+    };
+    return () => {
+      delete w.__horusPhone;
+    };
+  }, [overlay, setTempEmotion, speakText]);
 
   const startListening = useCallback(async () => {
     stopSpeaking();
@@ -1014,7 +1099,11 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                     type="button"
                     role="switch"
                     aria-checked={controlEnabled}
-                    onClick={() => setControlEnabled((v) => !v)}
+                    onClick={() => {
+                      const next = !controlEnabled;
+                      setControlEnabled(next);
+                      if (overlay) overlayBridge()?.setControl?.(next);
+                    }}
                     className={`relative inline-flex h-[24px] w-[44px] shrink-0 items-center rounded-full transition-colors ${
                       controlEnabled ? 'bg-[#6D4C91]' : 'bg-zinc-300 dark:bg-zinc-700'
                     }`}
@@ -1291,6 +1380,47 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
               )}
             </div>
 
+            {overlay && (phone.working || phone.confirm) && (
+              <div className="mx-3.5 mb-1.5 flex items-center gap-2 rounded-2xl bg-[#F1F3F6] dark:bg-zinc-800 px-3.5 py-2 text-[13px] text-zinc-700 dark:text-zinc-200">
+                <span className="min-w-0 flex-1 truncate">
+                  {phone.confirm ? `Izinkan: ${phone.confirm}?` : phone.title || 'Sedang bekerja…'}
+                </span>
+                {phone.confirm ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        overlayBridge()?.answerConfirm?.(true);
+                        setPhone((p) => ({ ...p, confirm: '' }));
+                        setOpen(false);
+                      }}
+                      className="rounded-full bg-[#111827] dark:bg-white px-3 py-1 text-[12px] font-medium text-white dark:text-zinc-900"
+                    >
+                      Ya
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        overlayBridge()?.answerConfirm?.(false);
+                        setPhone((p) => ({ ...p, confirm: '' }));
+                      }}
+                      className="rounded-full bg-zinc-300 dark:bg-zinc-700 px-3 py-1 text-[12px] font-medium"
+                    >
+                      Tidak
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => overlayBridge()?.stopTask?.()}
+                    className="rounded-full bg-[#F94D3B] px-3 py-1 text-[12px] font-medium text-white"
+                  >
+                    Berhenti
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Clean Bottom Input Row (matches reference screenshot!) */}
             <form
               onSubmit={(e) => {
@@ -1323,7 +1453,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
               </div>
               <button
                 type="submit"
-                disabled={isBusy || !input.trim()}
+                disabled={(isBusy && !phone.asking) || !input.trim()}
                 aria-label="Kirim"
                 className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full bg-[#111827] dark:bg-white text-white dark:text-zinc-900 disabled:opacity-70 transition-transform active:scale-95"
               >
