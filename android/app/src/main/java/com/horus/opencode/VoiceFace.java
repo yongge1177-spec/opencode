@@ -49,9 +49,77 @@ final class VoiceFace extends View {
     private long last, blinkStart = -1, nextBlink = 1500, nextGlance = 2200;
     private boolean doubleBlinkPending;
     private float glanceX, glanceY;
+    private boolean idleLife;
+    private long nextMoodAt = 2400;
+    private int moodStep;
+    private float dragTilt, dragTiltTarget, dragLookX, dragLookY;
+    private float squash; // jelly squash/stretch pulse (+1 = stretch vertical, -1 = squash horizontal)
+    private float sparkBurst; // 0..1 burst timer for tiny floating sparkles/hearts
+    private int sparkColor = 0xFFFFE066;
+    private boolean sparkHearts;
+    private float breathGlow;
+    private final float[][] sparks = new float[6][5]; // {xOff, yOff, vx, vy, phase}
+
+    private static final int[] IDLE_MOODS = {
+            NEUTRAL, HAPPY, NEUTRAL, CURIOUS, WINK, NEUTRAL, EXCITED, HAPPY, NEUTRAL, LOVE
+    };
 
     VoiceFace(Context context) {
         super(context);
+    }
+
+    void setIdleLife(boolean enabled) {
+        idleLife = enabled;
+        if (enabled) {
+            expr = NEUTRAL;
+            exprUntil = 0;
+            nextMoodAt = (System.currentTimeMillis() - t0) + 1800 + rnd.nextInt(1400);
+        }
+        invalidate();
+    }
+
+    void setDragMotion(float vx, float vy) {
+        dragTiltTarget = Math.max(-18f, Math.min(18f, vx * 0.52f));
+        dragLookX = Math.max(-0.26f, Math.min(0.26f, vx * 0.012f));
+        dragLookY = Math.max(-0.18f, Math.min(0.18f, vy * 0.009f));
+        invalidate();
+    }
+
+    void clearDragMotion() {
+        dragTiltTarget = 0f;
+        dragLookX = 0f;
+        dragLookY = 0f;
+    }
+
+    void poke(int emotion) {
+        pop = 1f;
+        squash = 0.9f;
+        express(emotion, 1900);
+        triggerSparks(emotion == LOVE);
+    }
+
+    void landBounce(boolean onLeftEdge) {
+        squash = -0.85f;
+        pop = 0.7f;
+        dragTilt = onLeftEdge ? -11f : 11f;
+        dragTiltTarget = 0f;
+        invalidate();
+    }
+
+    private void triggerSparks(boolean hearts) {
+        sparkBurst = 1f;
+        sparkHearts = hearts;
+        sparkColor = hearts ? PINK : (expr == TRADING ? TRADE_GREEN : 0xFFFFD166);
+        for (int i = 0; i < sparks.length; i++) {
+            float angle = (float) (-Math.PI * 0.15 - (Math.PI * 0.7) * (i / (float) (sparks.length - 1))
+                    + (rnd.nextFloat() - 0.5f) * 0.25f);
+            float speed = 0.45f + rnd.nextFloat() * 0.45f;
+            sparks[i][0] = (float) Math.cos(angle) * 0.2f;
+            sparks[i][1] = (float) Math.sin(angle) * 0.15f;
+            sparks[i][2] = (float) Math.cos(angle) * speed;
+            sparks[i][3] = (float) Math.sin(angle) * speed - 0.25f;
+            sparks[i][4] = rnd.nextFloat() * 6.28f;
+        }
     }
 
     void setState(int next) {
@@ -80,7 +148,12 @@ final class VoiceFace extends View {
     }
 
     void express(int emotion, long ms) {
-        if (emotion != expr) pop = 1f;
+        if (emotion != expr) {
+            pop = 1f;
+            if (emotion == EXCITED || emotion == LOVE || emotion == WINK || emotion == HAPPY) {
+                triggerSparks(emotion == LOVE);
+            }
+        }
         expr = emotion;
         exprUntil = emotion == NEUTRAL || ms <= 0 ? 0 : System.currentTimeMillis() + ms;
         invalidate();
@@ -131,9 +204,28 @@ final class VoiceFace extends View {
         float cy = outer.centerY();
         if (expr != NEUTRAL && exprUntil > 0 && abs > exprUntil) expr = NEUTRAL;
 
-        float tLookX = 0, tLookY = 0, tOpen = 1f, tM = 0.26f, tSm = 0.28f, tW = 1f;
-        float tBob = (float) Math.sin(t * 2.1) * 0.018f, tTilt = (float) Math.sin(t * 1.15) * 1.1f;
-        float tBoost = 1f, tCheek = 0.14f, tShift = 0f, tBrowLift = 0f, tBrowTilt = 0f;
+        // Siklus ekspresi hidup otomatis di ikon melayang saat diam
+        if (idleLife && state == IDLE && now >= nextMoodAt && Math.abs(dragTiltTarget) < 1f) {
+            int nextMood = IDLE_MOODS[moodStep % IDLE_MOODS.length];
+            moodStep++;
+            long hold = nextMood == NEUTRAL ? 2600 + rnd.nextInt(1800) : 1650 + rnd.nextInt(1100);
+            nextMoodAt = now + hold;
+            if (nextMood != expr) {
+                expr = nextMood;
+                exprUntil = 0;
+                pop = nextMood == EXCITED || nextMood == LOVE ? 1f : 0.72f;
+                squash = nextMood == EXCITED ? 0.65f : 0.3f;
+                if (nextMood == EXCITED || nextMood == LOVE || nextMood == WINK) {
+                    triggerSparks(nextMood == LOVE);
+                }
+            }
+        }
+
+        float tLookX = dragLookX, tLookY = dragLookY, tOpen = 1f, tM = 0.26f, tSm = 0.28f, tW = 1f;
+        float tBob = (float) (Math.sin(t * 2.55) * 0.042 + Math.sin(t * 1.1) * 0.014);
+        float tTilt = (float) Math.sin(t * 1.55) * 2.6f + dragTiltTarget;
+        float tBoost = 1f, tCheek = 0.18f, tShift = dragLookX * 0.3f, tBrowLift = 0f, tBrowTilt = 0f;
+        breathGlow = 0.5f + 0.5f * (float) Math.sin(t * 2.6);
 
         switch (state) {
             case LISTENING:
@@ -188,14 +280,14 @@ final class VoiceFace extends View {
         }
 
         if (now >= nextGlance) {
-            nextGlance = now + 1600 + rnd.nextInt(2600);
-            glanceX = (rnd.nextFloat() - 0.5f) * 0.12f;
-            glanceY = (rnd.nextFloat() - 0.5f) * 0.06f;
+            nextGlance = now + (idleLife ? 1100 + rnd.nextInt(1500) : 1600 + rnd.nextInt(2600));
+            glanceX = (rnd.nextFloat() - 0.5f) * (idleLife ? 0.24f : 0.12f);
+            glanceY = (rnd.nextFloat() - 0.5f) * (idleLife ? 0.14f : 0.06f);
         }
         if (state != THINKING) {
             tLookX += glanceX;
             tLookY += glanceY;
-            tShift += glanceX * 0.22f;
+            tShift += glanceX * 0.28f;
         }
 
         int eyeMode = 0; // 0 oval, 1 arc, 2 heart
@@ -295,34 +387,74 @@ final class VoiceFace extends View {
         faceShift += (tShift - faceShift) * k;
         browLift += (tBrowLift - browLift) * k;
         browTilt += (tBrowTilt - browTilt) * k;
+        dragTilt += (dragTiltTarget - dragTilt) * (1f - (float) Math.exp(-dt * 14f));
+        dragTiltTarget *= (float) Math.exp(-dt * 4.5f);
+        squash *= (float) Math.exp(-dt * 6.5f);
         shownLevel += (level - shownLevel) * (1f - (float) Math.exp(-dt * 20f));
         level = Math.max(0f, level - dt * 1.8f);
-        pop = Math.max(0f, pop - dt * 3.4f);
+        pop = Math.max(0f, pop - dt * 3.1f);
+        if (sparkBurst > 0f) sparkBurst = Math.max(0f, sparkBurst - dt * 1.15f);
 
-        // 3 titik koral animasi di atas kepala
-        float dotY = Math.max(fh * 0.12f, outer.top - fh * 0.22f);
-        float dotR = Math.max(4f, fh * 0.056f);
+        // 3 titik antena koral animasi di atas kepala (selalu hidup & berirama)
+        float dotY = Math.max(fh * 0.11f, outer.top - fh * 0.22f) + bob * h * 0.65f;
+        float dotR = Math.max(3.6f, fh * 0.056f);
         float gap = dotR * 3.1f;
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         for (int i = 0; i < 3; i++) {
             float dx = cx + (i - 1) * gap;
-            float alpha = i == 0 ? 1f : i == 1 ? 0.62f : 0.3f;
-            float scale = 1f;
+            float wave = (float) Math.sin(t * 3.8f - i * 0.9f) * 0.5f + 0.5f;
+            float alpha = 0.45f + 0.55f * wave;
+            float scale = 0.88f + 0.28f * wave;
+            float hop = (wave - 0.5f) * dotR * 1.45f;
             if (state == THINKING || state == LISTENING) {
-                float wave = (float) Math.sin(t * 7.2f - i * 1.05f) * 0.5f + 0.5f;
+                wave = (float) Math.sin(t * 7.8f - i * 1.05f) * 0.5f + 0.5f;
                 alpha = 0.25f + 0.75f * wave;
-                scale = 0.86f + 0.36f * wave;
+                scale = 0.84f + 0.42f * wave;
+                hop = (scale - 1f) * dotR * 1.7f;
             } else if (state == SPEAKING) {
-                float wave = Math.abs((float) Math.sin(t * 10f + i * 1.1f));
+                wave = Math.abs((float) Math.sin(t * 10.5f + i * 1.1f));
                 alpha = 0.4f + 0.6f * wave;
-                scale = 0.88f + 0.28f * wave;
+                scale = 0.88f + 0.32f * wave;
+                hop = wave * dotR * 1.2f;
             }
             paint.setColor(expr == TRADING && i == 0 ? TRADE_GREEN : CORAL);
             paint.setAlpha((int) (255 * alpha));
-            c.drawCircle(dx, dotY - (state == THINKING ? (scale - 1f) * dotR * 1.2f : 0f), dotR * scale, paint);
+            c.drawCircle(dx, dotY - hop, dotR * scale, paint);
         }
         paint.setAlpha(255);
+
+        // partikel sparkle / hati kecil saat ganti ekspresi atau diketuk
+        if (sparkBurst > 0.02f) {
+            float progress = 1f - sparkBurst;
+            for (int i = 0; i < sparks.length; i++) {
+                float sx = cx + sparks[i][0] * fw + sparks[i][2] * fw * progress * 0.48f;
+                float sy = cy + sparks[i][1] * fh + sparks[i][3] * fh * progress * 0.72f - fh * 0.15f;
+                float sr = Math.max(2.5f, fh * 0.085f * (float) Math.sin(progress * Math.PI));
+                paint.setColor(sparkColor);
+                paint.setAlpha((int) (240 * (1f - progress * progress)));
+                if (sparkHearts) {
+                    drawHeart(c, sx, sy, sr * 1.2f);
+                } else {
+                    c.save();
+                    c.translate(sx, sy);
+                    c.rotate(progress * 110f + sparks[i][4] * 30f);
+                    path.reset();
+                    path.moveTo(0, -sr);
+                    path.lineTo(sr * 0.28f, -sr * 0.28f);
+                    path.lineTo(sr, 0);
+                    path.lineTo(sr * 0.28f, sr * 0.28f);
+                    path.lineTo(0, sr);
+                    path.lineTo(-sr * 0.28f, sr * 0.28f);
+                    path.lineTo(-sr, 0);
+                    path.lineTo(-sr * 0.28f, -sr * 0.28f);
+                    path.close();
+                    c.drawPath(path, paint);
+                    c.restore();
+                }
+            }
+            paint.setAlpha(255);
+        }
 
         // cincin suara koral saat mendengar
         if (state == LISTENING) {
@@ -340,19 +472,37 @@ final class VoiceFace extends View {
             paint.setAlpha(255);
         }
 
+        // aura napas lembut di belakang ikon melayang
+        if (idleLife && state == IDLE) {
+            paint.setStyle(Paint.Style.FILL);
+            float halo = fh * (0.04f + 0.055f * breathGlow);
+            paint.setColor(expr == TRADING ? TRADE_GREEN : CORAL);
+            paint.setAlpha((int) (26 + 30 * breathGlow));
+            tmp.set(outer);
+            tmp.offset(0, bob * h);
+            tmp.inset(-halo, -halo);
+            c.drawRoundRect(tmp, fh / 2f + halo, fh / 2f + halo, paint);
+            paint.setAlpha(255);
+        }
+
         c.save();
         c.translate(0, bob * h);
         float popWave = (float) Math.sin(pop * Math.PI);
-        float scX = 1f + 0.06f * popWave + (state == SPEAKING ? mouthM * 0.018f : 0f);
-        float scY = 1f + 0.075f * popWave - (state == SPEAKING ? mouthM * 0.015f : 0f);
+        float breath = idleLife ? (float) Math.sin(t * 2.55) * 0.028f : 0f;
+        float jelly = (float) Math.sin(t * 18f) * squash * 0.085f;
+        float scX = 1f + 0.065f * popWave - breath * 0.65f - jelly + (state == SPEAKING ? mouthM * 0.02f : 0f);
+        float scY = 1f + 0.08f * popWave + breath + jelly - (state == SPEAKING ? mouthM * 0.016f : 0f);
         c.scale(scX, scY, cx, cy);
-        c.rotate(tilt, cx, cy);
+        c.rotate(tilt + dragTilt * 0.45f, cx, cy);
 
-        // badan kapsul merah-koral
+        // badan kapsul merah-koral + kilap halus
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(shader);
         c.drawRoundRect(outer, fh / 2f, fh / 2f, paint);
         paint.setShader(null);
+        paint.setColor(0x38FFFFFF);
+        tmp.set(outer.left + fh * 0.14f, outer.top + fh * 0.08f, outer.right - fh * 0.22f, outer.top + fh * 0.24f);
+        c.drawRoundRect(tmp, fh * 0.08f, fh * 0.08f, paint);
 
         // wajah putih asimetris (pinggiran koral kiri lebih tebal seperti referensi)
         float borderRight = fh * 0.088f;
@@ -446,12 +596,12 @@ final class VoiceFace extends View {
                 float eh = eyeBaseH * sc;
                 tmp.set(-ew / 2f, -eh / 2f, ew / 2f, eh / 2f);
                 c.drawRoundRect(tmp, Math.min(ew, eh) / 2f, Math.min(ew, eh) / 2f, paint);
-                if (eh > fh * 0.12f && (expr == EXCITED || expr == SURPRISED || expr == CURIOUS || expr == TRADING || state == LISTENING)) {
+                if (eh > fh * 0.1f) {
                     paint.setColor(0xFFFFFFFF);
-                    float hr = ew * (expr == EXCITED ? 0.21f : 0.15f);
-                    c.drawCircle(-ew * 0.18f, -eh * 0.2f, hr, paint);
-                    if (expr == EXCITED || expr == SURPRISED) {
-                        c.drawCircle(ew * 0.16f, eh * 0.18f, hr * 0.52f, paint);
+                    float hr = ew * (expr == EXCITED || expr == SURPRISED ? 0.22f : 0.16f);
+                    c.drawCircle(-ew * 0.17f + lookX * ew * 0.2f, -eh * 0.2f + lookY * eh * 0.15f, hr, paint);
+                    if (expr == EXCITED || expr == SURPRISED || idleLife) {
+                        c.drawCircle(ew * 0.16f, eh * 0.19f, hr * 0.48f, paint);
                     }
                 }
                 c.restore();

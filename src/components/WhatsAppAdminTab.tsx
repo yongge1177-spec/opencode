@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   ExternalLink,
+  Gamepad2,
   ImagePlus,
   Megaphone,
   Pencil,
@@ -20,8 +21,10 @@ import {
   X,
 } from 'lucide-react';
 import type { WaStatusState } from './WhatsAppLinkTab';
+import { ChannelPushTool } from './ChannelPushTool';
+import { MinecraftAddonTool } from './MinecraftAddonTool';
 
-type AdminSection = 'broadcast' | 'groups' | 'channels' | 'push';
+type AdminSection = 'broadcast' | 'groups' | 'channels' | 'push' | 'push-channel' | 'mc-addon';
 
 interface WaChannelInfo {
   jid: string;
@@ -1353,12 +1356,63 @@ export function WhatsAppAdminTab({
 
       {/* Top Feature Switcher */}
       {mode === 'tools' ? (
-        <div className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 px-3.5 py-2.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-          <UserPlus className="h-3.5 w-3.5 shrink-0 text-zinc-600 dark:text-zinc-400" />
-          <span>Push Anggota Grup</span>
-          {isPushRunning && (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
-          )}
+        <div className="grid grid-cols-3 rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1 border border-transparent dark:border-zinc-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('push');
+              setFeedbackError(null);
+              setFeedbackSuccess(null);
+            }}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-1.5 text-[11px] sm:text-xs font-semibold transition-colors ${
+              section === 'push'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <UserPlus className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Push Grup</span>
+            {isPushRunning && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('push-channel');
+              setFeedbackError(null);
+              setFeedbackSuccess(null);
+            }}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-1.5 text-[11px] sm:text-xs font-semibold transition-colors ${
+              section === 'push-channel'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Push Saluran</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('mc-addon');
+              setFeedbackError(null);
+              setFeedbackSuccess(null);
+              if (channels.length === 0) {
+                void refreshChannels();
+              } else {
+                void fetchChannels();
+              }
+            }}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-1.5 text-[11px] sm:text-xs font-semibold transition-colors ${
+              section === 'mc-addon'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Addon MC</span>
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-3 rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1 border border-transparent dark:border-zinc-800/80">
@@ -1443,7 +1497,7 @@ export function WhatsAppAdminTab({
       )}
 
       {/* Not Connected Gate */}
-      {!isConnected && (
+      {!isConnected && section !== 'mc-addon' && section !== 'push-channel' && (
         <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-5 text-center space-y-3">
           <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-zinc-200/70 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
             {section === 'broadcast' ? (
@@ -2497,6 +2551,23 @@ export function WhatsAppAdminTab({
       )}
 
       {/* ──────────────── PUSH ANGGOTA GRUP SECTION ──────────────── */}
+      {section === 'push-channel' && (
+        <ChannelPushTool
+          isConnected={isConnected}
+          onOpenWhatsAppLink={onOpenWhatsAppLink}
+        />
+      )}
+
+      {section === 'mc-addon' && (
+        <MinecraftAddonTool
+          channels={channels}
+          channelsLoading={channelsLoading}
+          onRefreshChannels={() => void refreshChannels()}
+          isConnected={isConnected}
+          onOpenWhatsAppLink={onOpenWhatsAppLink}
+        />
+      )}
+
       {section === 'push' && (
         <div className="space-y-4">
           {!isPushRunning && pushCheckpoint && pushCheckpoint.totalRemaining > 0 && (
@@ -3320,10 +3391,10 @@ export function WhatsAppAdminTab({
                       ? `${pushProgress.cooldownReason || 'Jeda anti over-limit'} (${pushProgress.cooldownSec || 0} dtk)`
                       : pushProgress.phase === 'checking'
                         ? pushMode === 'group'
-                          ? 'Mengambil daftar anggota dari grup sumber...'
-                          : 'Mencari nomor WhatsApp aktif (blok HLR padat)...'
+                          ? 'Memisahkan anggota yang siap ditambah & yang sudah ada...'
+                          : 'Mengecek & memisahkan nomor WhatsApp aktif...'
                         : pushProgress.phase === 'adding'
-                          ? `Menambahkan ke ${pushProgress.currentGroupName || 'grup'}...`
+                          ? `Menambahkan sekaligus ke ${pushProgress.currentGroupName || 'grup'}...`
                           : pushProgress.phase === 'inviting'
                             ? `Mengirim link undangan via DM (${pushProgress.currentGroupName || 'grup'})...`
                             : pushProgress.phase === 'stopped'
@@ -3365,7 +3436,11 @@ export function WhatsAppAdminTab({
                   : ''}
                 {(pushProgress.dmInvited || 0) > 0 ? ` · DM Link: ${pushProgress.dmInvited}` : ''}
                 {(pushProgress.rateLimitHits || 0) > 0 ? ` · Auto-jeda limit: ${pushProgress.rateLimitHits}×` : ''}
-                {pushProgress.running && pushProgress.currentPhone ? ` · +${pushProgress.currentPhone}` : ''}
+                {pushProgress.running && pushProgress.currentPhone
+                  ? pushProgress.currentPhone.includes('sekaligus')
+                    ? ` · ${pushProgress.currentPhone}`
+                    : ` · +${pushProgress.currentPhone}`
+                  : ''}
               </p>
               {pushProgress.error && (
                 <p className="text-xs text-red-600 dark:text-red-400">{pushProgress.error}</p>

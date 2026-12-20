@@ -88,6 +88,14 @@ import {
   startAntigravityOAuth,
 } from './horus-antigravity-oauth.ts';
 import { WhatsAppAgentService } from './horus-whatsapp.ts';
+import {
+  McAddonShareManager,
+  fetchRandomMinecraftAddons,
+  isMediaFireConfigured,
+  normalizeCategory,
+  parseChannelPostToAddon,
+  sanitizeCredit,
+} from './horus-mc-addon.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PREFERRED_OPENCODE_PORT = Number(process.env.OPENCODE_PORT) || 4096;
@@ -256,6 +264,8 @@ const whatsappService = new WhatsAppAgentService({
   getAuthHeader: getUpstreamAuthHeader,
   ensureCloudflaredBin: () => opencodePool.ensureCloudflaredBin(),
 });
+
+const mcAddonShare = new McAddonShareManager((input) => whatsappService.postToChannels(input));
 
 // Background Keep-Alive Ping to keep OpenCode engine active and prevent idle shutdown
 setInterval(() => {
@@ -6142,6 +6152,48 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
+  app.get('/api/whatsapp/channels/followed', async (_req, res) => {
+    try {
+      const channels = await whatsappService.listFollowedChannels();
+      res.json({ channels });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal memuat daftar saluran yang diikuti.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/channels/discover', jsonParser, async (req, res) => {
+    try {
+      const query = typeof req.body?.query === 'string' ? req.body.query : '';
+      const count = Math.max(1, Math.min(25, Math.floor(Number(req.body?.count) || 5)));
+      const result = await whatsappService.discoverChannels({ query, count });
+      res.json(result);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mencari saluran WhatsApp.',
+      });
+    }
+  });
+
+  app.post('/api/whatsapp/channels/follow-batch', jsonParser, async (req, res) => {
+    try {
+      const inputs = Array.isArray(req.body?.inputs)
+        ? req.body.inputs.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const delayMs = Math.max(1500, Math.min(15000, Math.floor(Number(req.body?.delayMs) || 2000)));
+      const result = await whatsappService.followChannelsBatch(inputs, delayMs);
+      res.json(result);
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mengikuti saluran secara massal.',
+      });
+    }
+  });
+
   app.delete('/api/whatsapp/channels/:jid', (req, res) => {
     const ok = whatsappService.unlinkChannel(req.params.jid);
     if (!ok) {
@@ -6149,6 +6201,84 @@ This archive contains your complete web application formatted for Android instal
       return;
     }
     res.json({ ok: true, channels: whatsappService.listChannels() });
+  });
+
+  // ── Share Addon Minecraft Random & Repost dari Saluran Lain ──
+  app.get('/api/mc-addon/status', (_req, res) => {
+    res.json({
+      mediafireConfigured: isMediaFireConfigured(),
+      job: mcAddonShare.getState(),
+    });
+  });
+
+  app.post('/api/mc-addon/preview', jsonParser, async (req, res) => {
+    try {
+      const count = Math.max(1, Math.min(30, Math.floor(Number(req.body?.count) || 3)));
+      const category = normalizeCategory(req.body?.category);
+      const excludeIds = Array.isArray(req.body?.excludeIds)
+        ? req.body.excludeIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 100)
+        : [];
+      const addons = await fetchRandomMinecraftAddons({ count, category, excludeIds });
+      res.json({
+        addons,
+        mediafireConfigured: isMediaFireConfigured(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal mengambil daftar addon Minecraft.',
+      });
+    }
+  });
+
+  app.post('/api/mc-addon/from-channel', jsonParser, async (req, res) => {
+    try {
+      const input = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
+      const count = Math.max(1, Math.min(30, Math.floor(Number(req.body?.count) || 10)));
+      if (!input) {
+        res.status(400).json({ error: 'Tempel link saluran (whatsapp.com/channel/...), kode, atau ID @newsletter.' });
+        return;
+      }
+      const fetched = await whatsappService.fetchChannelPosts(input, count);
+      const addons = fetched.posts
+        .map((post) => parseChannelPostToAddon(post, fetched.channel.name))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+      res.json({
+        channel: fetched.channel,
+        totalPostsFetched: fetched.posts.length,
+        addons,
+      });
+    } catch (err) {
+      const typed = err as Error & { code?: string };
+      res.status(typed.code === 'WA_NOT_CONNECTED' ? 409 : 400).json({
+        error: typed.message || 'Gagal mengambil postingan addon dari saluran tersebut.',
+      });
+    }
+  });
+
+  app.post('/api/mc-addon/start', express.json({ limit: '25mb' }), async (req, res) => {
+    try {
+      const jids = Array.isArray(req.body?.jids)
+        ? req.body.jids.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const count = Math.max(1, Math.min(30, Math.floor(Number(req.body?.count) || 1)));
+      const category = normalizeCategory(req.body?.category);
+      const credit = sanitizeCredit(req.body?.credit);
+      const delaySec = Math.max(3, Math.min(60, Math.floor(Number(req.body?.delaySec) || 5)));
+      const addons = Array.isArray(req.body?.addons) ? req.body.addons.slice(0, 30) : undefined;
+
+      const job = await mcAddonShare.start({ jids, count, category, credit, delaySec, addons });
+      res.status(202).json({ ok: true, job });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memulai auto share addon Minecraft.',
+      });
+    }
+  });
+
+  app.post('/api/mc-addon/stop', (_req, res) => {
+    const stopped = mcAddonShare.stop();
+    res.json({ ok: stopped, job: mcAddonShare.getState() });
   });
 
   // ── Push Anggota Grup (Nomor Random Aktif / Custom) ──

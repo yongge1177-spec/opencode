@@ -9,9 +9,13 @@ import vm from 'node:vm';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadContentFromMessage,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  getBinaryNodeChild,
+  getBinaryNodeChildren,
   normalizeMessageContent,
+  proto,
   useMultiFileAuthState,
   type WAMessage,
   type WASocket,
@@ -127,6 +131,33 @@ export interface WaJoinGroupResult {
   status: 'joined' | 'pending' | 'already' | 'failed';
   jid?: string;
   error?: string;
+}
+
+export interface WaFoundChannel {
+  code: string;
+  inviteUrl: string;
+  jid: string;
+  name: string;
+  description: string;
+  subscribersCount: number;
+  verified: boolean;
+  alreadyFollowed: boolean;
+}
+
+export interface WaFollowChannelResult {
+  input: string;
+  jid?: string;
+  name?: string;
+  status: 'followed' | 'already' | 'failed';
+  error?: string;
+}
+
+export interface WaChannelPost {
+  id: string;
+  text: string;
+  timestamp: number;
+  imageBase64?: string;
+  imageMimeType?: string;
 }
 
 export type WaBroadcastStatus =
@@ -4331,6 +4362,77 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
     return [];
   }
 
+  public async listFollowedChannels(): Promise<
+    Array<{
+      jid: string;
+      name: string;
+      description: string;
+      inviteUrl?: string;
+      subscribersCount: number;
+      verified: boolean;
+      role: string;
+    }>
+  > {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+
+    const byJid = new Map<
+      string,
+      {
+        jid: string;
+        name: string;
+        description: string;
+        inviteUrl?: string;
+        subscribersCount: number;
+        verified: boolean;
+        role: string;
+      }
+    >();
+
+    try {
+      const subscribed = await this.fetchSubscribedNewsletters();
+      for (const item of subscribed) {
+        const summary = this.extractChannelMetadataSummary(item);
+        if (!summary) continue;
+        byJid.set(summary.jid, {
+          jid: summary.jid,
+          name: summary.name,
+          description: summary.description,
+          inviteUrl: summary.inviteCode ? `https://whatsapp.com/channel/${summary.inviteCode}` : undefined,
+          subscribersCount: summary.subscribersCount,
+          verified: summary.verified,
+          role: summary.role,
+        });
+      }
+    } catch {
+      // fall through to cached channels
+    }
+
+    // Also include any owned/admin channels already known locally
+    for (const ch of this.channels) {
+      if (!byJid.has(ch.jid)) {
+        byJid.set(ch.jid, {
+          jid: ch.jid,
+          name: ch.name,
+          description: ch.description,
+          inviteUrl: ch.inviteUrl,
+          subscribersCount: ch.subscribersCount,
+          verified: ch.verified,
+          role: ch.role,
+        });
+      }
+    }
+
+    // Sort followed (non-owned) channels first so picking another channel as source is effortless
+    return Array.from(byJid.values()).sort((a, b) => {
+      const aOwn = a.role === 'OWNER' || a.role === 'ADMIN' ? 1 : 0;
+      const bOwn = b.role === 'OWNER' || b.role === 'ADMIN' ? 1 : 0;
+      if (aOwn !== bOwn) return aOwn - bOwn;
+      return a.name.localeCompare(b.name, 'id');
+    });
+  }
+
   public listChannels(): WaChannelRecord[] {
     return [...this.channels];
   }
@@ -4395,6 +4497,479 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
     else this.channels.unshift(record);
     this.saveChannels();
     return record;
+  }
+
+  private extractChannelInviteCodes(text: string): string[] {
+    const codes = new Set<string>();
+    const re = /whatsapp\.com\/channel\/([A-Za-z0-9_-]{16,40})/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1]) codes.add(m[1]);
+    }
+    return Array.from(codes);
+  }
+
+  private extractChannelMetadataSummary(raw: unknown): {
+    jid: string;
+    name: string;
+    description: string;
+    inviteCode?: string;
+    subscribersCount: number;
+    verified: boolean;
+    role: string;
+  } | null {
+    const meta = raw as {
+      id?: string;
+      jid?: string;
+      name?: string;
+      description?: string;
+      invite?: string;
+      subscribers?: number;
+      verification?: string;
+      thread_metadata?: {
+        name?: { text?: string } | string;
+        description?: { text?: string } | string;
+        invite?: string;
+        subscribers_count?: string | number;
+        verification?: string;
+      };
+      viewer_metadata?: { role?: string };
+    } | null;
+
+    let rawId = meta?.id || (meta as any)?.jid || (meta as any)?.newsletter_jid || '';
+    if (rawId && !rawId.includes('@')) rawId = `${rawId}@newsletter`;
+    if (!rawId || !rawId.endsWith('@newsletter')) return null;
+
+    const thread = meta?.thread_metadata;
+    const rawName =
+      typeof thread?.name === 'string'
+        ? thread.name
+        : thread?.name?.text || meta?.name || (meta as any)?.subject || 'Saluran WhatsApp';
+    const rawDesc =
+      typeof thread?.description === 'string'
+        ? thread.description
+        : thread?.description?.text || meta?.description || '';
+    const inviteCode = (thread?.invite || meta?.invite || (meta as any)?.inviteCode || '').trim() || undefined;
+    const subsRaw = Number(thread?.subscribers_count ?? meta?.subscribers ?? (meta as any)?.subscribersCount ?? 0);
+    const verified = String(thread?.verification || meta?.verification || '').toUpperCase() === 'VERIFIED';
+    const role = String(meta?.viewer_metadata?.role || (meta as any)?.role || 'GUEST').toUpperCase();
+
+    return {
+      jid: rawId,
+      name: String(rawName).trim().slice(0, 100) || 'Saluran WhatsApp',
+      description: String(rawDesc).trim().slice(0, 240),
+      inviteCode,
+      subscribersCount: Number.isFinite(subsRaw) ? Math.max(0, Math.floor(subsRaw)) : 0,
+      verified,
+      role,
+    };
+  }
+
+  public async discoverChannels(opts: {
+    query?: string;
+    count?: number;
+  }): Promise<{ channels: WaFoundChannel[]; searchedQueries: string[]; rawLinksFound: number }> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+
+    const desiredCount = Math.max(1, Math.min(25, Math.floor(Number(opts.count) || 5)));
+    const topic = (opts.query || '').trim().slice(0, 600);
+
+    const randomTopics = [
+      'addon minecraft mcpe',
+      'informasi indonesia',
+      'berita teknologi',
+      'tips belajar coding',
+      'motivasi edukasi',
+      'hiburan meme indonesia',
+      'game mobile legends',
+      'resep kuliner',
+      'lowongan kerja',
+      'promo diskon',
+    ];
+
+    const shuffled = [...randomTopics].sort(() => Math.random() - 0.5);
+    const searchedQueries =
+      topic && this.extractChannelInviteCodes(topic).length === 0
+        ? [
+            `"whatsapp.com/channel" ${topic}`,
+            `saluran whatsapp ${topic} whatsapp.com/channel`,
+          ]
+        : [
+            `"whatsapp.com/channel" ${shuffled[0]}`,
+            `"whatsapp.com/channel" saluran whatsapp ${shuffled[1]}`,
+            `link saluran whatsapp ${shuffled[2]} whatsapp.com/channel`,
+          ];
+
+    const followedJids = new Set<string>();
+    try {
+      const subscribed = await this.fetchSubscribedNewsletters();
+      for (const item of subscribed) {
+        const summary = this.extractChannelMetadataSummary(item);
+        if (summary?.jid) followedJids.add(summary.jid);
+      }
+    } catch {
+      // non-fatal
+    }
+
+    const candidateCodes = new Set<string>();
+    const directoryUrls = new Set<string>();
+
+    // Allow pasting one or multiple direct whatsapp.com/channel/... links
+    for (const directCode of this.extractChannelInviteCodes(topic)) {
+      candidateCodes.add(directCode);
+    }
+
+    if (candidateCodes.size === 0) {
+      for (const q of searchedQueries) {
+        try {
+          const searchText = await phoneWebSearch(q);
+          for (const code of this.extractChannelInviteCodes(searchText)) {
+            candidateCodes.add(code);
+          }
+          for (const url of this.extractDirectoryUrls(searchText)) {
+            directoryUrls.add(url);
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      const pageList = Array.from(directoryUrls).slice(0, 5);
+      for (const pageUrl of pageList) {
+        if (candidateCodes.size >= desiredCount * 5) break;
+        try {
+          const page = await fetchWithSafeRedirects(pageUrl, {
+            accept: 'text/html,*/*',
+            timeoutMs: 9000,
+            maxBytes: 1.5 * 1024 * 1024,
+          });
+          const html = page.buffer.toString('utf8');
+          for (const code of this.extractChannelInviteCodes(html)) {
+            candidateCodes.add(code);
+          }
+        } catch {
+          // skip unreachable directory page
+        }
+      }
+    }
+
+    const allCodes = Array.from(candidateCodes).sort(() => Math.random() - 0.5);
+    const verified: WaFoundChannel[] = [];
+    const seenJids = new Set<string>();
+    const maxToVerify = Math.min(allCodes.length, Math.max(desiredCount * 4, 30));
+
+    for (let i = 0; i < maxToVerify && verified.length < desiredCount; i += 1) {
+      const code = allCodes[i];
+      try {
+        if (!this.sock || this.status !== 'connected') break;
+        const meta = await this.sock.newsletterMetadata('invite', code);
+        const summary = this.extractChannelMetadataSummary(meta);
+        if (!summary || seenJids.has(summary.jid)) continue;
+        seenJids.add(summary.jid);
+        const alreadyFollowed =
+          followedJids.has(summary.jid) ||
+          summary.role === 'SUBSCRIBER' ||
+          summary.role === 'ADMIN' ||
+          summary.role === 'OWNER';
+        if (alreadyFollowed && allCodes.length > desiredCount) continue;
+        verified.push({
+          code: summary.inviteCode || code,
+          inviteUrl: `https://whatsapp.com/channel/${summary.inviteCode || code}`,
+          jid: summary.jid,
+          name: summary.name,
+          description: summary.description,
+          subscribersCount: summary.subscribersCount,
+          verified: summary.verified,
+          alreadyFollowed,
+        });
+      } catch {
+        // invalid or expired channel link — skip
+      }
+      if (i < maxToVerify - 1 && verified.length < desiredCount) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+
+    return {
+      channels: verified,
+      searchedQueries: this.extractChannelInviteCodes(topic).length > 0 ? [] : searchedQueries,
+      rawLinksFound: allCodes.length,
+    };
+  }
+
+  public async followChannelsBatch(
+    rawInputs: string[],
+    delayMs = 2000,
+  ): Promise<{ results: WaFollowChannelResult[]; followedCount: number }> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+
+    const cleanInputs = Array.from(
+      new Set(
+        (Array.isArray(rawInputs) ? rawInputs : [])
+          .map((x) => (typeof x === 'string' ? x.trim() : ''))
+          .filter((x) => Boolean(this.extractChannelIdentifier(x))),
+      ),
+    ).slice(0, 25);
+
+    if (cleanInputs.length === 0) {
+      throw new Error('Tidak ada link atau ID saluran WhatsApp yang valid.');
+    }
+
+    const safeDelay = Math.max(1500, Math.min(15000, Math.floor(Number(delayMs) || 2000)));
+    const results: WaFollowChannelResult[] = [];
+    let followedCount = 0;
+
+    for (let i = 0; i < cleanInputs.length; i += 1) {
+      const input = cleanInputs[i];
+      const ident = this.extractChannelIdentifier(input);
+      if (!ident) {
+        results.push({ input, status: 'failed', error: 'Format link atau ID saluran tidak valid.' });
+        continue;
+      }
+
+      try {
+        if (!this.sock || this.status !== 'connected') {
+          throw new Error('Koneksi WhatsApp terputus.');
+        }
+
+        let targetJid = ident.type === 'jid' ? ident.key : '';
+        let channelName = '';
+        let alreadyRole = '';
+
+        const meta = await this.sock.newsletterMetadata(ident.type, ident.key);
+        const summary = this.extractChannelMetadataSummary(meta);
+        if (summary) {
+          targetJid = summary.jid;
+          channelName = summary.name;
+          alreadyRole = summary.role;
+        }
+
+        if (!targetJid || !targetJid.endsWith('@newsletter')) {
+          results.push({ input, status: 'failed', error: 'Saluran tidak ditemukan atau link tidak aktif.' });
+          continue;
+        }
+
+        if (alreadyRole === 'SUBSCRIBER' || alreadyRole === 'ADMIN' || alreadyRole === 'OWNER') {
+          results.push({ input, jid: targetJid, name: channelName || undefined, status: 'already' });
+          continue;
+        }
+
+        await this.sock.newsletterFollow(targetJid);
+        followedCount += 1;
+        results.push({
+          input,
+          jid: targetJid,
+          name: channelName || undefined,
+          status: 'followed',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/already|conflict|409/i.test(msg)) {
+          results.push({ input, status: 'already' });
+        } else if (/rate|overlimit|429|forbidden|403|blocked/i.test(msg)) {
+          results.push({
+            input,
+            status: 'failed',
+            error: 'Dibatasi WhatsApp sementara. Berhenti otomatis agar akun tetap aman.',
+          });
+          break;
+        } else {
+          results.push({
+            input,
+            status: 'failed',
+            error: /404|not-found|gone|410/i.test(msg)
+              ? 'Saluran tidak ditemukan atau sudah dihapus.'
+              : 'Gagal mengikuti saluran ini.',
+          });
+        }
+      }
+
+      if (i < cleanInputs.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, safeDelay));
+      }
+    }
+
+    return { results, followedCount };
+  }
+
+  private async downloadNewsletterImage(
+    imgMsg: proto.Message.IImageMessage,
+  ): Promise<{ base64: string; mimeType: string } | null> {
+    const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+    const rawMime = (imgMsg.mimetype || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    const safeMime = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(rawMime)
+      ? rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : rawMime
+      : 'image/jpeg';
+
+    // 1. Encrypted image (has mediaKey)
+    if (imgMsg.mediaKey && imgMsg.mediaKey.length > 0 && (imgMsg.directPath || imgMsg.url)) {
+      try {
+        const stream = await downloadContentFromMessage(
+          {
+            mediaKey: imgMsg.mediaKey,
+            directPath: imgMsg.directPath,
+            url: imgMsg.url,
+          },
+          'image',
+        );
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of stream) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > MAX_IMAGE_BYTES) return null;
+          chunks.push(buf);
+        }
+        const full = Buffer.concat(chunks);
+        if (full.length > 0) {
+          return { base64: full.toString('base64'), mimeType: safeMime };
+        }
+      } catch {
+        // fall through to unencrypted direct download
+      }
+    }
+
+    // 2. Unencrypted newsletter image on WhatsApp media CDN (mmg.whatsapp.net)
+    try {
+      let targetUrl: URL | null = null;
+      if (typeof imgMsg.directPath === 'string' && imgMsg.directPath.startsWith('/') && !imgMsg.directPath.startsWith('//')) {
+        targetUrl = new URL(`https://mmg.whatsapp.net${imgMsg.directPath}`);
+      } else if (typeof imgMsg.url === 'string' && imgMsg.url.startsWith('https://')) {
+        const parsed = new URL(imgMsg.url);
+        if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase().endsWith('.whatsapp.net')) {
+          targetUrl = parsed;
+        }
+      }
+      if (targetUrl) {
+        const res = await fetch(targetUrl.toString(), {
+          signal: AbortSignal.timeout(15000),
+        });
+        if (res.ok) {
+          const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          const len = Number(res.headers.get('content-length') || 0);
+          if (len <= MAX_IMAGE_BYTES && (!ct || ct.startsWith('image/') || ct === 'application/octet-stream')) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length > 0 && buf.length <= MAX_IMAGE_BYTES) {
+              const resolvedMime = ct.startsWith('image/') ? ct : safeMime;
+              if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(resolvedMime)) {
+                return { base64: buf.toString('base64'), mimeType: resolvedMime };
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to embedded thumbnail
+    }
+
+    // 3. Fallback to embedded thumbnail if reasonably crisp (>= 2KB)
+    if (imgMsg.jpegThumbnail && imgMsg.jpegThumbnail.length >= 2048 && imgMsg.jpegThumbnail.length <= MAX_IMAGE_BYTES) {
+      return {
+        base64: Buffer.from(imgMsg.jpegThumbnail).toString('base64'),
+        mimeType: 'image/jpeg',
+      };
+    }
+
+    return null;
+  }
+
+  public async fetchChannelPosts(
+    input: string,
+    count = 15,
+  ): Promise<{
+    channel: { jid: string; name: string; subscribersCount: number; inviteUrl?: string };
+    posts: WaChannelPost[];
+  }> {
+    if (!this.sock || this.status !== 'connected') {
+      throw this.makeNotConnectedError();
+    }
+    const ident = this.extractChannelIdentifier(input);
+    if (!ident) {
+      throw new Error('Tempel link saluran (whatsapp.com/channel/...), kode undangan, atau ID @newsletter yang valid.');
+    }
+    const meta = await this.sock.newsletterMetadata(ident.type, ident.key);
+    const summary = this.extractChannelMetadataSummary(meta);
+    if (!summary) {
+      throw new Error('Saluran WhatsApp sumber tidak ditemukan.');
+    }
+
+    const safeCount = Math.max(1, Math.min(30, Math.floor(Number(count) || 15)));
+    const rawNode = await this.sock.newsletterFetchMessages(summary.jid, safeCount, 0, 0);
+
+    const updatesNode = getBinaryNodeChild(rawNode, 'message_updates');
+    const messageNodes = updatesNode
+      ? getBinaryNodeChildren(updatesNode, 'message')
+      : getBinaryNodeChildren(rawNode, 'message');
+
+    const posts: WaChannelPost[] = [];
+    for (const msgNode of messageNodes) {
+      const plaintextNode = getBinaryNodeChild(msgNode, 'plaintext');
+      if (!plaintextNode?.content) continue;
+      try {
+        const rawContent = plaintextNode.content;
+        const contentBuf =
+          typeof rawContent === 'string'
+            ? Buffer.from(rawContent, 'binary')
+            : rawContent instanceof Uint8Array
+              ? Buffer.from(rawContent)
+              : null;
+        if (!contentBuf) continue;
+        const decoded = proto.Message.decode(contentBuf);
+        const normalized = normalizeMessageContent(decoded);
+        if (!normalized) continue;
+
+        const imgMsg = normalized.imageMessage;
+        const text = (
+          imgMsg?.caption ||
+          normalized.videoMessage?.caption ||
+          normalized.documentMessage?.caption ||
+          normalized.extendedTextMessage?.text ||
+          normalized.conversation ||
+          ''
+        ).trim();
+
+        if (!text && !imgMsg) continue;
+
+        let imageBase64: string | undefined;
+        let imageMimeType: string | undefined;
+        if (imgMsg) {
+          const downloaded = await this.downloadNewsletterImage(imgMsg);
+          if (downloaded) {
+            imageBase64 = downloaded.base64;
+            imageMimeType = downloaded.mimeType;
+          }
+        }
+
+        const id = String(msgNode.attrs?.message_id || msgNode.attrs?.server_id || `${Date.now()}-${posts.length}`);
+        const tsRaw = Number(msgNode.attrs?.t || 0);
+        const timestamp = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Math.floor(Date.now() / 1000);
+
+        posts.push({
+          id,
+          text,
+          timestamp,
+          ...(imageBase64 ? { imageBase64, imageMimeType } : {}),
+        });
+      } catch {
+        // skip undecodable message node
+      }
+    }
+
+    return {
+      channel: {
+        jid: summary.jid,
+        name: summary.name,
+        subscribersCount: summary.subscribersCount,
+        inviteUrl: summary.inviteCode ? `https://whatsapp.com/channel/${summary.inviteCode}` : undefined,
+      },
+      posts,
+    };
   }
 
   public async createChannel(name: string, description?: string): Promise<WaChannelRecord> {
@@ -6168,46 +6743,265 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
             ? addedForGroup < effectiveTargetForGroup && attemptedForGroup < maxAttemptsForGroup
             : attemptedForGroup < effectiveTargetForGroup;
 
-        while (hasMoreWorkForGroup() && !this.pushCancelRequested) {
-          if (!isQueueMode && poolIndex >= activeTargets.length) {
-            if (opts.mode === 'manual') break;
-            const remaining = requireAddedTarget
-              ? Math.max(1, effectiveTargetForGroup - addedForGroup)
-              : Math.max(1, effectiveTargetForGroup - attemptedForGroup);
-            await ensureVerifiedTargets(activeTargets.length + remaining);
-            if (poolIndex >= activeTargets.length) {
-              stoppedReason = 'Stok nomor aktif baru habis sementara. Coba lagi nanti.';
-              break;
+        // Helper: send a batch of JIDs in one single groupParticipantsUpdate call
+        const runAddBatch = async (
+          rawBatch: Array<{ target: WaPushTarget; jidToTry: string; triedLid: boolean }>,
+          basePoolIndex: number,
+        ): Promise<{ groupAdminAborted: boolean; aborted: boolean }> => {
+          let pending = [...rawBatch];
+          let groupAdminAborted = false;
+          let aborted = false;
+          const privacy403Targets: Array<{ target: WaPushTarget; jid: string }> = [];
+          const lidFallback: Array<{ target: WaPushTarget; jidToTry: string; triedLid: boolean }> = [];
+
+          for (let attempt = 0; attempt < 4 && pending.length > 0 && !this.pushCancelRequested; attempt += 1) {
+            if (!this.sock || this.status !== 'connected') {
+              const reconnected = await this.waitForConnected(90_000);
+              if (!reconnected || !this.sock) {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+                persistCheckpoint(gi, basePoolIndex, stoppedReason);
+                aborted = true;
+                break;
+              }
+            }
+
+            this.activePushProgress.phase = 'adding';
+            this.activePushProgress.currentPhone = `${pending.length} nomor sekaligus`;
+
+            const jidsToSend = pending.map((item) => item.jidToTry);
+            try {
+              const resp = await this.sock.groupParticipantsUpdate(groupJid, jidsToSend, 'add');
+              const respMap = new Map<string, string>();
+              if (Array.isArray(resp)) {
+                for (const r of resp) {
+                  const rawKey = String(r?.jid || '');
+                  const normKey = rawKey.split(':')[0];
+                  const baseKey = normKey.split('@')[0];
+                  const code = String(r?.status || '200');
+                  if (normKey) respMap.set(normKey, code);
+                  if (baseKey) respMap.set(baseKey, code);
+                }
+              }
+
+              const retry429: Array<{ target: WaPushTarget; jidToTry: string; triedLid: boolean }> = [];
+
+              for (const item of pending) {
+                const fullKey = item.jidToTry.split(':')[0];
+                const baseKey = fullKey.split('@')[0];
+                const statusCode =
+                  respMap.get(fullKey) ||
+                  respMap.get(baseKey) ||
+                  (Array.isArray(resp) && resp.length === 1 && pending.length === 1
+                    ? String(resp[0]?.status || '200')
+                    : '500');
+
+                if (
+                  (statusCode === '400' || statusCode === '404') &&
+                  !item.triedLid &&
+                  item.target.lid &&
+                  item.jidToTry !== `${item.target.lid}@lid`
+                ) {
+                  lidFallback.push({
+                    target: item.target,
+                    jidToTry: `${item.target.lid}@lid`,
+                    triedLid: true,
+                  });
+                  continue;
+                }
+
+                if (statusCode === '429' && attempt < 3) {
+                  retry429.push(item);
+                  continue;
+                }
+
+                attemptedForGroup += 1;
+                totalAddsAttempted += 1;
+
+                if (statusCode === '403' && opts.autoInviteOn403 && item.jidToTry.endsWith('@s.whatsapp.net')) {
+                  privacy403Targets.push({ target: item.target, jid: item.jidToTry });
+                  continue;
+                }
+
+                recordOutcomeFromWa(item.target.phone, item.jidToTry, groupJid, groupName, statusCode);
+                if (statusCode === '200') addedForGroup += 1;
+                if (statusCode === '200' || statusCode === '409') {
+                  existingKeys.add(baseKey);
+                  existingKeys.add(item.target.phone);
+                  if (item.target.lid) existingKeys.add(item.target.lid);
+                }
+                if (statusCode === '401') {
+                  groupAdminAborted = true;
+                  stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
+                }
+              }
+
+              if (retry429.length > 0 && !groupAdminAborted && !this.pushCancelRequested) {
+                addRateLimitStreak += 1;
+                this.activePushProgress.rateLimitHits += 1;
+                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
+                const cd = Math.min(45, 10 * (attempt + 1));
+                const ok = await this.runPushCooldown(
+                  cd,
+                  `Limit tambah ${retry429.length} anggota (429) · coba ulang ${attempt + 2}/4`,
+                );
+                if (!ok) {
+                  if (!this.pushCancelRequested) {
+                    stoppedReason = this.loggedOutByWhatsApp
+                      ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                      : 'Koneksi terputus saat menunggu jeda limit.';
+                    persistCheckpoint(gi, basePoolIndex, stoppedReason);
+                    aborted = true;
+                  }
+                  pending = [];
+                  break;
+                }
+                pending = retry429;
+                continue;
+              }
+
+              addRateLimitStreak = Math.max(0, addRateLimitStreak - 1);
+              pending = [];
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal menambah anggota';
+              const isOverLimit = this.isRateLimitText(msg);
+              const isConnDrop = this.isConnectionErrorText(msg);
+
+              if (isConnDrop && attempt < 3) {
+                const reconnected = await this.waitForConnected(90_000);
+                if (!reconnected || !this.sock) {
+                  stoppedReason = this.loggedOutByWhatsApp
+                    ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                    : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+                  persistCheckpoint(gi, basePoolIndex, stoppedReason);
+                  aborted = true;
+                  pending = [];
+                  break;
+                }
+                continue;
+              }
+
+              if (isOverLimit && attempt < 3) {
+                addRateLimitStreak += 1;
+                this.activePushProgress.rateLimitHits += 1;
+                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
+                const cd = Math.min(45, 10 * Math.pow(1.8, addRateLimitStreak - 1));
+                const ok = await this.runPushCooldown(cd, `Jeda anti over-limit WA · coba ulang ${attempt + 2}/4`);
+                if (!ok) {
+                  if (!this.pushCancelRequested) {
+                    stoppedReason = this.loggedOutByWhatsApp
+                      ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                      : 'Koneksi terputus saat menunggu jeda limit.';
+                    persistCheckpoint(gi, basePoolIndex, stoppedReason);
+                    aborted = true;
+                  }
+                  pending = [];
+                  break;
+                }
+                continue;
+              }
+
+              const codeMatch = msg.match(/\b(401|403|404|408|409|429|500)\b/);
+              for (const item of pending) {
+                attemptedForGroup += 1;
+                totalAddsAttempted += 1;
+                if (codeMatch) {
+                  recordOutcomeFromWa(item.target.phone, item.jidToTry, groupJid, groupName, codeMatch[1]);
+                  if (codeMatch[1] === '401') {
+                    groupAdminAborted = true;
+                    stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
+                  }
+                } else {
+                  pushResult({
+                    phoneNumber: item.target.phone,
+                    jid: item.jidToTry,
+                    groupJid,
+                    groupName,
+                    status: 'failed',
+                    message: isOverLimit ? 'Limit sementara WA' : msg.slice(0, 80),
+                  });
+                }
+              }
+              pending = [];
             }
           }
-          if (isQueueMode && poolIndex >= activeTargets.length) break;
 
-          // Wait gracefully for transient reconnects BEFORE sending the next add
-          if (!this.sock || this.status !== 'connected') {
-            const reconnected = await this.waitForConnected(90_000);
-            if (!reconnected || !this.sock) {
-              stoppedReason = this.loggedOutByWhatsApp
-                ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
-              persistCheckpoint(gi, poolIndex, stoppedReason);
-              abortedForDisconnect = true;
-              break;
+          // Run LID fallback as one grouped batch if any phone JID returned 400/404
+          if (lidFallback.length > 0 && !groupAdminAborted && !aborted && !this.pushCancelRequested) {
+            const lidRes = await runAddBatch(lidFallback, basePoolIndex);
+            if (lidRes.groupAdminAborted) groupAdminAborted = true;
+            if (lidRes.aborted) aborted = true;
+          }
+
+          // Optional DM invites for numbers blocked by privacy 403
+          if (privacy403Targets.length > 0 && !this.pushCancelRequested && !aborted) {
+            const inviteUrl = await getGroupInviteLink(groupJid);
+            this.activePushProgress.phase = 'inviting';
+            for (const pItem of privacy403Targets) {
+              if (this.pushCancelRequested) break;
+              if (inviteUrl && this.sock && this.status === 'connected') {
+                try {
+                  await this.sock.sendMessage(pItem.jid, {
+                    text: `Halo, kamu diundang bergabung ke grup WhatsApp *${groupName}*:\n${inviteUrl}`,
+                  });
+                  summary.dmInvited = (summary.dmInvited || 0) + 1;
+                  this.activePushProgress.dmInvited = summary.dmInvited;
+                  pushResult({
+                    phoneNumber: pItem.target.phone,
+                    jid: pItem.jid,
+                    groupJid,
+                    groupName,
+                    status: 'invited',
+                    message: 'Privasi — link undangan dikirim via DM',
+                  });
+                  await this.sleepWithCancel(1200 + Math.floor(Math.random() * 800));
+                  continue;
+                } catch {
+                  // fall back to standard invited outcome below
+                }
+              }
+              recordOutcomeFromWa(pItem.target.phone, pItem.jid, groupJid, groupName, '403');
             }
           }
 
-          const target = activeTargets[poolIndex];
-          const currentIdx = poolIndex;
-          poolIndex += 1;
+          return { groupAdminAborted, aborted };
+        };
 
-          const targetBase = target.jid.split(':')[0].split('@')[0];
-          // Skip numbers already in this group (check full jid, base, phone, and lid)
-          if (
-            existingKeys.has(target.jid.split(':')[0]) ||
-            existingKeys.has(targetBase) ||
-            existingKeys.has(target.phone) ||
-            (target.lid && existingKeys.has(target.lid))
-          ) {
-            if (opts.mode === 'manual' || isQueueMode) {
+        // DM-invite-only mode stays per-contact (WhatsApp requires 1 message per recipient)
+        if (opts.dmInviteOnly) {
+          while (hasMoreWorkForGroup() && !this.pushCancelRequested) {
+            if (!isQueueMode && poolIndex >= activeTargets.length) {
+              if (opts.mode === 'manual') break;
+              const remaining = Math.max(1, effectiveTargetForGroup - attemptedForGroup);
+              await ensureVerifiedTargets(activeTargets.length + remaining);
+              if (poolIndex >= activeTargets.length) {
+                stoppedReason = 'Stok nomor aktif baru habis sementara. Coba lagi nanti.';
+                break;
+              }
+            }
+            if (isQueueMode && poolIndex >= activeTargets.length) break;
+            if (!this.sock || this.status !== 'connected') {
+              const reconnected = await this.waitForConnected(90_000);
+              if (!reconnected || !this.sock) {
+                stoppedReason = this.loggedOutByWhatsApp
+                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
+                  : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
+                persistCheckpoint(gi, poolIndex, stoppedReason);
+                abortedForDisconnect = true;
+                break;
+              }
+            }
+
+            const target = activeTargets[poolIndex];
+            poolIndex += 1;
+            const targetBase = target.jid.split(':')[0].split('@')[0];
+            if (
+              existingKeys.has(target.jid.split(':')[0]) ||
+              existingKeys.has(targetBase) ||
+              existingKeys.has(target.phone) ||
+              (target.lid && existingKeys.has(target.lid))
+            ) {
               pushResult({
                 phoneNumber: target.phone,
                 jid: target.jid,
@@ -6217,29 +7011,11 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
                 message: 'Sudah jadi anggota',
               });
               attemptedForGroup += 1;
+              continue;
             }
-            continue;
-          }
 
-          // Mark lastUsedAt in persistent pool so next random push rotates fresh active numbers
-          const poolEntry = this.activeWaPool.find((p) => p.phone === target.phone);
-          if (poolEntry) {
-            poolEntry.lastUsedAt = new Date().toISOString();
-            poolDirty = true;
-          }
-
-          this.activePushProgress.phase = 'adding';
-          this.activePushProgress.currentPhone = target.phone;
-
-          // Try adding with smart retry on 429/overlimit, LID fallback on 400/404, AND auto-reconnect retry on socket drop
-          let resolved = false;
-          let groupAdminAborted = false;
-          let triedLidFallback = false;
-          let jidToTry = target.jid;
-
-          // Optional DM-invite-only mode (1-click retry for privacy 403 list from history)
-          if (opts.dmInviteOnly) {
             this.activePushProgress.phase = 'inviting';
+            this.activePushProgress.currentPhone = target.phone;
             const inviteUrl = await getGroupInviteLink(groupJid);
             if (!inviteUrl) {
               stoppedReason = `Gagal mengambil link undangan grup "${groupName}". Pastikan nomor kamu masih Admin.`;
@@ -6283,246 +7059,135 @@ Periksa juga responsivitas mobile & desktop (375px - 1440px), hapus teks generik
                 break;
               }
             }
-            continue;
           }
+        } else {
+          // Two-phase flow: (1) Scan & separate ALL eligible vs already/skipped first, (2) add all eligible at once!
+          const maxChunk = batchSize > 0 ? Math.min(batchSize, 100) : 100;
 
-          for (let attempt = 0; attempt < 4 && !resolved && !this.pushCancelRequested; attempt += 1) {
-            if (!this.sock || this.status !== 'connected') {
-              const reconnected = await this.waitForConnected(90_000);
-              if (!reconnected || !this.sock) {
-                stoppedReason = this.loggedOutByWhatsApp
-                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                  : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
-                persistCheckpoint(gi, currentIdx, stoppedReason);
-                abortedForDisconnect = true;
-                resolved = true;
+          while (hasMoreWorkForGroup() && !this.pushCancelRequested && !abortedForDisconnect) {
+            this.activePushProgress.phase = 'checking';
+
+            // Make sure ALL needed targets are verified via onWhatsApp BEFORE any add happens
+            if (!isQueueMode && poolIndex >= activeTargets.length) {
+              if (opts.mode === 'manual') break;
+              const remainingNeed = requireAddedTarget
+                ? Math.max(1, effectiveTargetForGroup - addedForGroup)
+                : Math.max(1, effectiveTargetForGroup - attemptedForGroup);
+              await ensureVerifiedTargets(activeTargets.length + remainingNeed);
+              if (poolIndex >= activeTargets.length) {
+                stoppedReason = 'Stok nomor aktif baru habis sementara. Coba lagi nanti.';
                 break;
               }
             }
 
-            try {
-              const resp = await this.sock.groupParticipantsUpdate(groupJid, [jidToTry], 'add');
-              const first = Array.isArray(resp) ? resp[0] : undefined;
-              const statusCode = String(first?.status || '200');
+            if (this.pushCancelRequested) {
+              persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+              break;
+            }
 
-              // Fallback: if phone JID failed with 400/404 and we know the participant's LID, try LID once
+            const eligibleBatch: Array<{ target: WaPushTarget; jidToTry: string; triedLid: boolean }> = [];
+            const batchStartIdx = poolIndex;
+            const seenInBatch = new Set<string>();
+            const remainingCap = requireAddedTarget
+              ? Math.max(1, effectiveTargetForGroup - addedForGroup)
+              : Math.max(1, effectiveTargetForGroup - attemptedForGroup);
+
+            while (poolIndex < activeTargets.length && eligibleBatch.length < remainingCap) {
+              const target = activeTargets[poolIndex];
+              poolIndex += 1;
+              const fullKey = target.jid.split(':')[0];
+              const baseKey = fullKey.split('@')[0];
+
               if (
-                (statusCode === '400' || statusCode === '404') &&
-                !triedLidFallback &&
-                target.lid &&
-                jidToTry !== `${target.lid}@lid`
+                existingKeys.has(fullKey) ||
+                existingKeys.has(baseKey) ||
+                existingKeys.has(target.phone) ||
+                (target.lid && existingKeys.has(target.lid)) ||
+                seenInBatch.has(baseKey) ||
+                seenInBatch.has(target.phone)
               ) {
-                triedLidFallback = true;
-                jidToTry = `${target.lid}@lid`;
+                if (opts.mode === 'manual' || isQueueMode) {
+                  pushResult({
+                    phoneNumber: target.phone,
+                    jid: target.jid,
+                    groupJid,
+                    groupName,
+                    status: 'already',
+                    message: 'Sudah jadi anggota',
+                  });
+                  attemptedForGroup += 1;
+                } else {
+                  this.activePushProgress.skippedExisting = (this.activePushProgress.skippedExisting || 0) + 1;
+                }
                 continue;
               }
 
-              if (statusCode === '429') {
-                addRateLimitStreak += 1;
-                this.activePushProgress.rateLimitHits += 1;
-                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
-                if (attempt < 3) {
-                  const cd = Math.min(45, 10 * (attempt + 1));
-                  const ok = await this.runPushCooldown(cd, `Limit tambah anggota (429) · coba ulang ${attempt + 2}/4`);
-                  if (!ok) {
-                    if (!this.pushCancelRequested) {
-                      stoppedReason = this.loggedOutByWhatsApp
-                        ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                        : 'Koneksi terputus saat menunggu jeda limit.';
-                      persistCheckpoint(gi, currentIdx, stoppedReason);
-                      abortedForDisconnect = true;
-                    }
-                    resolved = true;
-                    break;
-                  }
-                  this.activePushProgress.phase = 'adding';
-                  continue;
-                }
+              seenInBatch.add(baseKey);
+              seenInBatch.add(target.phone);
+              const poolEntry = this.activeWaPool.find((p) => p.phone === target.phone);
+              if (poolEntry) {
+                poolEntry.lastUsedAt = new Date().toISOString();
+                poolDirty = true;
               }
+              eligibleBatch.push({ target, jidToTry: target.jid, triedLid: false });
+            }
 
-              addRateLimitStreak = Math.max(0, addRateLimitStreak - 1);
-              attemptedForGroup += 1;
-              totalAddsAttempted += 1;
+            if (eligibleBatch.length === 0) {
+              if (isQueueMode || opts.mode === 'manual') break;
+              continue;
+            }
 
-              if (statusCode === '403' && opts.autoInviteOn403 && jidToTry.endsWith('@s.whatsapp.net')) {
-                const inviteUrl = await getGroupInviteLink(groupJid);
-                if (inviteUrl && this.sock && this.status === 'connected') {
-                  try {
-                    await this.sock.sendMessage(jidToTry, {
-                      text: `Halo, kamu diundang bergabung ke grup WhatsApp *${groupName}*:\n${inviteUrl}`,
-                    });
-                    summary.dmInvited = (summary.dmInvited || 0) + 1;
-                    this.activePushProgress.dmInvited = summary.dmInvited;
-                    pushResult({
-                      phoneNumber: target.phone,
-                      jid: jidToTry,
-                      groupJid,
-                      groupName,
-                      status: 'invited',
-                      message: 'Privasi — link undangan dikirim via DM',
-                    });
-                    resolved = true;
-                    break;
-                  } catch {
-                    // fall back to regular invited record
-                  }
-                }
+            if (poolDirty) {
+              this.saveActiveWaPool();
+              poolDirty = false;
+            }
+
+            // Now add ALL eligible members together in batch (one shot up to 100, or user kloter size)
+            let groupAdminAborted = false;
+            for (let ci = 0; ci < eligibleBatch.length && !this.pushCancelRequested; ci += maxChunk) {
+              const chunk = eligibleBatch.slice(ci, ci + maxChunk);
+              const res = await runAddBatch(chunk, batchStartIdx + ci);
+              if (res.aborted) {
+                abortedForDisconnect = true;
+                break;
               }
-
-              recordOutcomeFromWa(target.phone, jidToTry, groupJid, groupName, statusCode);
-              if (statusCode === '200') addedForGroup += 1;
-              if (statusCode === '200' || statusCode === '409') {
-                existingKeys.add(targetBase);
-                existingKeys.add(target.phone);
-                if (target.lid) existingKeys.add(target.lid);
-              }
-              if (statusCode === '401') {
+              if (res.groupAdminAborted) {
                 groupAdminAborted = true;
-                stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
-              }
-              resolved = true;
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : 'Gagal menambah anggota';
-              const isOverLimit = this.isRateLimitText(msg);
-              const isConnDrop = this.isConnectionErrorText(msg);
-
-              if (isConnDrop && attempt < 3) {
-                const reconnected = await this.waitForConnected(90_000);
-                if (!reconnected || !this.sock) {
-                  stoppedReason = this.loggedOutByWhatsApp
-                    ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                    : 'Koneksi WhatsApp terputus lebih dari 90 detik.';
-                  persistCheckpoint(gi, currentIdx, stoppedReason);
-                  abortedForDisconnect = true;
-                  resolved = true;
-                  break;
-                }
-                this.activePushProgress.phase = 'adding';
-                continue;
+                break;
               }
 
-              if (isOverLimit && attempt < 3) {
-                addRateLimitStreak += 1;
-                this.activePushProgress.rateLimitHits += 1;
-                dynamicDelayMultiplier = Math.min(2.8, dynamicDelayMultiplier + 0.35);
-                const cd = Math.min(45, 10 * Math.pow(1.8, addRateLimitStreak - 1));
-                const ok = await this.runPushCooldown(cd, `Jeda anti over-limit WA · coba ulang ${attempt + 2}/4`);
+              if (isQueueMode) persistCheckpoint(gi, poolIndex);
+              if (poolDirty) {
+                this.saveActiveWaPool();
+                poolDirty = false;
+              }
+
+              if (ci + maxChunk < eligibleBatch.length && !this.pushCancelRequested) {
+                const restSec = batchSize > 0 ? batchRestSec : 5;
+                const ok = await this.runPushCooldown(
+                  restSec,
+                  batchSize > 0
+                    ? `Istirahat kloter selesai (anti-401)`
+                    : `Jeda singkat sebelum batch berikutnya`,
+                );
                 if (!ok) {
-                  if (!this.pushCancelRequested) {
+                  if (this.pushCancelRequested) {
+                    persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
+                  } else {
                     stoppedReason = this.loggedOutByWhatsApp
                       ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                      : 'Koneksi terputus saat menunggu jeda limit.';
-                    persistCheckpoint(gi, currentIdx, stoppedReason);
+                      : 'Koneksi WhatsApp terputus saat istirahat batch.';
+                    persistCheckpoint(gi, poolIndex, stoppedReason);
                     abortedForDisconnect = true;
                   }
-                  resolved = true;
                   break;
                 }
-                this.activePushProgress.phase = 'adding';
-                continue;
               }
-
-              const codeMatch = msg.match(/\b(401|403|404|408|409|429|500)\b/);
-              attemptedForGroup += 1;
-              totalAddsAttempted += 1;
-              if (codeMatch) {
-                recordOutcomeFromWa(target.phone, jidToTry, groupJid, groupName, codeMatch[1]);
-                if (codeMatch[1] === '401') {
-                  groupAdminAborted = true;
-                  stoppedReason = `Nomor kamu bukan admin di grup "${groupName}".`;
-                }
-              } else {
-                pushResult({
-                  phoneNumber: target.phone,
-                  jid: jidToTry,
-                  groupJid,
-                  groupName,
-                  status: 'failed',
-                  message: isOverLimit ? 'Limit sementara WA' : msg.slice(0, 80),
-                });
-              }
-              resolved = true;
             }
-          }
 
-          if (abortedForDisconnect || groupAdminAborted) break;
-
-          // Persist checkpoint & active pool periodically so hard restarts never lose progress
-          if (isQueueMode && totalAddsAttempted % 5 === 0) {
-            persistCheckpoint(gi, poolIndex);
-          }
-          if (poolDirty && totalAddsAttempted % 5 === 0) {
-            this.saveActiveWaPool();
-            poolDirty = false;
-          }
-
-          if (this.pushCancelRequested) {
-            persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
-            break;
-          }
-
-          // Anti-401 Mode Kloter Otomatis (takes priority over regular 10-add breathing pause)
-          if (
-            hasMoreWorkForGroup() &&
-            batchSize > 0 &&
-            totalAddsAttempted > 0 &&
-            totalAddsAttempted % batchSize === 0
-          ) {
-            const batchNum = Math.floor(totalAddsAttempted / batchSize);
-            persistCheckpoint(gi, poolIndex);
-            const ok = await this.runPushCooldown(
-              batchRestSec,
-              `Istirahat kloter ${batchNum} selesai (anti-401)`,
-            );
-            if (!ok) {
-              if (this.pushCancelRequested) {
-                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
-              } else {
-                stoppedReason = this.loggedOutByWhatsApp
-                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                  : 'Koneksi WhatsApp terputus saat istirahat kloter.';
-                persistCheckpoint(gi, poolIndex, stoppedReason);
-                abortedForDisconnect = true;
-              }
-              break;
-            }
-          } else if (
-            hasMoreWorkForGroup() &&
-            batchSize === 0 &&
-            totalAddsAttempted > 0 &&
-            totalAddsAttempted % 10 === 0
-          ) {
-            const restSec = 6 + Math.floor(Math.random() * 5);
-            const ok = await this.runPushCooldown(restSec, 'Istirahat berkala anti over-limit');
-            if (!ok) {
-              if (this.pushCancelRequested) {
-                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
-              } else {
-                stoppedReason = this.loggedOutByWhatsApp
-                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                  : 'Koneksi WhatsApp terputus saat istirahat berkala.';
-                persistCheckpoint(gi, poolIndex, stoppedReason);
-                abortedForDisconnect = true;
-              }
-              break;
-            }
-          } else if (hasMoreWorkForGroup()) {
-            // Natural random jitter around selected delay × dynamic multiplier
-            const jitterFactor = 0.85 + Math.random() * 0.55;
-            const waitMs = Math.round(opts.delayMs * dynamicDelayMultiplier * jitterFactor);
-            const ok = await this.sleepWithCancel(waitMs);
-            if (!ok) {
-              if (this.pushCancelRequested) {
-                persistCheckpoint(gi, poolIndex, 'Dihentikan oleh pengguna.');
-              } else {
-                stoppedReason = this.loggedOutByWhatsApp
-                  ? 'Sesi WhatsApp dikeluarkan oleh WhatsApp (401). Tautkan ulang lalu klik Lanjutkan Push.'
-                  : 'Koneksi WhatsApp terputus di tengah proses.';
-                persistCheckpoint(gi, poolIndex, stoppedReason);
-                abortedForDisconnect = true;
-              }
-              break;
-            }
+            if (abortedForDisconnect || groupAdminAborted) break;
+            if (isQueueMode && poolIndex >= activeTargets.length) break;
+            if (opts.mode === 'manual' && poolIndex >= activeTargets.length) break;
           }
         }
 

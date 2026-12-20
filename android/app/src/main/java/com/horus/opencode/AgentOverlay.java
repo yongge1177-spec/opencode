@@ -109,14 +109,14 @@ final class AgentOverlay {
     }
 
     private int clampBubbleX(int x) {
-        int min = px(4);
-        int max = Math.max(min, screenW() - px(98));
+        int min = px(2);
+        int max = Math.max(min, screenW() - px(108));
         return Math.max(min, Math.min(max, x));
     }
 
     private int clampBubbleY(int y) {
-        int min = statusBarInset() + px(8);
-        int max = Math.max(min, screenH() - navBarInset() - px(72));
+        int min = statusBarInset() + px(4);
+        int max = Math.max(min, screenH() - navBarInset() - px(80));
         return Math.max(min, Math.min(max, y));
     }
 
@@ -236,23 +236,23 @@ final class AgentOverlay {
         bubble = new FrameLayout(service);
         ring = new Ring(service);
         ring.setVisibility(View.INVISIBLE);
-        bubble.addView(ring, new FrameLayout.LayoutParams(px(94), px(62)));
+        bubble.addView(ring, new FrameLayout.LayoutParams(px(106), px(74)));
 
         miniFace = new VoiceFace(service);
         miniFace.setState(VoiceFace.IDLE);
-        miniFace.express(VoiceFace.HAPPY, 0);
-        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(px(92), px(58), Gravity.CENTER);
+        miniFace.setIdleLife(true);
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(px(100), px(70), Gravity.CENTER);
         bubble.addView(miniFace, middle);
         bubble.setContentDescription("Horus. Ketuk untuk menu, tahan untuk bicara, geser untuk pindah");
 
-        bubbleAt = params(px(94), px(62), PASSIVE);
-        int defaultX = screenW() - px(100);
+        bubbleAt = params(px(106), px(74), PASSIVE);
+        int defaultX = screenW() - px(108);
         int defaultY = screenH() / 3;
         bubbleAt.x = clampBubbleX(service.getBubbleX(defaultX));
         bubbleAt.y = clampBubbleY(service.getBubbleY(defaultY));
 
         bubble.setOnTouchListener(new View.OnTouchListener() {
-            private float downX, downY;
+            private float downX, downY, lastX, lastY;
             private int startX, startY;
             private boolean moved;
             private boolean longPressed;
@@ -261,25 +261,33 @@ final class AgentOverlay {
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getAction();
                 if (action == MotionEvent.ACTION_DOWN) {
-                    downX = e.getRawX();
-                    downY = e.getRawY();
+                    downX = lastX = e.getRawX();
+                    downY = lastY = e.getRawY();
                     startX = bubbleAt.x;
                     startY = bubbleAt.y;
                     moved = false;
                     longPressed = false;
-                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start();
+                    v.animate().scaleX(0.9f).scaleY(0.88f).setDuration(90).start();
+                    if (miniFace != null) miniFace.express(VoiceFace.SURPRISED, 380);
                     if (longPressTrigger != null) main.removeCallbacks(longPressTrigger);
                     longPressTrigger = () -> {
                         if (!moved && bubble != null && !hidden) {
                             longPressed = true;
                             bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            if (miniFace != null) miniFace.poke(VoiceFace.EXCITED);
                             openVoice();
                         }
                     };
                     main.postDelayed(longPressTrigger, 480);
                 } else if (action == MotionEvent.ACTION_MOVE) {
-                    float dx = e.getRawX() - downX;
-                    float dy = e.getRawY() - downY;
+                    float rx = e.getRawX();
+                    float ry = e.getRawY();
+                    float dx = rx - downX;
+                    float dy = ry - downY;
+                    float vx = rx - lastX;
+                    float vy = ry - lastY;
+                    lastX = rx;
+                    lastY = ry;
                     if (Math.abs(dx) + Math.abs(dy) > ViewConfiguration.get(service).getScaledTouchSlop()) {
                         moved = true;
                         if (longPressTrigger != null) {
@@ -289,6 +297,12 @@ final class AgentOverlay {
                     }
                     if (moved) {
                         closeMenu();
+                        if (miniFace != null) {
+                            miniFace.setDragMotion(vx, vy);
+                            if (Math.abs(vx) + Math.abs(vy) > 10f) {
+                                miniFace.express(VoiceFace.CURIOUS, 420);
+                            }
+                        }
                         bubbleAt.x = clampBubbleX(startX + Math.round(dx));
                         bubbleAt.y = clampBubbleY(startY + Math.round(dy));
                         safeUpdate(bubble, bubbleAt);
@@ -298,11 +312,13 @@ final class AgentOverlay {
                         main.removeCallbacks(longPressTrigger);
                         longPressTrigger = null;
                     }
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                    if (miniFace != null) miniFace.clearDragMotion();
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(new OvershootInterpolator(1.6f)).start();
                     if (moved) {
                         snapToEdge();
                     } else if (action == MotionEvent.ACTION_UP && !longPressed) {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        if (miniFace != null) miniFace.poke(Math.random() < 0.35 ? VoiceFace.WINK : VoiceFace.EXCITED);
                         onTap();
                     }
                 }
@@ -322,24 +338,31 @@ final class AgentOverlay {
     }
 
     private boolean onLeft() {
-        return bubbleAt.x + px(47) < screenW() / 2;
+        return bubbleAt.x + px(53) < screenW() / 2;
     }
 
     private void snapToEdge() {
-        int targetX = onLeft() ? px(6) : Math.max(px(6), screenW() - px(100));
+        boolean left = onLeft();
+        int targetX = left ? px(2) : Math.max(px(2), screenW() - px(108));
         bubbleAt.y = clampBubbleY(bubbleAt.y);
         service.saveBubblePosition(targetX, bubbleAt.y);
-        slideTo(targetX, 300);
+        slideTo(targetX, 340, left);
     }
 
-    private void slideTo(int target, long ms) {
+    private void slideTo(int target, long ms, boolean leftEdge) {
         ValueAnimator slide = ValueAnimator.ofInt(bubbleAt.x, target);
-        slide.setInterpolator(new OvershootInterpolator(1.15f));
+        slide.setInterpolator(new OvershootInterpolator(1.45f));
         slide.setDuration(ms);
         slide.addUpdateListener(a -> {
             if (bubble == null) return;
             bubbleAt.x = (int) a.getAnimatedValue();
             safeUpdate(bubble, bubbleAt);
+        });
+        slide.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (miniFace != null) miniFace.landBounce(leftEdge);
+            }
         });
         slide.start();
     }
@@ -421,11 +444,11 @@ final class AgentOverlay {
             int w = item.getMeasuredWidth();
             int h = Math.max(px(54), item.getMeasuredHeight());
             WindowManager.LayoutParams p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, PASSIVE);
-            int rawX = left ? bubbleAt.x : (bubbleAt.x + px(94) - w);
+            int rawX = left ? bubbleAt.x + px(4) : (bubbleAt.x + px(102) - w);
             p.x = Math.max(maxXMargin, Math.min(screenW() - w - maxXMargin, rawX));
             int rawY = above
-                    ? bubbleAt.y - px(10) - h - i * step
-                    : bubbleAt.y + px(66) + i * step;
+                    ? bubbleAt.y - px(8) - h - i * step
+                    : bubbleAt.y + px(76) + i * step;
             p.y = Math.max(topSafe, Math.min(bottomSafe - h, rawY));
             safeAdd(item, p);
             menuItems.add(item);
@@ -441,7 +464,9 @@ final class AgentOverlay {
         // Pastikan bubble tetap di atas scrim dan menu
         safeRemove(bubble);
         safeAdd(bubble, bubbleAt);
-        bubble.animate().rotation(10f).setDuration(180).start();
+        if (miniFace != null) miniFace.poke(VoiceFace.HAPPY);
+        bubble.animate().rotation(left ? 12f : -12f).scaleX(1.06f).scaleY(1.06f).setDuration(220)
+                .setInterpolator(new OvershootInterpolator(1.5f)).start();
         autoCollapse = this::closeMenu;
         main.postDelayed(autoCollapse, 8500);
     }
@@ -459,7 +484,10 @@ final class AgentOverlay {
             safeRemove(scrim);
             scrim = null;
         }
-        if (bubble != null) bubble.animate().rotation(0f).setDuration(160).start();
+        if (bubble != null) {
+            bubble.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(200)
+                    .setInterpolator(new OvershootInterpolator(1.3f)).start();
+        }
     }
 
     // ---------- panel chat ----------
