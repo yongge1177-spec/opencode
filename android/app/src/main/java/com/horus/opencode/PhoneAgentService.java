@@ -54,10 +54,10 @@ public class PhoneAgentService extends AccessibilityService {
     static final String DEFAULT_SERVER = "https://horus-1.ai.studio";
     static final String PREFS_NAME = "horus-agent";
     private static final int MAX_STEPS = 60;
-    private static final int MAX_NODES = 120;
-    private static final int MAX_SCREEN_CHARS = 4500;
-    private static final int MAX_DEPTH = 28;
-    private static final int MAX_VISITED = 450;
+    private static final int MAX_NODES = 65;
+    private static final int MAX_SCREEN_CHARS = 1800;
+    private static final int MAX_DEPTH = 24;
+    private static final int MAX_VISITED = 320;
 
     static volatile PhoneAgentService instance;
 
@@ -173,6 +173,14 @@ public class PhoneAgentService extends AccessibilityService {
 
     void setControlEnabled(boolean on) {
         prefs().edit().putBoolean("control", on).apply();
+    }
+
+    boolean isThinkingEnabled() {
+        return prefs().getBoolean("thinking", false);
+    }
+
+    void setThinkingEnabled(boolean on) {
+        prefs().edit().putBoolean("thinking", on).apply();
     }
 
     String geminiKey() {
@@ -442,15 +450,18 @@ public class PhoneAgentService extends AccessibilityService {
                     });
                 }
 
+                boolean thinkingNow = isThinkingEnabled();
                 JSONObject body = new JSONObject();
                 body.put("task", task);
                 body.put("screen", screen);
                 body.put("control", controlNow);
+                body.put("thinking", thinkingNow);
                 body.put("step", step);
                 body.put("otpReady", otp != null);
-                body.put("model", model());
-                if (step == 1 && controlNow) body.put("apps", new JSONArray(installedApps()));
-                body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - 18), history.size())));
+                body.put("model", thinkingNow ? "smart" : model());
+                if (step == 1 && controlNow) body.put("apps", new JSONArray(installedApps(task, thinkingNow ? 60 : 35)));
+                int maxHist = thinkingNow ? 10 : 5;
+                body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - maxHist), history.size())));
 
                 JSONObject action;
                 try {
@@ -742,17 +753,29 @@ public class PhoneAgentService extends AccessibilityService {
 
     private static String clip(String text) {
         String one = text.replace('\n', ' ').trim();
-        return one.length() > 72 ? one.substring(0, 72) + "…" : one;
+        return one.length() > 48 ? one.substring(0, 48) + "…" : one;
     }
 
-    private List<String> installedApps() {
-        List<String> names = new ArrayList<>();
+    private List<String> installedApps(String task, int maxApps) {
+        List<String> matched = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        String lowTask = task == null ? "" : task.toLowerCase(Locale.ROOT);
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         for (ResolveInfo info : getPackageManager().queryIntentActivities(launcher, 0)) {
             String label = info.loadLabel(getPackageManager()).toString();
-            if (!SafetyRules.isBlockedApp(info.activityInfo.packageName, label)) names.add(label);
+            if (SafetyRules.isBlockedApp(info.activityInfo.packageName, label)) continue;
+            if (!lowTask.isEmpty() && lowTask.contains(label.toLowerCase(Locale.ROOT))) {
+                matched.add(label);
+            } else {
+                others.add(label);
+            }
         }
-        return names;
+        List<String> out = new ArrayList<>(matched);
+        for (String name : others) {
+            if (out.size() >= maxApps) break;
+            out.add(name);
+        }
+        return out;
     }
 
     // ---------- menjalankan aksi ----------

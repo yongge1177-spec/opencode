@@ -3296,7 +3296,8 @@ async function bootstrap(): Promise<void> {
   app.post('/api/float/chat', express.json({ limit: '100kb' }), async (req, res) => {
     try {
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
-      const { message, history, pageContext } = req.body || {};
+      const { message, history, pageContext, thinking, wantTts } = req.body || {};
+      const thinkingEnabled = Boolean(thinking);
       if (typeof message !== 'string' || !message.trim()) {
         res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
         return;
@@ -3321,9 +3322,11 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
+      const maxHistItems = thinkingEnabled ? 6 : 3;
+      const maxHistChars = thinkingEnabled ? 320 : 140;
       const cleanHistory: FloatHistoryItem[] = Array.isArray(history)
         ? history
-            .slice(-8)
+            .slice(-maxHistItems)
             .filter(
               (item): item is FloatHistoryItem =>
                 Boolean(item) &&
@@ -3331,14 +3334,16 @@ async function bootstrap(): Promise<void> {
                 typeof item.text === 'string' &&
                 item.text.trim().length > 0,
             )
-            .map((item) => ({ role: item.role, text: item.text.slice(0, 500) }))
+            .map((item) => ({ role: item.role, text: item.text.slice(0, maxHistChars) }))
         : [];
 
-      const safePageContext = typeof pageContext === 'string' ? pageContext.slice(0, 600) : undefined;
+      const safePageContext =
+        typeof pageContext === 'string' ? pageContext.slice(0, thinkingEnabled ? 450 : 200) : undefined;
       let result = await askFloatAssistant({
         message: message.trim(),
         history: cleanHistory,
         pageContext: safePageContext,
+        thinking: thinkingEnabled,
       });
 
       let searchedQuery: string | undefined;
@@ -3350,18 +3355,22 @@ async function bootstrap(): Promise<void> {
             message: message.trim(),
             history: cleanHistory,
             pageContext: safePageContext,
-            searchContext,
+            searchContext: searchContext.slice(0, thinkingEnabled ? 2000 : 850),
+            thinking: thinkingEnabled,
           });
         } catch {
           // keep initial result if web search fails transiently
         }
       }
 
-      const ttsToken = prewarmFloatVoice({
-        text: result.reply,
-        emotion: result.emotion,
-        voice: 'Puck',
-      });
+      const ttsToken =
+        wantTts === false
+          ? undefined
+          : prewarmFloatVoice({
+              text: result.reply,
+              emotion: result.emotion,
+              voice: 'Puck',
+            });
 
       res.json({
         reply: result.reply,
@@ -3500,7 +3509,8 @@ async function bootstrap(): Promise<void> {
 
   app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step, otpReady, model } = req.body || {};
+      const { task, screen, history, apps, control, step, otpReady, model, thinking } = req.body || {};
+      const thinkingEnabled = Boolean(thinking);
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
@@ -3515,25 +3525,33 @@ async function bootstrap(): Promise<void> {
         });
         return;
       }
-      const selectedModel = normalizePhoneModel(model);
-      const list = (value: unknown, max: number) =>
-        Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, 400)) : [];
-      const baseHistory = list(history, 12);
+      const selectedModel = thinkingEnabled ? 'smart' : normalizePhoneModel(model);
+      const maxHistItems = thinkingEnabled ? 10 : 5;
+      const maxHistChars = thinkingEnabled ? 220 : 120;
+      const list = (value: unknown, max: number, itemLimit = 400) =>
+        Array.isArray(value) ? value.slice(-max).map((v) => String(v).slice(0, itemLimit)) : [];
+      const baseHistory = list(history, maxHistItems, maxHistChars);
       const serverSteps: Array<{ title: string; detail: string; result: string }> = [];
       const build = () =>
         buildPhonePrompt({
-          task: task.slice(0, 2000),
-          screen: screen.slice(0, 4800),
-          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(-16),
-          apps: control !== false ? list(apps, 120) : [],
+          task: task.slice(0, thinkingEnabled ? 1400 : 600),
+          screen: screen.slice(0, thinkingEnabled ? 3200 : 1800),
+          history: [...baseHistory, ...serverSteps.map((s) => `Server: ${s.detail} → ${s.result}`)].slice(
+            -(thinkingEnabled ? 10 : 6),
+          ),
+          apps: control !== false ? list(apps, thinkingEnabled ? 75 : 40, 60) : [],
           control: control !== false,
           step: Number(step) || 1,
           otpReady: otpReady === true,
+          thinking: thinkingEnabled,
         });
       const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
-      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel);
+      const modelOpts = { thinking: thinkingEnabled, task: task.slice(0, 600), otpReady: otpReady === true };
+      let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel, undefined, modelOpts);
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
-      for (let i = 0; i < 4 && (action.action === 'web_search' || action.action === 'web_read'); i++) {
+      const maxWebLoops = thinkingEnabled ? 3 : 2;
+      const webSlice = thinkingEnabled ? 1200 : 600;
+      for (let i = 0; i < maxWebLoops && (action.action === 'web_search' || action.action === 'web_read'); i++) {
         const title =
           typeof action.say === 'string' && action.say
             ? action.say
@@ -3544,23 +3562,23 @@ async function bootstrap(): Promise<void> {
         let detail: string;
         try {
           if (action.action === 'web_search') {
-            detail = `web_search "${String(action.query || '').slice(0, 120)}"`;
+            detail = `web_search "${String(action.query || '').slice(0, 100)}"`;
             result = await phoneWebSearch(String(action.query || ''));
           } else {
-            detail = `web_read ${String(action.url || '').slice(0, 160)}`;
+            detail = `web_read ${String(action.url || '').slice(0, 140)}`;
             result = await phoneWebRead(String(action.url || ''));
           }
         } catch (err) {
           detail = `${String(action.action)}`;
           result = `gagal: ${err instanceof Error ? err.message : 'tidak bisa dibuka'}`;
         }
-        serverSteps.push({ title, detail, result: result.slice(0, 1400) });
-        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel);
+        serverSteps.push({ title, detail, result: result.slice(0, webSlice) });
+        action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel, undefined, modelOpts);
       }
       if (action.action === 'web_search' || action.action === 'web_read') {
         action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
       }
-      console.log(`[phone] langkah ${Number(step) || 1} (${selectedModel}): ${String(action.action)} (server ${serverSteps.length})`);
+      console.log(`[phone] langkah ${Number(step) || 1} (${selectedModel}, think=${thinkingEnabled}): ${String(action.action)} (server ${serverSteps.length})`);
       res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota, model: selectedModel } : { ...action, quota, model: selectedModel });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Antigravity tidak menjawab' });

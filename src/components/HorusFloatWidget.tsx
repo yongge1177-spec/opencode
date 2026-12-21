@@ -67,6 +67,7 @@ interface HorusOverlayBridge {
   startTask?: (text: string) => void;
   stopTask?: () => void;
   setControl?: (on: boolean) => void;
+  setThinking?: (on: boolean) => void;
   answerConfirm?: (yes: boolean) => void;
 }
 
@@ -119,6 +120,13 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = false }: HorusFloatWidgetProps) {
   const [open, setOpen] = useState(initialOpen);
   const [controlEnabled, setControlEnabled] = useState(true);
+  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('horus-float-thinking') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [faceState, setFaceState] = useState<LivingFaceState>('idle');
   const [emotion, setEmotion] = useState<LivingFaceEmotion>('happy');
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -677,9 +685,11 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
       setEmotion('focused');
 
       try {
-        const historyPayload = messages.slice(-8).map((m) => ({
+        const histCount = thinkingEnabled ? 6 : 3;
+        const histChars = thinkingEnabled ? 320 : 140;
+        const historyPayload = messages.slice(-histCount).map((m) => ({
           role: m.role,
-          text: m.text,
+          text: m.text.slice(0, histChars),
         }));
         const res = await fetch('/api/float/chat', {
           method: 'POST',
@@ -690,7 +700,8 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
           body: JSON.stringify({
             message: text,
             history: historyPayload,
-            pageContext,
+            pageContext: pageContext?.slice(0, thinkingEnabled ? 450 : 200),
+            thinking: thinkingEnabled,
           }),
         });
         const data = (await res.json()) as {
@@ -748,7 +759,7 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
         setIsBusy(false);
       }
     },
-    [clientId, controlEnabled, isBusy, messages, overlay, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking, unlockAudioContext],
+    [clientId, controlEnabled, isBusy, messages, overlay, pageContext, setTempEmotion, speakText, stopListening, stopSpeaking, thinkingEnabled, unlockAudioContext],
   );
 
   // Kabar dari agent HP (Android) -> widget
@@ -1064,10 +1075,10 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
             transition={{ type: 'spring', stiffness: 400, damping: 32 }}
             className="fixed bottom-3 left-2.5 right-2.5 sm:left-auto sm:right-4 sm:w-[372px] z-[95] flex flex-col rounded-[28px] bg-white dark:bg-[#111520] border border-zinc-200/80 dark:border-zinc-800 shadow-[0_18px_56px_rgba(15,23,42,0.2)] overflow-hidden"
           >
-            {/* Minimal Header: Horus + Antigravity status + Gerak toggle + Close */}
-            <div className="flex items-center justify-between px-4 pt-3.5 pb-2 gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-display text-[17px] font-bold tracking-tight text-zinc-900 dark:text-white shrink-0">
+            {/* Minimal Header: Horus + Antigravity status + Thinking + Gerak + Close */}
+            <div className="flex items-center justify-between px-3.5 pt-3 pb-2 gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-display text-[16px] font-bold tracking-tight text-zinc-900 dark:text-white shrink-0">
                   Horus
                 </span>
                 <span
@@ -1076,9 +1087,9 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                       ? `Antigravity aktif${agEmail ? `: ${agEmail}` : ''}`
                       : 'Login Antigravity untuk memakai jatah gratis/Pro kamu'
                   }
-                  className="inline-flex items-center gap-1 rounded-md bg-zinc-100 dark:bg-zinc-800/90 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px]"
+                  className="inline-flex items-center gap-1 rounded-md bg-zinc-100 dark:bg-zinc-800/90 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[92px] sm:max-w-[116px]"
                 >
-                  <BrandLogo brand="antigravity" className="h-3.5 w-3.5 shrink-0" />
+                  <BrandLogo brand="antigravity" className="h-3 w-3 shrink-0" />
                   <span className="truncate">
                     {agReady
                       ? agQuotaSummary?.flash !== undefined
@@ -1090,27 +1101,61 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                   </span>
                 </span>
               </div>
-              <div className="flex items-center gap-3.5 shrink-0">
-                <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <span className="text-[14px] font-medium text-zinc-800 dark:text-zinc-200">
+              <div className="flex items-center gap-2.5 shrink-0">
+                <label
+                  className="flex items-center gap-1.5 cursor-pointer select-none"
+                  title={thinkingEnabled ? 'Thinking ON: penalaran lebih dalam' : 'Thinking OFF: mode cepat & hemat token 10x'}
+                >
+                  <span className="text-[12.5px] font-medium text-zinc-800 dark:text-zinc-200">
+                    Thinking
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={thinkingEnabled}
+                    aria-label="Thinking"
+                    onClick={() => {
+                      const next = !thinkingEnabled;
+                      setThinkingEnabled(next);
+                      try {
+                        localStorage.setItem('horus-float-thinking', next ? '1' : '0');
+                      } catch {
+                        // ignore storage quota errors
+                      }
+                      if (overlay) overlayBridge()?.setThinking?.(next);
+                    }}
+                    className={`relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors ${
+                      thinkingEnabled ? 'bg-sky-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                        thinkingEnabled ? 'translate-x-[19px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <span className="text-[12.5px] font-medium text-zinc-800 dark:text-zinc-200">
                     Gerak
                   </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={controlEnabled}
+                    aria-label="Gerak"
                     onClick={() => {
                       const next = !controlEnabled;
                       setControlEnabled(next);
                       if (overlay) overlayBridge()?.setControl?.(next);
                     }}
-                    className={`relative inline-flex h-[24px] w-[44px] shrink-0 items-center rounded-full transition-colors ${
+                    className={`relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors ${
                       controlEnabled ? 'bg-[#6D4C91]' : 'bg-zinc-300 dark:bg-zinc-700'
                     }`}
                   >
                     <span
-                      className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow transition-transform ${
-                        controlEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
+                      className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow transition-transform ${
+                        controlEnabled ? 'translate-x-[19px]' : 'translate-x-[3px]'
                       }`}
                     />
                   </button>
@@ -1123,9 +1168,9 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                     setOpen(false);
                   }}
                   aria-label="Tutup"
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                 >
-                  <X className="h-5 w-5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>

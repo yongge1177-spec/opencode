@@ -505,16 +505,29 @@ final class AgentOverlay {
         box.setBackground(white);
         box.setElevation(px(14));
 
-        // Header: Horus + Gerak + Close (tetap lega di layar HP kecil)
+        // Header: Horus + Thinking + Gerak + Close (tetap lega di layar HP kecil)
         LinearLayout head = new LinearLayout(service);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Horus", 17, INK);
+        TextView title = text("Horus", 16, INK);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
 
+        Switch thinking = new Switch(service);
+        thinking.setText("Think ");
+        thinking.setTextSize(11.5f);
+        thinking.setTextColor(INK);
+        thinking.setChecked(service.isThinkingEnabled());
+        thinking.setOnCheckedChangeListener((v, on) -> {
+            service.setThinkingEnabled(on);
+            flash(on ? "Thinking ON: penalaran lebih dalam" : "Thinking OFF: hemat token 10x");
+        });
+        LinearLayout.LayoutParams thinkAt = new LinearLayout.LayoutParams(-2, -2);
+        thinkAt.rightMargin = px(6);
+        head.addView(thinking, thinkAt);
+
         Switch control = new Switch(service);
         control.setText("Gerak ");
-        control.setTextSize(12.5f);
+        control.setTextSize(11.5f);
         control.setTextColor(INK);
         control.setChecked(service.isControlEnabled());
         control.setOnCheckedChangeListener((v, on) -> {
@@ -523,8 +536,8 @@ final class AgentOverlay {
         });
         head.addView(control);
 
-        TextView close = text("✕", 19, MUTED);
-        close.setPadding(px(12), px(4), px(2), px(4));
+        TextView close = text("✕", 18, MUTED);
+        close.setPadding(px(10), px(4), px(2), px(4));
         close.setContentDescription("Tutup");
         close.setOnClickListener(v -> closePanel());
         head.addView(close);

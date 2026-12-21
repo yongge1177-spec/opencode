@@ -788,6 +788,8 @@ export interface AntigravityGenerateInput {
   maxOutputTokens?: number;
   googleSearch?: boolean;
   disableThinking?: boolean;
+  thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+  thinkingBudget?: number;
   timeoutMs?: number;
 }
 
@@ -810,7 +812,9 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
     ...enabled.slice(0, activeIndex % enabled.length),
   ];
 
-  const defaultOrder = ['gemini-3-flash', 'gemini-2.5-flash', 'gemini-3.1-pro', 'gemini-3-pro'];
+  const defaultOrder = input.disableThinking
+    ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash']
+    : ['gemini-3-flash', 'gemini-2.5-flash', 'gemini-3.1-pro', 'gemini-3-pro'];
   const requestedModels = input.preferredModels?.length ? input.preferredModels : defaultOrder;
   const modelList = Array.from(
     new Set(
@@ -845,22 +849,33 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
       }
 
       for (const ep of endpoints) {
-        const supportsThinkingConfig = !input.jsonMode && /gemini-(?:2\.5|3)/i.test(model);
+        const isGeminiThinkingModel = /gemini-(?:2\.5|3)/i.test(model);
         const thinkingModes = input.disableThinking
-          ? [false]
-          : supportsThinkingConfig
-            ? [true, false]
-            : [false];
+          ? (isGeminiThinkingModel ? ['off', 'plain'] : ['plain'])
+          : isGeminiThinkingModel
+            ? (input.jsonMode ? ['budget', 'plain'] : ['thoughts', 'plain'])
+            : ['plain'];
 
-        for (const wantThoughts of thinkingModes) {
+        for (const tMode of thinkingModes) {
           const generationConfig: Record<string, unknown> = {
             temperature: input.temperature ?? 0.65,
           };
           if (input.maxOutputTokens) generationConfig.maxOutputTokens = input.maxOutputTokens;
           if (input.jsonMode) generationConfig.responseMimeType = 'application/json';
-          if (input.disableThinking && model.includes('2.5-flash')) {
-            generationConfig.thinkingConfig = { thinkingBudget: 0 };
-          } else if (wantThoughts) {
+          if (tMode === 'off') {
+            if (/gemini-2\.5/i.test(model)) {
+              generationConfig.thinkingConfig = { thinkingBudget: 0 };
+            } else if (/gemini-3/i.test(model)) {
+              generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+            }
+          } else if (tMode === 'budget') {
+            if (/gemini-2\.5/i.test(model)) {
+              generationConfig.thinkingConfig = { thinkingBudget: input.thinkingBudget ?? 1024 };
+            } else if (/gemini-3/i.test(model)) {
+              const lvl = (input.thinkingLevel || 'medium').toUpperCase();
+              generationConfig.thinkingConfig = { thinkingLevel: lvl };
+            }
+          } else if (tMode === 'thoughts') {
             generationConfig.thinkingConfig = { includeThoughts: true };
           }
 
@@ -907,7 +922,7 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
               if (res.status === 401 || res.status === 403) {
                 accessTokenCache.delete(account.refreshToken);
               }
-              if (res.status === 400 && wantThoughts) {
+              if (res.status === 400 && tMode !== 'plain') {
                 continue;
               }
               break;

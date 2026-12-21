@@ -57,6 +57,7 @@ public class HorusNativePlugin extends Plugin {
         result.put("connected", svc != null);
         result.put("working", svc != null && svc.isWorking());
         result.put("controlEnabled", svc != null && svc.isControlEnabled());
+        result.put("thinkingEnabled", svc != null && svc.isThinkingEnabled());
         result.put("server", svc != null ? svc.server() : PhoneAgentService.DEFAULT_SERVER);
         result.put("overlayMode", "accessibility-only");
         call.resolve(result);
