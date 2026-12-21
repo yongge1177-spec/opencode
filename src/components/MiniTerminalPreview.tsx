@@ -1,5 +1,7 @@
 import { useEffect, useRef, useMemo } from 'react';
 import type { ChatMessageEntry, Part } from '../lib/opencode';
+import { stripInlineThoughtTags } from '../lib/activityBlocks';
+import { extractStructuredThoughtSteps } from '../lib/sanitizeThoughts';
 
 interface MiniTerminalPreviewProps {
   messages: ChatMessageEntry[];
@@ -119,11 +121,7 @@ function buildDynamicLines(
         }
       } else if (part.type === 'reasoning') {
         const text = (part as Extract<Part, { type: 'reasoning' }>).text || '';
-        const chunks = text
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .slice(-3);
+        const chunks = extractStructuredThoughtSteps([text], 3);
         if (chunks.length > 0) {
           lines.push({ text: '# reasoning', tone: 'muted' });
           for (const c of chunks) {
@@ -131,7 +129,7 @@ function buildDynamicLines(
           }
         }
       } else if (part.type === 'text' && !part.synthetic) {
-        const text = part.text || '';
+        const text = stripInlineThoughtTags(part.text || '');
         const chunks = text
           .split('\n')
           .map((l) => l.trim())

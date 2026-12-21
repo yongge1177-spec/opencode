@@ -1,5 +1,5 @@
 import type { Part } from './opencode';
-import { sanitizeThoughtSummaryLabel } from './sanitizeThoughts';
+import { extractStructuredThoughtSteps, sanitizeThoughtSummaryLabel } from './sanitizeThoughts';
 import { collectWebSites } from './webSources';
 
 export type TimelineNodeKind =
@@ -234,6 +234,7 @@ function extractCodeLinesFromTool(toolPart: ToolPart): TimelineCodeLine[] {
 function classifyToolKind(toolName: string): TimelineNodeKind {
   const name = toolName.toLowerCase();
   if (name === 'task' || name.includes('subagent') || name.endsWith('_task')) return 'agent';
+  if (name.includes('todowrite') || name === 'todo' || name === 'plan') return 'other';
   if (name.includes('blender') || name.includes('ai_3d')) return '3d';
   if (name.includes('bash') || name.includes('shell') || name.includes('command')) return 'command';
   if (name === 'write' || name.includes('write_file') || name.includes('create_file') || name.includes('write_to_file')) {
@@ -253,8 +254,10 @@ function classifyToolKind(toolName: string): TimelineNodeKind {
     name.includes('websearch') ||
     name.includes('browse_') ||
     name.includes('inspect_website') ||
+    name.includes('crawl_website') ||
     name.includes('extract_web_assets') ||
     name.includes('search_images') ||
+    name.includes('search_media') ||
     name.includes('webfetch') ||
     name.includes('web_screenshot') ||
     name.includes('web_record')
@@ -268,6 +271,7 @@ function classifyToolKind(toolName: string): TimelineNodeKind {
     name.includes('grep') ||
     name.includes('find') ||
     name.includes('analyze_file') ||
+    name.includes('backend_plugins') ||
     name.includes('check_web_project')
   ) {
     return 'read';
@@ -432,6 +436,11 @@ function describeToolNode(
 ): Omit<ConnectedTimelineNode, 'id' | 'kind' | 'running'> {
   const name = (toolPart.tool || '').toLowerCase();
   const input = (toolPart.state?.input || {}) as Record<string, unknown>;
+  const meta =
+    toolPart.state && 'metadata' in toolPart.state && toolPart.state.metadata
+      ? (toolPart.state.metadata as Record<string, unknown>)
+      : {};
+  const isError = toolPart.state?.status === 'error';
   const filePath = extractRawFilePath(input);
   const target = extractShortTarget(input);
   const outputText = getToolOutputText(toolPart);
@@ -450,12 +459,83 @@ function describeToolNode(
         : toolPart.state?.status === 'completed' && toolPart.state?.title
           ? toolPart.state.title
           : '';
+    const liveStep =
+      typeof meta.liveStep === 'string' && meta.liveStep.trim()
+        ? sanitizeThoughtSummaryLabel(meta.liveStep)
+        : '';
+    const subStepsPreview =
+      typeof meta.subStepsPreview === 'string' && meta.subStepsPreview.trim()
+        ? meta.subStepsPreview.trim()
+        : '';
     const agentLabel = rawAgent.replace(/^@/, '');
     const cleanDesc = sanitizeThoughtSummaryLabel(desc) || `Mengerjakan tugas dengan ${agentLabel}`;
+    const labelWithLive =
+      running && liveStep && liveStep.toLowerCase() !== cleanDesc.toLowerCase()
+        ? `${cleanDesc.replace(/\.$/, '')} · ${liveStep}`
+        : isError
+          ? `Gagal: ${cleanDesc.replace(/\.$/, '')}`
+          : running
+            ? cleanDesc
+            : `Selesai: ${cleanDesc.replace(/\.$/, '')}`;
+    const combinedPreview =
+      subStepsPreview && outputPreview
+        ? `${subStepsPreview}\n\n${outputPreview}`.slice(0, 1200)
+        : outputPreview || subStepsPreview || undefined;
     return {
-      phase: running ? 'Agent' : 'Tugas selesai',
-      label: running ? cleanDesc : `Selesai: ${cleanDesc.replace(/\.$/, '')}`,
+      phase: isError ? 'Error' : running ? 'Agent' : 'Tugas selesai',
+      label: labelWithLive,
       agentName: agentLabel,
+      outputPreview: combinedPreview,
+      expandable: Boolean(combinedPreview),
+    };
+  }
+
+  if (name.includes('todowrite') || name === 'todo') {
+    const rawTodos = Array.isArray(input.todos)
+      ? (input.todos as Array<{ content?: string; status?: string }>)
+      : [];
+    const activeTodo = rawTodos.find((t) => t?.status === 'in_progress') || rawTodos[0];
+    const doneCount = rawTodos.filter((t) => t?.status === 'completed').length;
+    const activeText = activeTodo?.content ? sanitizeThoughtSummaryLabel(activeTodo.content) : '';
+    const planLabel =
+      rawTodos.length > 0
+        ? activeText
+          ? `Rencana (${doneCount}/${rawTodos.length}): ${activeText}`
+          : `Menyusun rencana kerja (${rawTodos.length} langkah)`
+        : running
+          ? 'Menyusun rencana kerja...'
+          : 'Rencana kerja diperbarui';
+    return {
+      phase: running ? 'Planning' : 'Planned',
+      label: planLabel,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('run_app_preview')) {
+    return {
+      phase: isError ? 'Error' : running ? 'Launching' : 'Preview Ready',
+      label: isError
+        ? 'Gagal menjalankan preview aplikasi'
+        : running
+          ? 'Menjalankan server preview aplikasi'
+          : 'Server preview aplikasi siap',
+      detail: target || undefined,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('extract_archive')) {
+    return {
+      phase: isError ? 'Error' : running ? 'Extracting' : 'Extracted',
+      label: isError
+        ? `Gagal mengekstrak ${target || 'arsip'}`
+        : running
+          ? `Mengekstrak ${target || 'arsip'}`
+          : `${target || 'Arsip'} diekstrak`,
+      detail: target || undefined,
       outputPreview,
       expandable: Boolean(outputPreview),
     };
@@ -471,8 +551,12 @@ function describeToolNode(
           : 'AI 3D'
       : 'Blender';
     return {
-      phase: running ? '3D Build' : 'Built 3D',
-      label: running ? `Membuat ${out} (${engineTag})` : `${out} selesai dibuat (${engineTag})`,
+      phase: isError ? 'Error' : running ? '3D Build' : 'Built 3D',
+      label: isError
+        ? `Gagal membuat ${out} (${engineTag})`
+        : running
+          ? `Membuat ${out} (${engineTag})`
+          : `${out} selesai dibuat (${engineTag})`,
       detail: out,
       outputPreview,
       expandable: Boolean(outputPreview),
@@ -483,8 +567,8 @@ function describeToolNode(
     const codeLines = extractCodeLinesFromTool(toolPart);
     const fname = target || 'file';
     return {
-      phase: running ? 'Creating' : 'File dibuat',
-      label: running ? `Membuat ${fname}` : `${fname} dibuat`,
+      phase: isError ? 'Error' : running ? 'Creating' : 'File dibuat',
+      label: isError ? `Gagal membuat ${fname}` : running ? `Membuat ${fname}` : `${fname} dibuat`,
       detail: fname,
       filePath: filePath || undefined,
       fileName: fname,
@@ -498,8 +582,12 @@ function describeToolNode(
   if (kind === 'edit') {
     if (name.includes('fetch_asset')) {
       return {
-        phase: running ? 'Assets' : 'Aset disimpan',
-        label: running ? 'Mengunduh aset visual pendukung' : 'Menyimpan aset visual ke workspace',
+        phase: isError ? 'Error' : running ? 'Assets' : 'Aset disimpan',
+        label: isError
+          ? 'Gagal mengunduh aset visual'
+          : running
+            ? 'Mengunduh aset visual pendukung'
+            : 'Menyimpan aset visual ke workspace',
         detail: target || undefined,
         expandable: Boolean(outputPreview),
         outputPreview,
@@ -508,8 +596,8 @@ function describeToolNode(
     const diffLines = extractDiffLinesFromTool(toolPart);
     const fname = target || 'file';
     return {
-      phase: running ? 'Editing' : 'File diedit',
-      label: running ? `Mengedit ${fname}` : `${fname} diedit`,
+      phase: isError ? 'Error' : running ? 'Editing' : 'File diedit',
+      label: isError ? `Gagal mengedit ${fname}` : running ? `Mengedit ${fname}` : `${fname} diedit`,
       detail: fname,
       filePath: filePath || undefined,
       fileName: fname,
@@ -528,9 +616,10 @@ function describeToolNode(
         : toolPart.state?.status === 'completed' && toolPart.state?.title
           ? toolPart.state.title.trim()
           : '';
+    const baseLabel = humanizeBashCommand(rawCmd, desc, running);
     return {
-      phase: running ? 'Running' : 'Command',
-      label: humanizeBashCommand(rawCmd, desc, running),
+      phase: isError ? 'Error' : running ? 'Running' : 'Command',
+      label: isError ? `Gagal: ${baseLabel}` : baseLabel,
       commandText: rawCmd || undefined,
       outputPreview,
       expandable: Boolean(rawCmd || outputPreview),
@@ -539,8 +628,12 @@ function describeToolNode(
 
   if (name.includes('check_web_project')) {
     return {
-      phase: running ? 'Checking' : 'Verified',
-      label: running ? 'Memeriksa struktur & kode proyek' : 'Struktur proyek diperiksa',
+      phase: isError ? 'Error' : running ? 'Checking' : 'Verified',
+      label: isError
+        ? 'Pemeriksaan proyek menemukan kendala'
+        : running
+          ? 'Memeriksa struktur & kode proyek'
+          : 'Struktur proyek diperiksa',
       outputPreview,
       expandable: Boolean(outputPreview),
     };
@@ -549,8 +642,12 @@ function describeToolNode(
   if (name.includes('analyze_file')) {
     const fname = target || 'lampiran';
     return {
-      phase: running ? 'Reading' : 'Dibaca',
-      label: running ? `Menganalisis ${fname}` : `${fname} dianalisis`,
+      phase: isError ? 'Error' : running ? 'Reading' : 'Dibaca',
+      label: isError
+        ? `Gagal menganalisis ${fname}`
+        : running
+          ? `Menganalisis ${fname}`
+          : `${fname} dianalisis`,
       filePath: filePath || undefined,
       fileName: fname,
       isImageFile: IMAGE_EXT_RE.test(fname),
@@ -559,10 +656,23 @@ function describeToolNode(
     };
   }
 
+  if (name.includes('backend_plugins')) {
+    return {
+      phase: running ? 'Reading' : 'Plugins',
+      label: running ? 'Memeriksa daftar plugin backend' : 'Daftar plugin diperiksa',
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
   if (name.includes('build_apk')) {
     return {
-      phase: running ? 'Building' : 'APK',
-      label: running ? 'Menyiapkan form APK' : 'Form APK siap diisi',
+      phase: isError ? 'Error' : running ? 'Building' : 'APK',
+      label: isError
+        ? 'Gagal menyiapkan form APK'
+        : running
+          ? 'Menyiapkan form APK'
+          : 'Form APK siap diisi',
       detail: target || undefined,
       outputPreview,
       expandable: Boolean(outputPreview),
@@ -573,34 +683,55 @@ function describeToolNode(
     if (name.includes('web_screenshot') || name.includes('web_record')) {
       const video = name.includes('web_record');
       return {
-        phase: running ? (video ? 'Recording' : 'Capturing') : 'Web',
-        label: running ? (video ? 'Merekam halaman web' : 'Mengambil screenshot web') : video ? 'Rekaman web siap' : 'Screenshot web siap',
+        phase: isError ? 'Error' : running ? (video ? 'Recording' : 'Capturing') : 'Web',
+        label: isError
+          ? `Gagal ${video ? 'merekam' : 'mengambil screenshot'} web`
+          : running
+            ? video
+              ? 'Merekam halaman web'
+              : 'Mengambil screenshot web'
+            : video
+              ? 'Rekaman web siap'
+              : 'Screenshot web siap',
         detail: target || undefined,
         outputPreview,
         expandable: Boolean(outputPreview),
       };
     }
-    if (name.includes('search_images')) {
+    if (name.includes('search_images') || name.includes('search_media')) {
+      const isMedia = name.includes('search_media');
       return {
-        phase: running ? 'Searching' : 'Gambar',
-        label: running ? 'Mencari gambar & ikon referensi' : 'Referensi gambar & ikon disiapkan',
+        phase: isError ? 'Error' : running ? 'Searching' : isMedia ? 'Media' : 'Gambar',
+        label: isError
+          ? `Gagal mencari ${isMedia ? 'media' : 'gambar'} referensi`
+          : running
+            ? `Mencari ${isMedia ? 'GIF/video' : 'gambar & ikon'} referensi`
+            : `Referensi ${isMedia ? 'media' : 'gambar & ikon'} disiapkan`,
         detail: target || undefined,
         outputPreview,
         expandable: Boolean(outputPreview),
       };
     }
-    if (name.includes('inspect_website') || name.includes('extract_web_assets')) {
+    if (name.includes('inspect_website') || name.includes('crawl_website') || name.includes('extract_web_assets')) {
       return {
-        phase: running ? 'Inspecting' : 'Web',
-        label: running ? 'Memeriksa referensi tampilan web' : `${target || 'Referensi web'} diperiksa`,
+        phase: isError ? 'Error' : running ? 'Inspecting' : 'Web',
+        label: isError
+          ? `Gagal memeriksa ${target || 'referensi web'}`
+          : running
+            ? 'Memeriksa referensi tampilan web'
+            : `${target || 'Referensi web'} diperiksa`,
         detail: target || undefined,
         outputPreview,
         expandable: Boolean(outputPreview),
       };
     }
     return {
-      phase: running ? 'Searching' : 'Web',
-      label: running ? 'Mencari referensi online' : `${target || 'Referensi web'} dibaca`,
+      phase: isError ? 'Error' : running ? 'Searching' : 'Web',
+      label: isError
+        ? `Gagal mencari ${target || 'referensi online'}`
+        : running
+          ? 'Mencari referensi online'
+          : `${target || 'Referensi web'} dibaca`,
       detail: target || undefined,
       outputPreview,
       expandable: Boolean(outputPreview),
@@ -611,14 +742,16 @@ function describeToolNode(
     const fname = target || 'file';
     const isListLike = name.includes('list') || name.includes('glob') || name.includes('grep') || name.includes('find');
     return {
-      phase: running ? 'Reading' : 'Dibaca',
-      label: isListLike
-        ? running
-          ? `Memindai ${fname}`
-          : `${fname} diperiksa`
-        : running
-          ? `Membaca ${fname}`
-          : `${fname} dibaca`,
+      phase: isError ? 'Error' : running ? 'Reading' : 'Dibaca',
+      label: isError
+        ? `Gagal membaca ${fname}`
+        : isListLike
+          ? running
+            ? `Memindai ${fname}`
+            : `${fname} diperiksa`
+          : running
+            ? `Membaca ${fname}`
+            : `${fname} dibaca`,
       detail: fname,
       filePath: filePath || undefined,
       fileName: fname,
@@ -643,14 +776,18 @@ function describeToolNode(
   }
 
   const rawToolLabel = target
-    ? running
-      ? `Memproses ${target}`
-      : `${target} selesai diproses`
-    : running
-      ? `Menjalankan ${name || 'proses'}`
-      : `${name || 'Proses'} selesai`;
+    ? isError
+      ? `Gagal memproses ${target}`
+      : running
+        ? `Memproses ${target}`
+        : `${target} selesai diproses`
+    : isError
+      ? `Gagal menjalankan ${name || 'proses'}`
+      : running
+        ? `Menjalankan ${name || 'proses'}`
+        : `${name || 'Proses'} selesai`;
   return {
-    phase: running ? 'Working' : 'Selesai',
+    phase: isError ? 'Error' : running ? 'Working' : 'Selesai',
     label: rawToolLabel,
     detail: target || undefined,
     outputPreview,
@@ -667,8 +804,15 @@ export function buildConnectedTimeline(parts: Part[], isStreaming: boolean): Con
     if (!clean) return;
     if (node.kind === 'thought') {
       const k = clean.toLowerCase().replace(/[^a-z0-9]+/g, '');
-      if (!node.running && seenThoughtKeys.has(k)) return;
-      seenThoughtKeys.add(k);
+      if (k && seenThoughtKeys.has(k)) {
+        if (!node.running) return;
+        const lastIdx = nodes.length - 1;
+        if (lastIdx >= 0 && nodes[lastIdx]?.kind === 'thought') {
+          nodes[lastIdx] = { ...nodes[lastIdx], running: true };
+          return;
+        }
+      }
+      if (k) seenThoughtKeys.add(k);
     }
     nodes.push({ ...node, label: clean });
   };
@@ -691,21 +835,15 @@ export function buildConnectedTimeline(parts: Part[], isStreaming: boolean): Con
       }
 
       const isLatestPart = i >= parts.length;
-      // Jangan tampilkan isi pikiran mentah. Ambil judul ringkasnya saja (**Judul** / ## Judul),
-      // kalau model tidak memberi judul, tampilkan satu baris status.
-      const headings = reasoningChunk
-        .join('\n')
-        .split('\n')
-        .map((line) => line.trim().match(/^(?:\*\*([^*]{4,80})\*\*[:.]?|#{1,4}\s+(.{4,80}))$/))
-        .map((m) => sanitizeThoughtSummaryLabel((m?.[1] || m?.[2] || '').trim()))
-        .filter(Boolean)
-        .slice(-4);
       const running = isStreaming && isLatestPart;
-      const steps = headings.length > 0
-        ? headings
-        : reasoningChunk.length > 0
-          ? [running ? 'Sedang berpikir...' : 'Memikirkan langkahnya']
-          : [];
+      const extractedSteps = extractStructuredThoughtSteps(reasoningChunk, 8);
+      const steps =
+        extractedSteps.length > 0
+          ? extractedSteps
+          : reasoningChunk.length > 0
+            ? [running ? 'Sedang berpikir...' : 'Memikirkan langkahnya']
+            : [];
+
       steps.forEach((step, idx) => {
         pushNode({
           id: `${firstId}-${idx}`,
@@ -896,18 +1034,43 @@ export function buildTimelineSheetTitle(
   const createdFiles = new Set<string>();
   const readFiles = new Set<string>();
   let commandCount = 0;
+  let webCount = 0;
+  let agentCount = 0;
+  let threeDCount = 0;
+  const meaningfulThoughts: string[] = [];
 
   for (const n of nodes) {
     if (n.kind === 'edit') editedFiles.add(n.fileName || n.id);
     else if (n.kind === 'create') createdFiles.add(n.fileName || n.id);
     else if (n.kind === 'read') readFiles.add(n.fileName || n.id);
     else if (n.kind === 'command') commandCount += 1;
+    else if (n.kind === 'web') webCount += 1;
+    else if (n.kind === 'agent' || n.kind === 'taskDone') agentCount += 1;
+    else if (n.kind === '3d') threeDCount += 1;
+    else if (
+      n.kind === 'thought' &&
+      n.label &&
+      n.label !== 'Sedang berpikir...' &&
+      n.label !== 'Memikirkan langkahnya' &&
+      n.label !== 'Menulis jawaban...'
+    ) {
+      meaningfulThoughts.push(n.label);
+    }
   }
 
   const segments: string[] = [];
   if (editedFiles.size > 0) segments.push(`Mengedit ${editedFiles.size} file`);
   if (createdFiles.size > 0) {
     segments.push(`${segments.length > 0 ? 'membuat' : 'Membuat'} ${createdFiles.size} file`);
+  }
+  if (threeDCount > 0 && segments.length < 2) {
+    segments.push(`${segments.length > 0 ? 'membuat' : 'Membuat'} ${threeDCount} model 3D`);
+  }
+  if (agentCount > 0 && segments.length < 2) {
+    segments.push(`${segments.length > 0 ? 'menjalankan' : 'Menjalankan'} ${agentCount} subagent`);
+  }
+  if (webCount > 0 && segments.length < 2) {
+    segments.push(`${segments.length > 0 ? 'menjelajahi' : 'Menjelajahi'} ${webCount} sumber web`);
   }
   if (readFiles.size > 0 && segments.length < 2) {
     segments.push(`${segments.length > 0 ? 'membaca' : 'Membaca'} ${readFiles.size} file`);
@@ -919,11 +1082,16 @@ export function buildTimelineSheetTitle(
   }
 
   if (segments.length === 0) {
-    return isStreaming ? 'Sedang memproses...' : 'Ringkasan';
+    if (meaningfulThoughts.length > 0) {
+      return isStreaming
+        ? meaningfulThoughts[meaningfulThoughts.length - 1]
+        : `Proses berpikir (${meaningfulThoughts.length} langkah)`;
+    }
+    return isStreaming ? 'Sedang berpikir...' : 'Ringkasan';
   }
 
   const hasMore =
-    (editedFiles.size > 0 && (createdFiles.size > 0 || commandCount > 0 || readFiles.size > 0)) ||
+    (editedFiles.size > 0 && (createdFiles.size > 0 || commandCount > 0 || readFiles.size > 0 || webCount > 0)) ||
     nodes.length >= 6;
 
   if (segments.length >= 2) {

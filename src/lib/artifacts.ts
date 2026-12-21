@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type { ChatMessageEntry } from './opencode';
+import { stripInlineThoughtTags } from './activityBlocks';
 import { downloadTextToDownloads, saveBlobToDownloads } from './nativeDownloads';
 
 export interface CodeArtifact {
@@ -89,9 +90,10 @@ export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): Code
     for (const part of parts) {
       if (!part) continue;
       if (part.type === 'text' && part.text) {
+        const visibleText = stripInlineThoughtTags(part.text);
         const regex = /```([a-zA-Z0-9_+-]*)(?:\s+([^\n]+))?\n([\s\S]*?)```/g;
         let match: RegExpExecArray | null;
-        while ((match = regex.exec(part.text)) !== null) {
+        while ((match = regex.exec(visibleText)) !== null) {
           const lang = normalizeLang(match[1] || '');
           if (
             lang === 'horus-ui' ||
@@ -168,7 +170,11 @@ export function extractArtifactsFromMessages(messages: ChatMessageEntry[]): Code
   return artifacts;
 }
 
-export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtifact[] = []): string {
+export function buildPreviewDocument(
+  artifact: CodeArtifact,
+  siblings: CodeArtifact[] = [],
+  baseHref?: string | null,
+): string {
   const code = artifact.code.trim();
   if (artifact.language === 'svg' || code.toLowerCase().startsWith('<svg')) {
     return `<!doctype html>
@@ -176,6 +182,7 @@ export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtif
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    ${baseHref ? `<base href="${baseHref}" />` : ''}
     <style>
       body {
         margin: 0;
@@ -206,6 +213,7 @@ export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtif
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    ${baseHref ? `<base href="${baseHref}" />` : ''}
     <style>${cssText}</style>
   </head>
   <body>
@@ -244,6 +252,18 @@ export function buildPreviewDocument(artifact: CodeArtifact, siblings: CodeArtif
         return `<script${isModule ? ' type="module"' : ''}>\n${matched.code}\n</script>`;
       },
     );
+  }
+
+  if (baseHref && !/<base\s/i.test(html)) {
+    html = html.replace(
+      /\b(src|href|action)=["']\/(?!\/|api\/)([^"']+)["']/gi,
+      (_match, attr: string, relPath: string) => `${attr}="./${relPath}"`,
+    );
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (headTag) => `${headTag}\n    <base href="${baseHref}" />`);
+    } else if (/<html[^>]*>/i.test(html)) {
+      html = html.replace(/<html[^>]*>/i, (htmlTag) => `${htmlTag}\n  <head><base href="${baseHref}" /></head>`);
+    }
   }
 
   return html;

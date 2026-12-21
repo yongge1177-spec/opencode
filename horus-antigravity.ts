@@ -47,17 +47,24 @@ export async function runAntigravityInteraction(options: AntigravityRunOptions):
       disableThinking: Boolean(options.instant),
       timeoutMs: options.instant ? 30000 : 90000,
     });
+    const thoughtSteps: AntigravityStepSummary[] =
+      !options.instant && generated.thoughts.length > 0
+        ? generated.thoughts.map((thoughtText) => ({
+            type: 'thought',
+            text: thoughtText,
+          }))
+        : options.instant
+          ? []
+          : [
+              {
+                type: 'thought',
+                text: `Menganalisis & menyusun jawaban memakai ${generated.model}.`,
+              },
+            ];
     return {
       interactionId: `ag_oauth_${Date.now()}`,
       text: generated.text,
-      steps: options.instant
-        ? []
-        : [
-            {
-              type: 'thought',
-              text: `Dijawab langsung memakai jatah Antigravity (${generated.email} · ${generated.model}).`,
-            },
-          ],
+      steps: thoughtSteps,
     };
   }
 

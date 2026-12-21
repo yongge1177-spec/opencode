@@ -26,13 +26,14 @@ import {
 import { PaletteShowcaseCard, UiReferenceCard } from './DesignVisualCards';
 import { PluginLogo } from './PluginLogo';
 import { PlanCard } from './PlanCard';
-import { splitActivityBlocks } from '../lib/activityBlocks';
+import { splitActivityBlocks, normalizeThoughtParts } from '../lib/activityBlocks';
 
 interface MessageItemProps {
   entry: ChatMessageEntry;
   sourceMessageIds?: string[];
   artifacts: CodeArtifact[];
   sessionDirectory?: string | null;
+  hasWorkspacePreview?: boolean;
   onOpenArtifact: (artifact: CodeArtifact, mode: 'preview' | 'code') => void;
   onOpenThoughts: (messageId: string, blockIndex?: number) => void;
   isStreaming: boolean;
@@ -423,6 +424,7 @@ export function MessageItem({
   sourceMessageIds,
   artifacts,
   sessionDirectory,
+  hasWorkspacePreview = false,
   onOpenArtifact,
   onOpenThoughts,
   isStreaming,
@@ -433,7 +435,10 @@ export function MessageItem({
   disableInteractiveActions = false,
 }: MessageItemProps) {
   const [zipLoading, setZipLoading] = useState(false);
-  const safeParts = Array.isArray(entry?.parts) ? entry.parts : [];
+  const safeParts = useMemo(
+    () => normalizeThoughtParts(Array.isArray(entry?.parts) ? entry.parts : []),
+    [entry?.parts],
+  );
   const entryId = entry?.info?.id || '';
   const isUser = entry?.info?.role === 'user';
   const textParts = safeParts.filter(
@@ -904,10 +909,15 @@ export function MessageItem({
       })}
 
       {isStreaming && blocks.length === 0 && (
-        <div className="inline-flex min-h-[30px] items-center gap-2 text-[13.5px] text-zinc-500 dark:text-zinc-400">
+        <button
+          type="button"
+          onClick={() => onOpenThoughts(entry.info.id)}
+          className="group inline-flex min-h-[40px] items-center gap-2 py-0.5 text-left text-[13.5px] text-zinc-500 dark:text-zinc-400 transition-opacity active:opacity-60"
+        >
           <DottedSpinner active />
           <span>Sedang berpikir...</span>
-        </div>
+          <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5" />
+        </button>
       )}
 
       {autoImages.length > 0 && <ChatImageGallery items={autoImages} />}
@@ -937,12 +947,12 @@ export function MessageItem({
           transition={{ duration: 0.18 }}
           className="flex flex-wrap items-center gap-2 pt-0.5"
         >
-          {primaryPreview && (
+          {(primaryPreview || hasWorkspacePreview) && (
             <motion.button
               type="button"
               whileHover={{ y: -1 }}
               whileTap={{ scale: 0.95 }}
-              onClick={() => onOpenArtifact(primaryPreview, 'preview')}
+              onClick={() => onOpenArtifact(primaryPreview || primaryArtifact, 'preview')}
               className="min-h-[38px] rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900"
             >
               Preview

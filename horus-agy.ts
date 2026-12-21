@@ -339,7 +339,7 @@ export function agyProviderConfig(port: number): string {
           agy: {
             name: 'Antigravity (agy)',
             tool_call: false,
-            reasoning: false,
+            reasoning: true,
             attachment: false,
             temperature: false,
             limit: { context: 200000, output: 32000 },
@@ -410,13 +410,17 @@ async function handleAgyChatInner(req: any, res: any, workspaceRoot: string): Pr
   const controller = new AbortController();
   res.on('close', () => controller.abort());
 
-  const send = (text: string, error?: string) => {
+  const send = (text: string, error?: string, thoughts?: string[]) => {
     const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
     const created = Math.floor(Date.now() / 1000);
+    const reasoningText = Array.isArray(thoughts) ? thoughts.filter(Boolean).join('\n\n').trim() : '';
     if (stream) {
       if (error) {
         res.write(`data: ${JSON.stringify({ error: { message: error } })}\n\n`);
       } else {
+        if (reasoningText) {
+          res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: requestedModel || 'agy', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoningText }, finish_reason: null }] })}\n\n`);
+        }
         res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: requestedModel || 'agy', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`);
         res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: requestedModel || 'agy', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
       }
@@ -425,7 +429,24 @@ async function handleAgyChatInner(req: any, res: any, workspaceRoot: string): Pr
     } else if (error) {
       res.status(502).json({ error: { message: error } });
     } else {
-      res.json({ id, object: 'chat.completion', created, model: requestedModel || 'agy', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } });
+      res.json({
+        id,
+        object: 'chat.completion',
+        created,
+        model: requestedModel || 'agy',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: text,
+              ...(reasoningText ? { reasoning_content: reasoningText } : {}),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      });
     }
   };
 
@@ -444,12 +465,14 @@ async function handleAgyChatInner(req: any, res: any, workspaceRoot: string): Pr
         role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
         parts: [{ text: textOf(m.content).slice(0, 16000) }],
       }));
+      const antigravitySuffix =
+        '\n\n[OUTPUT FORMAT WHEN BUILDING WEB APPS WITHOUT FILESYSTEM TOOLS]: Output deep, complete, production-grade separated codeblocks with filenames (`html index.html`, `css styles.css`, `js app.js`) so the live Preview renders everything cleanly. Strictly forbid AI slop, placeholder data, stubs, emojis-as-icons, or generic purple-blue templates.';
       const generated = await generateWithAntigravityQuota({
-        systemInstruction: system ? system.slice(-20000) : undefined,
+        systemInstruction: system ? `${system.slice(-18500)}${antigravitySuffix}` : antigravitySuffix.trim(),
         contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: 'Halo' }] }],
         preferredModels: requestedModel ? [requestedModel] : undefined,
       });
-      send(generated.text);
+      send(generated.text, undefined, generated.thoughts);
       return;
     }
 

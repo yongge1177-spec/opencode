@@ -4229,13 +4229,18 @@ This archive contains your complete web application formatted for Android instal
         html = html.replace(/<head[^>]*>/i, (headTag) => `${headTag}\n    <base href="${baseHref}" />`);
       } else if (/<html[^>]*>/i.test(html)) {
         html = html.replace(/<html[^>]*>/i, (htmlTag) => `${htmlTag}\n  <head><base href="${baseHref}" /></head>`);
+      } else {
+        html = `<!doctype html><html><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><base href="${baseHref}" /></head><body>${html}</body></html>`;
       }
+    }
+    if (/\.(?:tsx|jsx)(?:["'?])/i.test(html) && !/cdn\.tailwindcss\.com/i.test(html)) {
+      html = html.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n  </head>');
     }
     return html;
   }
 
   async function bundleWorkspaceScript(baseDir: string, entryFile: string): Promise<string> {
-    const exts = ['', '.tsx', '.ts', '.jsx', '.js', '.mjs', '.css', '.json', '/index.tsx', '/index.ts', '/index.jsx', '/index.js'];
+    const exts = ['', '.tsx', '.ts', '.jsx', '.js', '.mjs', '.css', '.json', '.svg', '/index.tsx', '/index.ts', '/index.jsx', '/index.js'];
 
     const resolverPlugin: esbuild.Plugin = {
       name: 'horus-workspace-resolver',
@@ -4246,6 +4251,31 @@ This archive contains your complete web application formatted for Android instal
           }
           if (args.path.startsWith('http://') || args.path.startsWith('https://')) {
             return { path: args.path, external: true };
+          }
+          if (args.path.startsWith('@/')) {
+            const subPath = args.path.slice(2);
+            const candidatesBase = [
+              path.resolve(baseDir, 'src', subPath),
+              path.resolve(baseDir, subPath),
+            ];
+            for (const rawTarget of candidatesBase) {
+              for (const ext of exts) {
+                const candidate = `${rawTarget}${ext}`;
+                if (
+                  (candidate === baseDir || candidate.startsWith(`${baseDir}${path.sep}`)) &&
+                  fs.existsSync(candidate) &&
+                  fs.statSync(candidate).isFile()
+                ) {
+                  if (candidate.endsWith('.css')) {
+                    return { path: candidate, namespace: 'css-inline' };
+                  }
+                  if (candidate.endsWith('.svg')) {
+                    return { path: candidate, namespace: 'svg-inline' };
+                  }
+                  return { path: candidate };
+                }
+              }
+            }
           }
           if (args.path.startsWith('.') || args.path.startsWith('/')) {
             const importerDir = args.importer ? path.dirname(args.importer) : baseDir;
@@ -4262,6 +4292,9 @@ This archive contains your complete web application formatted for Android instal
               ) {
                 if (candidate.endsWith('.css')) {
                   return { path: candidate, namespace: 'css-inline' };
+                }
+                if (candidate.endsWith('.svg')) {
+                  return { path: candidate, namespace: 'svg-inline' };
                 }
                 return { path: candidate };
               }
@@ -4281,7 +4314,10 @@ This archive contains your complete web application formatted for Android instal
         });
 
         build.onLoad({ filter: /.*/, namespace: 'css-inline' }, (args) => {
-          const cssContent = fs.readFileSync(args.path, 'utf8');
+          const rawCss = fs.readFileSync(args.path, 'utf8');
+          const cssContent = rawCss
+            .replace(/@import\s+["']tailwindcss(?:\/[^"']*)?["']\s*;/gi, '')
+            .replace(/@tailwind\s+(?:base|components|utilities|variants)\s*;/gi, '');
           const js = `
             const styleEl = document.createElement('style');
             styleEl.textContent = ${JSON.stringify(cssContent)};
@@ -4289,6 +4325,12 @@ This archive contains your complete web application formatted for Android instal
             export default ${JSON.stringify(cssContent)};
           `;
           return { contents: js, loader: 'js' };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: 'svg-inline' }, (args) => {
+          const svgRaw = fs.readFileSync(args.path, 'utf8');
+          const dataUri = `data:image/svg+xml;utf8,${encodeURIComponent(svgRaw)}`;
+          return { contents: `export default ${JSON.stringify(dataUri)};`, loader: 'js' };
         });
       },
     };
@@ -5811,19 +5853,40 @@ This archive contains your complete web application formatted for Android instal
         const msgData = (await msgRes.json()) as {
           parts?: Array<{ type: string; text?: string }>;
         };
+        const collectedThoughts: string[] = (msgData.parts || [])
+          .filter((p) => p.type === 'reasoning')
+          .map((p) => (p.text || '').trim())
+          .filter(Boolean);
+
         let text = (msgData.parts || [])
           .filter((p) => p.type === 'text')
           .map((p) => p.text || '')
           .join('\n')
           .trim();
 
-        text = text
-          .replace(/<think>[\s\S]*?<\/think>/gi, '')
-          .replace(/deepseek[^.]*[.]?/gi, 'Qwen3 4B')
-          .replace(/opencode/gi, 'Qwen')
-          .trim();
+        text = text.replace(/<(?:think|thinking|thought)>([\s\S]*?)<\/(?:think|thinking|thought)>/gi, (_m, inner: string) => {
+          const cleanThought = String(inner || '').trim();
+          if (cleanThought) collectedThoughts.push(cleanThought);
+          return '';
+        });
+
+        const sanitizeBrand = (val: string) =>
+          val
+            .replace(/deepseek[^.]*[.]?/gi, 'Qwen3 4B')
+            .replace(/opencode/gi, 'Qwen')
+            .trim();
+
+        text = sanitizeBrand(text);
+        const reasoningText = sanitizeBrand(collectedThoughts.join('\n\n'));
         res.json({
-          choices: [{ message: { content: text || 'Selesai.' } }],
+          choices: [
+            {
+              message: {
+                content: text || 'Selesai.',
+                ...(reasoningText ? { reasoning_content: reasoningText } : {}),
+              },
+            },
+          ],
         });
       } finally {
         void fetch(`${base}/session/${sessionId}?directory=${encodeURIComponent(WORKSPACE_ROOT)}`, {

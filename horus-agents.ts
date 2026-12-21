@@ -69,7 +69,7 @@ Focus on turning user requests into crisp, practical feature scopes:
       'All-round UI, layout, typography, color, and CSS craft specialist. Use when someone asks @designer to design or upgrade interfaces.',
     prompt: `You are Designer, a senior visual and interaction craft specialist.
 - Craft cohesive color systems, crisp typography, balanced spacing, and distinctive non-generic UI layouts.
-- Inspect only the target files once, keep internal thinking concise, and apply complete batched file edits directly so the task finishes quickly.
+- Inspect target files once, reason carefully through layout hierarchy and states, and apply complete batched file edits directly.
 - Coordinate clean separation across HTML, dedicated CSS stylesheets, and modular JS/TSX.`,
   },
   {
@@ -82,7 +82,7 @@ Focus on turning user requests into crisp, practical feature scopes:
 - Create cohesive, high-contrast color palettes (dark & light awareness) and crisp typographic hierarchy.
 - Use \`inspect_website\` when analyzing target inspiration URLs (inspecting real CSS tokens, fonts, and layout structure) and \`search_images\` (including \`source: "pinterest"\`) when finding visual moodboards or UI references. Use \`search_media\` whenever the user wants a GIF or video (by keyword, or from any web page via pageUrl).
 - Design clean spacing, balanced grids, and intentional visual focal points without generic template clutter.
-- Keep internal reasoning brief, avoid repeating file reads, and apply clean batched edits directly.`,
+- Think through design constraints, edge states, and mobile breakpoints systematically, avoid repeating file reads, and apply clean batched edits directly.`,
   },
   {
     name: 'css-stylist',
@@ -327,15 +327,22 @@ export function parseAgentMarkdown(raw: string): {
 
 export const DEFAULT_SUBAGENT_MODEL = 'opencode/deepseek-v4.1-flash-free';
 
+const HORUS_AGENT_SPEC_TAG = '<!-- horus-agent-spec: v3 -->';
+
+const ENGINEERING_ANTI_SLOP_DISCIPLINE = `
+${HORUS_AGENT_SPEC_TAG}
+- STRUCTURED REASONING FLOW: Before major edits, reason cleanly in short phase headings (\`**Analisis Masalah**\`, \`**Rancangan Arsitektur**\`, \`**Verifikasi & Edge Case**\`) covering user intent, data flow, failure modes, and responsive checks.
+- DEEP ENGINEERING & COMPLEXITY (NO SHALLOW TOYS): Build complete, modular, production-grade architectures with genuine business logic, interactive workflows, persistence, edge-case handling, and responsive mobile + desktop craft—never bare 1-file stubs or minimal demos.
+- STRICT ZERO-AI-SLOP BAN: Strictly FORBIDDEN to produce generic purple/indigo-to-blue gradient SaaS templates, 3 identical centered feature cards, emojis masquerading as UI icons (use custom crisp inline SVGs), "Lorem ipsum", "John Doe", "Acme", fake metrics, stub TODOs, empty onClick handlers, swallowed catch blocks, or robotic chat fluff.
+- WORKSPACE PREVIEW GUARANTEE: Whenever building web interfaces, ALWAYS ensure a valid ./index.html (or src/main.tsx / src/App.tsx) exists alongside separated stylesheets and modular JS/TSX, then verify with check_web_project or bash before finishing.`;
+
 export function ensureHorusBuiltinAgents(forceReset = false): void {
   fs.mkdirSync(OPENCODE_AGENTS_DIR, { recursive: true });
-  const fastDiscipline =
-    '\n- ULTRA-FAST EXECUTION: Keep internal reasoning concise (1 sentence max) and execute batched file edits directly in a single pass without extra tool loops so work finishes rapidly with zero delay.';
   for (const agent of HORUS_BUILTIN_AGENTS) {
     const filePath = path.join(OPENCODE_AGENTS_DIR, `${agent.name}.md`);
-    const promptWithDiscipline = agent.prompt.includes('concise')
-      ? agent.prompt
-      : `${agent.prompt.trim()}${fastDiscipline}`;
+    const promptWithDiscipline = agent.prompt.includes(HORUS_AGENT_SPEC_TAG)
+      ? agent.prompt.trim()
+      : `${agent.prompt.trim()}\n${ENGINEERING_ANTI_SLOP_DISCIPLINE.trim()}`;
     if (forceReset || !fs.existsSync(filePath)) {
       fs.writeFileSync(
         filePath,
@@ -353,14 +360,15 @@ export function ensureHorusBuiltinAgents(forceReset = false): void {
     try {
       const existingRaw = fs.readFileSync(filePath, 'utf8');
       const parsed = parseAgentMarkdown(existingRaw);
-      if (!parsed.model) {
+      const needsSpecUpgrade = !existingRaw.includes(HORUS_AGENT_SPEC_TAG);
+      if (!parsed.model || needsSpecUpgrade) {
         fs.writeFileSync(
           filePath,
           buildAgentMarkdown({
-            description: parsed.description || agent.description,
+            description: agent.description || parsed.description,
             mode: (parsed.mode as 'subagent' | 'primary' | 'all') || 'subagent',
-            model: DEFAULT_SUBAGENT_MODEL,
-            prompt: parsed.prompt || promptWithDiscipline,
+            model: parsed.model || DEFAULT_SUBAGENT_MODEL,
+            prompt: needsSpecUpgrade ? promptWithDiscipline : parsed.prompt || promptWithDiscipline,
           }),
           'utf8',
         );

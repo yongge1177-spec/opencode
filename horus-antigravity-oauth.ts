@@ -743,7 +743,7 @@ async function resolveAccountAuth(account: AntigravityStoredAccount): Promise<{
   return { accessToken: refreshed.access, projectId: effectiveProject };
 }
 
-function extractCandidateText(payload: Record<string, unknown>): string {
+function extractCandidateParts(payload: Record<string, unknown>): { text: string; thoughts: string[] } {
   const response = (payload.response && typeof payload.response === 'object' ? payload.response : payload) as {
     candidates?: Array<{
       content?: {
@@ -752,18 +752,31 @@ function extractCandidateText(payload: Record<string, unknown>): string {
     }>;
   };
   const parts = response?.candidates?.[0]?.content?.parts;
-  if (!Array.isArray(parts)) return '';
+  if (!Array.isArray(parts)) return { text: '', thoughts: [] };
+
+  const thoughts = parts
+    .filter((p) => Boolean(p.thought) && typeof p.text === 'string')
+    .map((p) => (p.text || '').trim())
+    .filter(Boolean);
+
   const nonThought = parts
     .filter((p) => !p.thought && typeof p.text === 'string')
     .map((p) => p.text || '')
     .join('')
     .trim();
-  if (nonThought) return nonThought;
-  return parts
-    .filter((p) => typeof p.text === 'string')
-    .map((p) => p.text || '')
-    .join('')
-    .trim();
+
+  if (nonThought) {
+    return { text: nonThought, thoughts };
+  }
+
+  return {
+    text: parts
+      .filter((p) => typeof p.text === 'string')
+      .map((p) => p.text || '')
+      .join('')
+      .trim(),
+    thoughts,
+  };
 }
 
 export interface AntigravityGenerateInput {
@@ -780,6 +793,7 @@ export interface AntigravityGenerateInput {
 
 export async function generateWithAntigravityQuota(input: AntigravityGenerateInput): Promise<{
   text: string;
+  thoughts: string[];
   model: string;
   email: string;
 }> {
@@ -831,77 +845,90 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
       }
 
       for (const ep of endpoints) {
-        const generationConfig: Record<string, unknown> = {
-          temperature: input.temperature ?? 0.65,
-        };
-        if (input.maxOutputTokens) generationConfig.maxOutputTokens = input.maxOutputTokens;
-        if (input.jsonMode) generationConfig.responseMimeType = 'application/json';
-        if (input.disableThinking && model.includes('2.5-flash')) {
-          generationConfig.thinkingConfig = { thinkingBudget: 0 };
-        }
+        const supportsThinkingConfig = !input.jsonMode && /gemini-(?:2\.5|3)/i.test(model);
+        const thinkingModes = input.disableThinking
+          ? [false]
+          : supportsThinkingConfig
+            ? [true, false]
+            : [false];
 
-        const innerRequest: Record<string, unknown> = {
-          contents: input.contents,
-          generationConfig,
-          sessionId,
-        };
-        if (input.systemInstruction) {
-          innerRequest.systemInstruction = { parts: [{ text: input.systemInstruction }] };
-        }
-        if (input.googleSearch) {
-          innerRequest.tools = [{ googleSearch: {} }];
-        }
-
-        const wrappedBody = {
-          project: auth.projectId,
-          model,
-          userAgent: ep.style === 'gemini-cli' ? 'gemini-cli' : 'antigravity',
-          requestId: `horus-${crypto.randomBytes(6).toString('hex')}`,
-          request: innerRequest,
-        };
-
-        const headers =
-          ep.style === 'gemini-cli'
-            ? internals.constants.getRandomizedHeaders('gemini-cli', model)
-            : internals.constants.getAntigravityHeaders();
-
-        try {
-          const res = await fetch(ep.url, {
-            method: 'POST',
-            headers: {
-              ...headers,
-              Authorization: `Bearer ${auth.accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(wrappedBody),
-            signal: AbortSignal.timeout(input.timeoutMs ?? 45000),
-          });
-
-          if (!res.ok) {
-            const errBody = await res.text().catch(() => '');
-            lastError = `Antigravity HTTP ${res.status}: ${errBody.slice(0, 220)}`;
-            if (res.status === 401 || res.status === 403) {
-              accessTokenCache.delete(account.refreshToken);
-            }
-            // Try next endpoint / model / account on quota, capacity, or model mismatch
-            if (res.status === 429 || res.status === 404 || res.status === 503 || res.status === 400) {
-              continue;
-            }
-            continue;
+        for (const wantThoughts of thinkingModes) {
+          const generationConfig: Record<string, unknown> = {
+            temperature: input.temperature ?? 0.65,
+          };
+          if (input.maxOutputTokens) generationConfig.maxOutputTokens = input.maxOutputTokens;
+          if (input.jsonMode) generationConfig.responseMimeType = 'application/json';
+          if (input.disableThinking && model.includes('2.5-flash')) {
+            generationConfig.thinkingConfig = { thinkingBudget: 0 };
+          } else if (wantThoughts) {
+            generationConfig.thinkingConfig = { includeThoughts: true };
           }
 
-          const payload = (await res.json()) as Record<string, unknown>;
-          const text = extractCandidateText(payload);
-          if (text) {
-            return {
-              text,
-              model,
-              email: account.email || 'Antigravity',
-            };
+          const innerRequest: Record<string, unknown> = {
+            contents: input.contents,
+            generationConfig,
+            sessionId,
+          };
+          if (input.systemInstruction) {
+            innerRequest.systemInstruction = { parts: [{ text: input.systemInstruction }] };
           }
-          lastError = 'Antigravity mengembalikan respons kosong.';
-        } catch (err) {
-          lastError = err instanceof Error ? err.message : String(err);
+          if (input.googleSearch) {
+            innerRequest.tools = [{ googleSearch: {} }];
+          }
+
+          const wrappedBody = {
+            project: auth.projectId,
+            model,
+            userAgent: ep.style === 'gemini-cli' ? 'gemini-cli' : 'antigravity',
+            requestId: `horus-${crypto.randomBytes(6).toString('hex')}`,
+            request: innerRequest,
+          };
+
+          const headers =
+            ep.style === 'gemini-cli'
+              ? internals.constants.getRandomizedHeaders('gemini-cli', model)
+              : internals.constants.getAntigravityHeaders();
+
+          try {
+            const res = await fetch(ep.url, {
+              method: 'POST',
+              headers: {
+                ...headers,
+                Authorization: `Bearer ${auth.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(wrappedBody),
+              signal: AbortSignal.timeout(input.timeoutMs ?? 45000),
+            });
+
+            if (!res.ok) {
+              const errBody = await res.text().catch(() => '');
+              lastError = `Antigravity HTTP ${res.status}: ${errBody.slice(0, 220)}`;
+              if (res.status === 401 || res.status === 403) {
+                accessTokenCache.delete(account.refreshToken);
+              }
+              if (res.status === 400 && wantThoughts) {
+                continue;
+              }
+              break;
+            }
+
+            const payload = (await res.json()) as Record<string, unknown>;
+            const extracted = extractCandidateParts(payload);
+            if (extracted.text) {
+              return {
+                text: extracted.text,
+                thoughts: extracted.thoughts,
+                model,
+                email: account.email || 'Antigravity',
+              };
+            }
+            lastError = 'Antigravity mengembalikan respons kosong.';
+            break;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+            break;
+          }
         }
       }
     }

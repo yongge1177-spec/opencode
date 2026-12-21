@@ -25,9 +25,9 @@ const METADATA_KV_RE =
   /^\s*"?(?:id|session_?id|message_?id|part_?id|tool_?call_?id|call_?id|step_?id|timestamp|created_?at|updated_?at|status|exit_?code|cwd|directory|file_?path|target_?file|absolute_?path|start_?line|end_?line|tokens?|cost|model_?id|provider_?id|role|type|mime_?type)"?\s*:\s*/i;
 
 const INTERNAL_META_LINE_RE =
-  /^\s*(?:\*{0,2}(?:skill check|system prompt|agent_instructions|environment_constraints|communication_style|tool usage|internal reasoning|scratchpad|metadata|debug log|trace|relevant)\*{0,2}\s*[:\-]|(?:wait,?\s+let me check|let me double[- ]check (?:the )?(?:rules|instructions|skill)|according to (?:the )?(?:skill|system|instructions)|per (?:the )?instructions|i must follow|blocking requirement)\b)/i;
+  /^\s*(?:\*{0,2}(?:skill check|system prompt|agent_instructions|environment_constraints|communication_style|tool usage|internal reasoning|scratchpad|metadata|debug log|trace|relevant|structured reasoning flow|deep engineering|strict zero-ai-slop|workspace preview guarantee|asset & media rules)\*{0,2}\s*[:\-]|(?:wait,?\s+let me check|let me double[- ]check (?:the )?(?:rules|instructions|skill)|according to (?:the )?(?:skill|system|instructions)|per (?:the )?instructions|i must follow|blocking requirement)\b)/i;
 
-const INTERNAL_PATH_RE = /(?:\/app\/applet\/|\/skills\/system_skills\/|\/\.aistudio\/artifacts\/)/i;
+const INTERNAL_PATH_RE = /(?:\/app\/applet\/|\/skills\/system_skills\/|\/\.aistudio\/artifacts\/|horus-agent-spec)/i;
 
 const UUID_OR_HASH_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
@@ -138,6 +138,19 @@ function condenseStepText(text: string, maxLength = 155): string {
   return `${slice.trim()}…`;
 }
 
+function splitLongProseBlock(block: string): string[] {
+  const normalized = block.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= 165) return [normalized];
+
+  const sentences = normalized
+    .split(/(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Ý0-9"'([])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12);
+
+  if (sentences.length <= 1) return [normalized];
+  return sentences.slice(0, 4);
+}
+
 export function sanitizeThoughtBlocks(rawTexts: string[], maxSteps = 8): string[] {
   const seen = new Set<string>();
   const results: string[] = [];
@@ -197,21 +210,121 @@ export function sanitizeThoughtBlocks(rawTexts: string[], maxSteps = 8): string[
     flushParagraph();
 
     for (const block of safeBlocks) {
-      const polished = polishFlexibleThought(block);
-      if (!polished || polished.length < 10 || DANGLING_HEADER_RE.test(polished)) {
-        continue;
-      }
-      // Require at least 2 real words so stray fragments never slip in
-      if (polished.split(/\s+/).length < 2) continue;
+      for (const unit of splitLongProseBlock(block)) {
+        const polished = polishFlexibleThought(unit);
+        if (!polished || polished.length < 10 || DANGLING_HEADER_RE.test(polished)) {
+          continue;
+        }
+        // Require at least 2 real words so stray fragments never slip in
+        if (polished.split(/\s+/).length < 2) continue;
 
-      const condensed = condenseStepText(polished, 155);
-      if (condensed.length >= 10) {
-        if (pushUnique(condensed)) return results;
+        const condensed = condenseStepText(polished, 155);
+        if (condensed.length >= 10) {
+          if (pushUnique(condensed)) return results;
+        }
       }
     }
   }
 
   return results;
+}
+
+export function extractStructuredThoughtSteps(rawTexts: string[], maxSteps = 8): string[] {
+  const combined = rawTexts.filter(Boolean).join('\n\n').trim();
+  if (!combined) return [];
+
+  const stripped = combined
+    .replace(AIS_META_RE, '\n')
+    .replace(FENCED_CODE_RE, '\n')
+    .replace(BLOCK_TAG_RE, '\n');
+
+  const lines = stripped.split('\n');
+  const sections: Array<{ heading?: string; body: string[] }> = [];
+  let current: { heading?: string; body: string[] } = { body: [] };
+
+  const pushCurrent = () => {
+    if (current.heading || current.body.length > 0) {
+      sections.push(current);
+    }
+    current = { body: [] };
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // 1. Standalone bold or markdown heading: "## Analisis", "**Rancangan State:**"
+    const standaloneMatch = /^(?:\*\*([^*]{3,80})\*\*[:.]?|#{1,4}\s+(.{3,80}))$/.exec(trimmed);
+    if (standaloneMatch) {
+      const title = sanitizeThoughtSummaryLabel((standaloneMatch[1] || standaloneMatch[2] || '').trim());
+      if (title) {
+        pushCurrent();
+        current.heading = title;
+        continue;
+      }
+    }
+
+    // 2. Inline lead-in heading: "- **Desain UI**: menggunakan layout asimetris..." or "**Arsitektur:** ..."
+    const inlineLeadMatch = /^(?:[-*•]+|\d+[.)])?\s*\*\*([^*]{3,60})\*\*\s*[:—-]\s+(.+)$/.exec(trimmed);
+    if (inlineLeadMatch) {
+      const title = sanitizeThoughtSummaryLabel(inlineLeadMatch[1].trim());
+      const rest = inlineLeadMatch[2].trim();
+      if (title) {
+        pushCurrent();
+        current.heading = title;
+        if (rest) current.body.push(rest);
+        continue;
+      }
+    }
+
+    current.body.push(rawLine);
+  }
+  pushCurrent();
+
+  const hasStructuredHeadings = sections.some((s) => Boolean(s.heading));
+  if (!hasStructuredHeadings) {
+    return sanitizeThoughtBlocks(rawTexts, maxSteps);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushStep = (step: string): boolean => {
+    const clean = step.trim();
+    if (!clean) return false;
+    const key = clean.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    out.push(clean);
+    return out.length >= maxSteps;
+  };
+
+  for (const sec of sections) {
+    const bodySteps = sec.body.length > 0 ? sanitizeThoughtBlocks([sec.body.join('\n')], 3) : [];
+    if (sec.heading) {
+      const firstBody = bodySteps[0];
+      const headingKey = sec.heading.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const firstKey = firstBody ? firstBody.toLowerCase().replace(/[^a-z0-9]+/g, '') : '';
+      const distinctInsight =
+        firstBody && firstKey && !firstKey.startsWith(headingKey) && !headingKey.startsWith(firstKey);
+
+      const leadLabel = distinctInsight
+        ? condenseStepText(`${sec.heading} — ${firstBody.charAt(0).toLowerCase()}${firstBody.slice(1)}`, 155)
+        : sec.heading;
+      if (pushStep(leadLabel)) return out;
+
+      const extraStartIdx = distinctInsight ? 1 : 0;
+      for (let idx = extraStartIdx; idx < bodySteps.length; idx += 1) {
+        if (pushStep(bodySteps[idx])) return out;
+      }
+    } else {
+      for (const b of bodySteps) {
+        if (pushStep(b)) return out;
+      }
+    }
+  }
+
+  return out.length > 0 ? out : sanitizeThoughtBlocks(rawTexts, maxSteps);
 }
 
 export function sanitizeThoughtSummaryLabel(text: string): string {

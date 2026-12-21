@@ -34,6 +34,7 @@ import { WhatsAppAdminTab } from './WhatsAppAdminTab';
 import { WhatsAppLinkTab } from './WhatsAppLinkTab';
 import { ApiStudioTab } from './ApiStudioTab';
 import {
+  buildPreviewDocument,
   downloadArtifactsAsZip,
   downloadTextFile,
   getFileExtBadge,
@@ -126,7 +127,12 @@ export function WorkspacePanel({
   );
   const [manualRefreshNonce, setManualRefreshNonce] = useState(0);
   const [iframeLoading, setIframeLoading] = useState(false);
+  const [checkedDirectory, setCheckedDirectory] = useState<string | null>(() =>
+    sessionDirectory && htmlFilesCache.has(sessionDirectory) ? sessionDirectory : null,
+  );
   const loadedPreviewSrcRef = useRef<string>('');
+  const selectedHtmlFileRef = useRef<string>(selectedHtmlFile);
+  selectedHtmlFileRef.current = selectedHtmlFile;
 
   const [currentDir, setCurrentDir] = useState('.');
   const [fileNodes, setFileNodes] = useState<FileNode[]>([]);
@@ -149,6 +155,14 @@ export function WorkspacePanel({
     return artifacts[artifacts.length - 1] || null;
   }, [artifacts, selectedArtifactId]);
 
+  const previewableArtifact = useMemo(() => {
+    if (activeArtifact?.isPreviewable) return activeArtifact;
+    for (let i = artifacts.length - 1; i >= 0; i -= 1) {
+      if (artifacts[i]?.isPreviewable) return artifacts[i];
+    }
+    return null;
+  }, [activeArtifact, artifacts]);
+
   useEffect(() => {
     setCurrentDir('.');
     setFileNodes([]);
@@ -157,37 +171,42 @@ export function WorkspacePanel({
     const cached = sessionDirectory ? htmlFilesCache.get(sessionDirectory) : undefined;
     setWorkspaceHtmlFiles(cached?.files || []);
     setSelectedHtmlFile(cached?.selected || '');
+    setCheckedDirectory(sessionDirectory && cached ? sessionDirectory : null);
   }, [sessionDirectory]);
 
   const fetchHtmlFiles = useCallback(async () => {
     if (!sessionDirectory) {
       setWorkspaceHtmlFiles([]);
       setSelectedHtmlFile('');
+      setCheckedDirectory(null);
       return;
     }
     try {
       const res = await fetch(`/api/workspace/html-files?dir=${encodeURIComponent(sessionDirectory)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        setCheckedDirectory(sessionDirectory);
+        return;
+      }
       const data = (await res.json()) as { files?: string[]; activePreview?: string | null };
       const list = data.files || [];
+      const prevSelected = selectedHtmlFileRef.current;
+      let nextSelected = '';
+      if (data.activePreview && list.includes(data.activePreview)) {
+        nextSelected = data.activePreview;
+      } else if (prevSelected && list.includes(prevSelected)) {
+        nextSelected = prevSelected;
+      } else if (list.length > 0) {
+        const indexFirst = list.find((f) => f === 'index.html' || f.endsWith('/index.html'));
+        nextSelected = indexFirst || list[0];
+      }
+      htmlFilesCache.set(sessionDirectory, { files: list, selected: nextSelected });
       setWorkspaceHtmlFiles((prev) =>
         prev.length === list.length && prev.every((item, idx) => item === list[idx]) ? prev : list,
       );
-      setSelectedHtmlFile((prev) => {
-        let nextSelected = '';
-        if (data.activePreview && list.includes(data.activePreview)) {
-          nextSelected = data.activePreview;
-        } else if (prev && list.includes(prev)) {
-          nextSelected = prev;
-        } else if (list.length > 0) {
-          const indexFirst = list.find((f) => f === 'index.html' || f.endsWith('/index.html'));
-          nextSelected = indexFirst || list[0];
-        }
-        htmlFilesCache.set(sessionDirectory, { files: list, selected: nextSelected });
-        return nextSelected;
-      });
+      setSelectedHtmlFile((prev) => (prev === nextSelected ? prev : nextSelected));
+      setCheckedDirectory(sessionDirectory);
     } catch {
-      // ignore transient errors
+      setCheckedDirectory(sessionDirectory);
     }
   }, [sessionDirectory]);
 
@@ -331,6 +350,22 @@ export function WorkspacePanel({
       : `/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/${selectedHtmlFile}?v=${previewVersion}`;
   }, [previewDirKey, selectedHtmlFile, previewVersion]);
 
+  const canUseArtifactFallback =
+    !previewSrc &&
+    workspaceHtmlFiles.length === 0 &&
+    (!sessionDirectory || checkedDirectory === sessionDirectory) &&
+    Boolean(previewableArtifact);
+
+  const artifactPreviewDoc = useMemo(() => {
+    if (!canUseArtifactFallback || !previewableArtifact) return '';
+    const baseHref = previewDirKey
+      ? `/api/workspace/preview-dir/${encodeURIComponent(previewDirKey)}/`
+      : undefined;
+    return buildPreviewDocument(previewableArtifact, artifacts, baseHref);
+  }, [canUseArtifactFallback, previewableArtifact, artifacts, previewDirKey]);
+
+  const hasRenderablePreview = Boolean(previewSrc || artifactPreviewDoc);
+
   useEffect(() => {
     if (!previewSrc) {
       setIframeLoading(false);
@@ -431,9 +466,9 @@ export function WorkspacePanel({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="flex h-full flex-col"
+            className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-0 flex-1 flex-col">
               {/* Slim Preview Controls */}
               <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/80 px-3 py-1.5 bg-white dark:bg-[#0B0F17]">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -509,7 +544,7 @@ export function WorkspacePanel({
 
               {/* Preview Frame — Edge-to-Edge Full Screen on Mobile */}
               <div
-                className={`relative flex-1 overflow-auto flex justify-center ${
+                className={`relative min-h-0 flex-1 overflow-auto flex justify-center ${
                   isMobileFullscreen && previewViewport === 'mobile'
                     ? 'bg-white dark:bg-[#0B0F17] p-0'
                     : 'bg-[#F4F4F5] dark:bg-zinc-950 p-3'
@@ -528,8 +563,8 @@ export function WorkspacePanel({
                       sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
                       className={
                         isMobileFullscreen && previewViewport === 'mobile'
-                          ? 'h-full w-full border-0 bg-white'
-                          : `h-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
+                          ? 'h-full min-h-[240px] w-full flex-1 border-0 bg-white'
+                          : `h-full min-h-[240px] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
                               previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
                             }`
                       }
@@ -541,6 +576,20 @@ export function WorkspacePanel({
                       </div>
                     )}
                   </>
+                ) : artifactPreviewDoc && previewableArtifact ? (
+                  <iframe
+                    key={`art-${previewableArtifact.id}-${manualRefreshNonce}`}
+                    title={previewableArtifact.title || previewableArtifact.filename}
+                    srcDoc={artifactPreviewDoc}
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+                    className={
+                      isMobileFullscreen && previewViewport === 'mobile'
+                        ? 'h-full min-h-[240px] w-full flex-1 border-0 bg-white'
+                        : `h-full min-h-[240px] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white shadow-sm transition-all ${
+                            previewViewport === 'mobile' ? 'w-full max-w-[390px]' : 'w-full'
+                          }`
+                    }
+                  />
                 ) : (
                   <MascotEmptyState
                     variant="preview"
@@ -576,6 +625,14 @@ export function WorkspacePanel({
                         key={`ws-fs-${previewDirKey}-${selectedHtmlFile}`}
                         title={selectedHtmlFile}
                         src={previewSrc}
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+                        className="h-full w-full border-0 bg-white block"
+                      />
+                    ) : hasRenderablePreview && artifactPreviewDoc && previewableArtifact ? (
+                      <iframe
+                        key={`art-fs-${previewableArtifact.id}-${manualRefreshNonce}`}
+                        title={previewableArtifact.title || previewableArtifact.filename}
+                        srcDoc={artifactPreviewDoc}
                         sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
                         className="h-full w-full border-0 bg-white block"
                       />
@@ -671,7 +728,7 @@ export function WorkspacePanel({
                           {activeArtifact.title || activeArtifact.filename}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          {workspaceHtmlFiles.length > 0 && (
+                          {(workspaceHtmlFiles.length > 0 || activeArtifact.isPreviewable) && (
                             <motion.button
                               type="button"
                               whileTap={{ scale: 0.93 }}

@@ -88,8 +88,9 @@ import {
   type ProviderListResponse,
   type Session,
 } from './lib/opencode';
-import { chatWithLocalQwen } from './lib/localQwen';
+import { chatWithLocalQwenDetailed } from './lib/localQwen';
 import { determineSlotForPrompt } from './lib/opencodeRouter';
+import { extractStructuredThoughtSteps, sanitizeThoughtSummaryLabel } from './lib/sanitizeThoughts';
 
 type HorusMode = 'build' | 'fast' | 'plan' | 'automation';
 
@@ -196,32 +197,37 @@ const ALL_IDEA_PRESETS: IdeaPreset[] = [
 ];
 
 const THOUGHT_STYLE_GUIDANCE =
-  '\n- ULTRA-FAST RESPONSE: Keep internal thinking brief (1 short sentence max) and start writing or editing code immediately in your very first action so the user never experiences delay.' +
-  '\n- DIRECT CODING: Write complete, production-grade files (./index.html, ./styles.css, ./app.js) directly in a single pass using `write` or `edit`. DO NOT perform repeated internet searches, web captures, or asset download loops unless the user explicitly requested external photos or URL inspection. Use modern CSS gradients, polished typography, and clean SVG icons for visuals.' +
-  '\n- SINGLE PASS EXECUTION: Implement HTML, CSS, and JS directly yourself. Do not spawn subagents with `task` for general coding, web apps, or edits—finish the work in 1 turn.' +
-  '\n- IMAGE REQUESTS: Only call `search_images` when the user specifically asks to search or see external photos (e.g. "cari foto kucing"). Call `search_media` whenever the user wants a GIF or video. For web apps, build the UI directly.' +
-  '\n- APK: When the user asks for an APK, make sure the app has a working index.html, then call `build_apk`. It only shows a form (app name + icon); the APK is built when the user taps the button, so never say it is already built.';
+  '\n- STRUCTURED REASONING & ROOT-CAUSE THINKING FLOW:' +
+  '\n  * When reasoning internally before acting or replying, organize your analysis cleanly in short phases (`**Analisis Permintaan**`, `**Arsitektur & Alur Data**`, `**Strategi Implementasi**`, `**Verifikasi & Edge Cases**`).' +
+  '\n  * Diagnose edge cases, failure paths, state transitions, responsive breakpoints, and API/file contracts upfront before editing—never jump blindly into shallow boilerplate.' +
+  '\n- DEEP ENGINEERING & MODULAR ARCHITECTURE (NEVER TOY OR SHALLOW OUTPUTS):' +
+  '\n  * Never ship a minimal single-file stub, bare greeting counter, or skeleton demo ("sekedar jadi"). Before writing code, briefly map out the domain data model, multi-file modular architecture, core + secondary workflows, persistence, edge-case handling, and verification steps.' +
+  '\n  * Split web/software projects into well-structured modules: e.g. `./index.html`, `./styles/tokens.css` (or `./styles.css`), `./js/state.js`, `./js/components.js`, `./app.js` (or modular `./src/App.tsx`, `./src/components/*`, `./server.ts` for full-stack). Every project using `write` MUST include a valid `./index.html` entry point (or React `src/main.tsx` / `src/App.tsx`) in the workspace root so Preview renders immediately.' +
+  '\n  * Build complete, deep interactive functionality: real CRUD/state transitions, search/filter/sort, keyboard shortcuts, localStorage/API persistence, export/import or share flows, responsive mobile + desktop layouts, and genuine empty/loading/error states.' +
+  '\n  * MULTI-AGENT & VERIFICATION DISCIPLINE: For large multi-domain apps, complex 3D/game engines, or full-stack backends, feel free to delegate focused work to specialist subagents via `task` (`@system-architect`, `@ui-designer`, `@frontend-dev`, `@backend-dev`, `@game-engineer`, `@qa-tester`). ALWAYS run `check_web_project` (and `bash` syntax/build checks or `run_app_preview` for servers/React/Python) before finishing to verify zero broken paths or runtime errors.' +
+  '\n- ASSET & MEDIA RULES: Use custom crisp inline `<svg>` icons and intentional typography/CSS craft by default. Only call `search_images` when the user specifically asks for external photos or real imagery, and `search_media` when they want GIFs or videos.' +
+  '\n- APK: When the user asks for an APK, ensure the app has a working complete `./index.html` + modular assets, then call `build_apk`. It opens the APK builder form for the user; never claim the APK is already compiled.';
 
 const ANTI_SLOP_GUIDANCE =
-  '\n- ANTI-SLOP (strictly forbidden, applies to chat text, copy, design and code):' +
-  '\n  * Chat text: no filler openers ("Tentu!", "Great question", "Sure!"), no restating the question, no closing recap of what you just did, no flattery, no hype words (revolusioner, inovatif, seamless, elevate, unlock, game-changer, solusi terbaik), no stacks of hedges, no emoji decoration, and do not overuse em dashes, bullet lists or bold. Say the answer first, in plain words, as short as the content allows.' +
-  '\n  * Design: no default purple/indigo-to-blue gradients, no glassmorphism or glow on everything, no emoji used as icons, no identical card grids, no centered-hero + 3 feature cards template, no random decorative blobs. Choose a palette, type and layout for THIS product and use consistent spacing, real icons and real hierarchy.' +
-  '\n  * Content: no lorem ipsum, no placeholder names (John Doe, Acme), no made-up stats, testimonials, logos, reviews or prices presented as real. Use real data from the user or research, or clearly label sample data as sample.' +
-  '\n  * Motion & Craft: every web app MUST include choreographed entrance @keyframes, smooth IntersectionObserver scroll-reveal with a visibility failsafe, tactile hover/press micro-interactions (GPU transform/opacity only, cubic-bezier(0.22, 1, 0.36, 1)), custom inline SVG icons instead of emojis, characterful Google Fonts pairing, relative subpath-safe asset links (./styles.css, ./app.js), and @media (prefers-reduced-motion: reduce).' +
-  '\n  * Code: no stub functions or TODOs left behind, no comments that restate the code, no dead code, no fake success handlers, no swallowed errors, no invented APIs or packages. Never say something works or is done unless you ran or checked it; say what you did not test.';
+  '\n- STRICT ZERO-AI-SLOP BAN (HARD PROHIBITION — applies to UI, code, architecture, copy, and chat text):' +
+  '\n  * VISUAL & UI SLOP BANNED: Strictly FORBIDDEN to produce generic purple/indigo-to-blue gradient SaaS templates, centered-hero + 3 identical feature cards, emojis masquerading as icons, meaningless floating glow blobs, copy-pasted Tailwind card soup, or low-contrast glassmorphism everywhere. Design bespoke color tokens, intentional Google Fonts typography pairing, clear visual hierarchy, asymmetric or editorial layouts, tactile micro-interactions (GPU transform/opacity, `cubic-bezier(0.22, 1, 0.36, 1)`), >=44px mobile touch targets, zero horizontal overflow (360px to 1440px), and `@media (prefers-reduced-motion: reduce)`.' +
+  '\n  * CONTENT & COPY SLOP BANNED: Strictly FORBIDDEN to use "Lorem ipsum", "John Doe", "Jane Smith", "Acme Corp", fake 99.9% metrics, fabricated testimonials/reviews, or generic placeholder marketing fluff. Use domain-authentic realistic data or clearly mark editable sample items.' +
+  '\n  * CODE & LOGIC SLOP BANNED: Strictly FORBIDDEN to leave `// TODO`, empty `onClick` handlers, `alert("Coming soon")`, fake success toasts without real state change, swallowed `catch {}` blocks, orphaned `styles.css`/`app.js` without `index.html`, dead code, hardcoded secrets, or invented APIs/packages. Every visible control MUST perform real work. Never claim something works unless you checked it with `check_web_project` or `bash`.' +
+  '\n  * CHAT TEXT SLOP BANNED: No robotic filler openers ("Tentu!", "Baik!", "Great question!", "Sure!"), no hype buzzwords ("revolusioner", "inovatif", "seamless", "elevate", "unlock", "game-changer"), no restating the prompt, and no padded bullet recaps. State directly what was built and verified in concise plain language.';
 
 const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
   build:
-    'You are Horus, an ultra-fast mobile-first software, 3D, and web builder:\n' +
-    '- INSTANT EXECUTION: Start writing or updating files (./index.html, ./styles.css, ./app.js) in your very first turn. No preliminary searching or asset downloading unless explicitly requested.\n' +
-    '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `share_files`): When 3D assets or scenes are requested, generate procedural meshes and export `.glb`/`.obj`/`.stl` with ```horus-files cards for instant download.\n' +
-    '- UNIVERSAL FILE HANDLING (`analyze_file`, `analyze_files_batch`, `extract_archive`, `run_app_preview`): Users can upload ANY file type (.html, .tsx, .jsx, .js, .py, .zip, .tar.gz, .apk, PDF, Office, media, binaries) into `uploads/`. When the user sends an app file or project archive and asks to run or preview it (e.g. "jalanin", "run", "preview"), ALWAYS extract archives if compressed (`extract_archive`) and start it with `run_app_preview` so it renders live in the Preview panel.\n' +
-    '- FULL WEBSITE INSPECTION & CRAWLING (`inspect_website`, `crawl_website`, `extract_web_assets`): Use only when the user asks to inspect, clone, or crawl a target website.\n' +
-    '- CONCISE SUMMARY: After writing or running files, give a friendly 1-2 sentence summary in the user\'s language without raw code walls.' +
+    'You are Horus, a senior full-stack software, game, 3D, and mobile-first web architect:\n' +
+    '- PRODUCTION DEPTH: Architect complete, multi-module, deeply interactive applications—never shallow single-purpose toys. Always write separated project files into the workspace including `./index.html`, dedicated stylesheets, and modular JS/TSX modules (or full-stack Express/Python + frontend).\n' +
+    '- SELF-VERIFICATION: After writing files, ALWAYS run `check_web_project` (and `bash` checks / `run_app_preview` for Node/Vite/React/Python backends) so every link, script, style, and interaction works cleanly in Preview.\n' +
+    '- 3D MODELING & BLENDER 5.0 (`blender_3d`, `share_files`): When 3D assets or scenes are requested, generate detailed multi-part procedural meshes with PBR materials and export `.glb`/`.obj`/`.stl` with ```horus-files cards.\n' +
+    '- UNIVERSAL FILE HANDLING (`analyze_file`, `analyze_files_batch`, `extract_archive`, `run_app_preview`): Users can upload ANY file type (.html, .tsx, .jsx, .js, .py, .zip, .tar.gz, .apk, PDF, Office, media, binaries) into `uploads/`. When asked to run or preview an uploaded app/archive, extract it (`extract_archive`) and start it with `run_app_preview`.\n' +
+    '- WEBSITE INSPECTION (`inspect_website`, `crawl_website`, `extract_web_assets`): Use when asked to inspect, analyze, or replicate a target URL.\n' +
+    '- CONCISE REPORTING: End with a crisp 1-3 sentence summary in the user\'s language without dumping raw code walls.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   fast:
-    'You are Horus in Fast Mode. Reply instantly and concisely. Write or edit code directly without preliminary searches or subagent calls. If the user uploads an app file or archive and asks to run or preview it, use `extract_archive` (for .zip/.tar.gz) and `run_app_preview` right away. Keep responses snappy and direct.' +
+    'You are Horus in Fast Engineering Mode. Deliver snappy, concise responses without sacrificing code depth or visual craft—zero placeholders, zero stubs, and complete working files (`./index.html`, `./styles.css`, `./app.js`). Run `extract_archive` / `run_app_preview` immediately for uploaded runnable apps.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   plan:
@@ -233,7 +239,7 @@ const MODE_SYSTEM_PROMPTS: Record<HorusMode, string> = {
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
   automation:
-    'You are Horus in Automation Mode. Execute the user goal end-to-end directly with minimal turn overhead. Write all files cleanly, run checks or `run_app_preview` for uploaded apps, and summarize quickly.' +
+    'You are Horus in Full Autonomous Engineering Mode. Architect and build the complete production-grade solution end-to-end across modular files, coordinate specialist subagents if helpful, run `check_web_project` / `bash` tests / `run_app_preview` to verify zero errors, fix any issues automatically, and report verified results concisely.' +
     THOUGHT_STYLE_GUIDANCE +
     ANTI_SLOP_GUIDANCE,
 };
@@ -398,6 +404,7 @@ export default function App() {
   modeRef.current = mode;
   const lastEventAtRef = useRef<number>(0);
   const childSessionIdsRef = useRef<Set<string>>(new Set());
+  const childSessionStepsRef = useRef<Map<string, { liveStep: string; steps: string[] }>>(new Map());
   const routeFallbackMapRef = useRef<
     Map<
       string,
@@ -460,7 +467,11 @@ export default function App() {
   const fallbackHorusSpec = useMemo(() => getHorusModelSpec('horus/auto')!, []);
 
   const artifacts = useMemo(() => extractArtifactsFromMessages(messages), [messages]);
-  const previewableCount = workspaceHtmlCount;
+  const artifactPreviewCount = useMemo(
+    () => artifacts.filter((a) => a.isPreviewable).length,
+    [artifacts],
+  );
+  const previewableCount = Math.max(workspaceHtmlCount, artifactPreviewCount);
 
   const displayMessages = useMemo(() => {
     const grouped: Array<{ key: string; entry: ChatMessageEntry; sourceIds: string[] }> = [];
@@ -770,6 +781,9 @@ export default function App() {
               }
               if (updated.parentID && updated.parentID === activeSessionRef.current) {
                 childSessionIdsRef.current.add(updated.id);
+                if (!childSessionStepsRef.current.has(updated.id)) {
+                  childSessionStepsRef.current.set(updated.id, { liveStep: '', steps: [] });
+                }
                 lastEventAtRef.current = Date.now();
               }
               setSessions((prev) => {
@@ -782,6 +796,7 @@ export default function App() {
               const deletedId = ev.properties?.info?.id;
               if (!deletedId) continue;
               childSessionIdsRef.current.delete(deletedId);
+              childSessionStepsRef.current.delete(deletedId);
               setSessions((prev) => prev.filter((s) => s.id !== deletedId));
               if (activeSessionRef.current === deletedId) {
                 setActiveSessionId(null);
@@ -816,14 +831,16 @@ export default function App() {
                 const latestMessages = await loadSessionMessages(idleSid, idleDir);
                 if (idleSid === activeSessionRef.current) {
                   const htmlCount = await refreshWorkspaceMeta(idleDir);
-                  if (workspaceMutatedRef.current) {
+                  if (workspaceMutatedRef.current || htmlCount > 0) {
                     workspaceMutatedRef.current = false;
                     if (htmlCount > 0) {
                       setPreviewCommitKey((k) => k + 1);
                     }
                   }
-                  void latestMessages;
-                  const hasPreview = htmlCount > 0;
+                  const hasArtifactPreview = extractArtifactsFromMessages(latestMessages).some(
+                    (a) => a.isPreviewable,
+                  );
+                  const hasPreview = htmlCount > 0 || hasArtifactPreview;
 
                   if (hasPreview && modeRef.current === 'build') {
                     if (typeof window !== 'undefined' && window.innerWidth >= 768) {
@@ -952,17 +969,103 @@ export default function App() {
               if (cachedList) {
                 localMessagesCacheRef.current.set(part.sessionID, applyUpdatedPart(cachedList));
               }
-              if (part.sessionID === activeSessionRef.current) {
+              if (
+                part.sessionID === activeSessionRef.current ||
+                childSessionIdsRef.current.has(part.sessionID)
+              ) {
                 lastEventAtRef.current = Date.now();
-                setMessages(applyUpdatedPart);
+                if (part.sessionID === activeSessionRef.current) {
+                  setMessages(applyUpdatedPart);
+                } else if (childSessionIdsRef.current.has(part.sessionID)) {
+                  let stepLabel = '';
+                  if (part.type === 'tool') {
+                    const tName = (part.tool || '').toLowerCase();
+                    const tInput = (part.state?.input || {}) as Record<string, unknown>;
+                    const rawTarget =
+                      typeof tInput.filePath === 'string'
+                        ? tInput.filePath
+                        : typeof tInput.path === 'string'
+                          ? tInput.path
+                          : typeof tInput.command === 'string'
+                            ? tInput.command
+                            : '';
+                    const shortTarget = rawTarget ? rawTarget.split('/').pop() || rawTarget.slice(0, 32) : '';
+                    if (/write|create/.test(tName)) stepLabel = shortTarget ? `Membuat ${shortTarget}` : 'Membuat file';
+                    else if (/edit|patch|replace/.test(tName)) stepLabel = shortTarget ? `Mengedit ${shortTarget}` : 'Mengedit file';
+                    else if (/read|glob|grep|list|check_web/.test(tName)) stepLabel = shortTarget ? `Memeriksa ${shortTarget}` : 'Memeriksa file';
+                    else if (/bash|shell/.test(tName)) stepLabel = 'Menjalankan perintah proyek';
+                    else if (/web|browse|inspect|search/.test(tName)) stepLabel = 'Mencari referensi web';
+                  } else if (part.type === 'reasoning' && part.text) {
+                    const steps = extractStructuredThoughtSteps([part.text], 2);
+                    if (steps.length > 0) stepLabel = steps[steps.length - 1];
+                  }
+                  const cleanStep = stepLabel ? sanitizeThoughtSummaryLabel(stepLabel) || stepLabel : '';
+                  if (cleanStep) {
+                    const entryMeta = childSessionStepsRef.current.get(part.sessionID) || {
+                      liveStep: '',
+                      steps: [],
+                    };
+                    entryMeta.liveStep = cleanStep;
+                    if (entryMeta.steps[entryMeta.steps.length - 1] !== cleanStep) {
+                      entryMeta.steps = [...entryMeta.steps.slice(-7), cleanStep];
+                    }
+                    childSessionStepsRef.current.set(part.sessionID, entryMeta);
+                    const subStepsPreview = entryMeta.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n');
+                    setMessages((prev) => {
+                      let changed = false;
+                      const next = prev.map((msg) => {
+                        if (msg?.info?.role !== 'assistant' || !Array.isArray(msg.parts)) return msg;
+                        let msgChanged = false;
+                        const nextParts = msg.parts.map((mp) => {
+                          if (mp?.type !== 'tool') return mp;
+                          const tn = (mp.tool || '').toLowerCase();
+                          const isAgentTool = tn === 'task' || tn.includes('subagent') || tn.endsWith('_task');
+                          if (!isAgentTool) return mp;
+                          const st = mp.state;
+                          if (!st || (st.status !== 'running' && st.status !== 'pending')) return mp;
+                          const metaObj =
+                            'metadata' in st && st.metadata && typeof st.metadata === 'object'
+                              ? (st.metadata as Record<string, unknown>)
+                              : {};
+                          const linkedSid =
+                            typeof metaObj.sessionId === 'string'
+                              ? metaObj.sessionId
+                              : typeof metaObj.sessionID === 'string'
+                                ? metaObj.sessionID
+                                : '';
+                          if (linkedSid && linkedSid !== part.sessionID) return mp;
+                          msgChanged = true;
+                          return {
+                            ...mp,
+                            state: {
+                              ...st,
+                              metadata: {
+                                ...metaObj,
+                                liveStep: cleanStep,
+                                subStepsPreview,
+                              },
+                            },
+                          } as Part;
+                        });
+                        if (!msgChanged) return msg;
+                        changed = true;
+                        return { ...msg, parts: nextParts };
+                      });
+                      return changed ? next : prev;
+                    });
+                  }
+                }
                 if (
                   part.type === 'tool' &&
                   part.state?.status === 'completed' &&
-                  /^(run_app_preview|extract_archive|write|edit)$/i.test(part.tool || '')
+                  /^(run_app_preview|extract_archive|write|edit|multiedit|patch|apply_patch|bash|create)$/i.test(
+                    part.tool || '',
+                  )
                 ) {
                   workspaceMutatedRef.current = true;
                   const sidDir =
-                    sessionDirMapRef.current[part.sessionID] || activeDirectoryRef.current;
+                    sessionDirMapRef.current[activeSessionRef.current || part.sessionID] ||
+                    activeDirectoryRef.current;
                   void refreshWorkspaceMeta(sidDir).then((cnt) => {
                     if (part.tool === 'run_app_preview' && cnt > 0) {
                       workspaceMutatedRef.current = false;
@@ -1043,7 +1146,14 @@ export default function App() {
               }
               watcherRefreshTimerRef.current = window.setTimeout(() => {
                 watcherRefreshTimerRef.current = null;
-                void refreshWorkspaceMeta();
+                void refreshWorkspaceMeta().then((cnt) => {
+                  const activeSid = activeSessionRef.current;
+                  const stillBusy = activeSid ? Boolean(busySessionIdsRef.current[activeSid]) : false;
+                  if (ev.type === 'file.edited' && !stillBusy && cnt > 0) {
+                    workspaceMutatedRef.current = false;
+                    setPreviewCommitKey((k) => k + 1);
+                  }
+                });
               }, 900);
             } else {
               const rawType = (ev as { type: string }).type;
@@ -1147,14 +1257,16 @@ export default function App() {
             routeFallbackMapRef.current.delete(sid);
             if (sid === activeSessionRef.current) {
               const htmlCount = await refreshWorkspaceMeta(dir);
-              if (workspaceMutatedRef.current) {
+              if (workspaceMutatedRef.current || htmlCount > 0) {
                 workspaceMutatedRef.current = false;
                 if (htmlCount > 0) {
                   setPreviewCommitKey((k) => k + 1);
                 }
               }
-              void latest;
-              if (htmlCount > 0 && modeRef.current === 'build') {
+              const hasArtifactPreview = extractArtifactsFromMessages(latest).some(
+                (a) => a.isPreviewable,
+              );
+              if ((htmlCount > 0 || hasArtifactPreview) && modeRef.current === 'build') {
                 if (typeof window !== 'undefined' && window.innerWidth >= 768) {
                   setWorkspaceTab('preview');
                   setShowWorkspacePanel(true);
@@ -1246,6 +1358,7 @@ export default function App() {
     setActiveSessionId(id);
     activeSessionRef.current = id;
     childSessionIdsRef.current.clear();
+    childSessionStepsRef.current.clear();
     activeDirectoryRef.current = targetDir;
     setModelPickerOpen(false);
     const cached = localMessagesCacheRef.current.get(id);
@@ -1679,33 +1792,54 @@ export default function App() {
           }))
           .filter((entry) => entry.content);
 
-        const answer = await chatWithLocalQwen([
+        const startedAt = Date.now();
+        const qwenResult = await chatWithLocalQwenDetailed([
           { role: 'system', content: MODE_SYSTEM_PROMPTS[activeMode] },
           ...previousLocalMessages,
           { role: 'user', content: `${promptText}${extractedFileContext}` },
         ]);
-        const assistantId = `local-qwen-${Date.now()}`;
+        const completedAt = Date.now();
+        const assistantId = `local-qwen-${completedAt}`;
+        const assistantParts: Part[] = [];
+        if (qwenResult.thinking) {
+          assistantParts.push({
+            id: `${assistantId}-reasoning`,
+            sessionID: localSessionId,
+            messageID: assistantId,
+            type: 'reasoning',
+            text: qwenResult.thinking,
+            time: { start: startedAt, end: completedAt },
+          } as Part);
+        }
+        assistantParts.push({
+          id: `${assistantId}-part`,
+          sessionID: localSessionId,
+          messageID: assistantId,
+          type: 'text',
+          text: qwenResult.content,
+        } as Part);
         const assistantEntry: ChatMessageEntry = {
           info: {
             id: assistantId,
             sessionID: localSessionId,
             role: 'assistant',
-            time: { created: Date.now(), completed: Date.now() },
+            time: { created: startedAt, completed: completedAt },
           } as ChatMessageEntry['info'],
-          parts: [
-            {
-              id: `${assistantId}-part`,
-              sessionID: localSessionId,
-              messageID: assistantId,
-              type: 'text',
-              text: answer,
-            } as Part,
-          ],
+          parts: assistantParts,
         };
         const updatedList = [...(localMessagesCacheRef.current.get(localSessionId) || baseLocalList), assistantEntry];
         localMessagesCacheRef.current.set(localSessionId, updatedList);
         if (activeSessionRef.current === localSessionId) {
           setMessages(updatedList);
+          const hasPreview = extractArtifactsFromMessages(updatedList).some((a) => a.isPreviewable);
+          if (hasPreview && activeMode === 'build') {
+            if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+              setWorkspaceTab('preview');
+              setShowWorkspacePanel(true);
+            } else {
+              setPreviewReadyBanner(true);
+            }
+          }
         }
         setSessionBusy(localSessionId, false);
         return;
@@ -1912,6 +2046,15 @@ export default function App() {
         localMessagesCacheRef.current.set(antSessionId, updatedList);
         if (activeSessionRef.current === antSessionId) {
           setMessages(updatedList);
+          const hasPreview = extractArtifactsFromMessages(updatedList).some((a) => a.isPreviewable);
+          if (hasPreview && activeMode === 'build') {
+            if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+              setWorkspaceTab('preview');
+              setShowWorkspacePanel(true);
+            } else {
+              setPreviewReadyBanner(true);
+            }
+          }
         }
         setSessionBusy(antSessionId, false);
         return;
@@ -2329,7 +2472,11 @@ export default function App() {
   const handleOpenArtifact = (artifact: CodeArtifact, targetMode: 'preview' | 'code') => {
     setSelectedArtifactId(artifact.id);
     setPreviewReadyBanner(false);
-    setWorkspaceTab(targetMode === 'preview' && workspaceHtmlCount > 0 ? 'preview' : 'artifacts');
+    setWorkspaceTab(
+      targetMode === 'preview' && (workspaceHtmlCount > 0 || artifact.isPreviewable)
+        ? 'preview'
+        : 'artifacts',
+    );
     setShowWorkspacePanel(true);
   };
 
@@ -2537,7 +2684,7 @@ export default function App() {
                 whileTap={{ scale: 0.93 }}
                 onClick={() => {
                   setPreviewReadyBanner(false);
-                  setWorkspaceTab(workspaceHtmlCount > 0 ? 'preview' : 'artifacts');
+                  setWorkspaceTab(previewableCount > 0 ? 'preview' : 'artifacts');
                   setShowWorkspacePanel(true);
                 }}
                 className="hidden md:inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100"
@@ -2772,6 +2919,7 @@ export default function App() {
                     sourceMessageIds={item.sourceIds}
                     artifacts={artifacts}
                     sessionDirectory={activeSessionDirectory}
+                    hasWorkspacePreview={workspaceHtmlCount > 0}
                     onOpenArtifact={handleOpenArtifact}
                     onOpenThoughts={(id, block) => {
                       setThoughtsMessageId(id);
