@@ -180,6 +180,7 @@ export function ProvidersTab({
   const [oauthFlow, setOauthFlow] = useState<ActiveOAuthFlow | null>(null);
   const [manualCodeInput, setManualCodeInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -190,49 +191,99 @@ export function ProvidersTab({
   const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const loadLoginStatus = useCallback(async (checkAntigravityQuota = false) => {
-    try {
-      const [consoleRes, intRes, authRes, agRes] = await Promise.all([
-        fetch('/api/opencode/experimental/console'),
-        fetch('/api/opencode/api/integration/opencode'),
-        fetch('/api/opencode/provider/auth'),
-        fetch(`/api/antigravity/status${checkAntigravityQuota ? '?check=1' : ''}`),
-      ]);
-      if (consoleRes.ok) {
-        const cData = (await consoleRes.json()) as ConsoleState;
-        setConsoleState(cData);
-      }
-      if (intRes.ok) {
-        const iJson = (await intRes.json()) as { data?: IntegrationItem };
-        const conns = iJson.data?.connections || [];
-        setOpencodeConnected(conns.length > 0);
-      }
-      if (authRes.ok) {
-        const aData = (await authRes.json()) as ProviderAuthMap;
-        setAuthMap(aData || {});
-      }
-      if (agRes.ok) {
-        const agData = (await agRes.json()) as AntigravityStatusSummary;
-        setAntigravityStatus(agData);
-      }
-    } catch {
-      // ignore transient status fetch errors
+  const loadLoginStatus = useCallback((checkAntigravityQuota = false, retryCount = 0) => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
     }
-  }, []);
+
+    // Fetch each status source independently so slow/external calls (e.g. /experimental/console)
+    // never block Antigravity, OAuth method specs (/provider/auth), or OpenCode connection status.
+    void (async () => {
+      try {
+        const agRes = await fetch(`/api/antigravity/status${checkAntigravityQuota ? '?check=1' : ''}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (agRes.ok) {
+          const agData = (await agRes.json()) as AntigravityStatusSummary;
+          setAntigravityStatus(agData);
+        }
+      } catch {
+        // ignore transient error
+      }
+    })();
+
+    void (async () => {
+      let needRetry = false;
+      try {
+        const authRes = await fetch('/api/opencode/provider/auth', {
+          signal: AbortSignal.timeout(10000),
+        });
+        if (authRes.ok) {
+          const aData = (await authRes.json()) as ProviderAuthMap;
+          setAuthMap(aData || {});
+        } else if (authRes.status === 503) {
+          needRetry = true;
+        }
+      } catch {
+        needRetry = true;
+      }
+
+      if (needRetry && retryCount < 4) {
+        retryTimerRef.current = window.setTimeout(() => {
+          onProvidersUpdated();
+          loadLoginStatus(false, retryCount + 1);
+        }, 2000);
+      }
+    })();
+
+    void (async () => {
+      try {
+        const intRes = await fetch('/api/opencode/api/integration/opencode', {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (intRes.ok) {
+          const iJson = (await intRes.json()) as { data?: IntegrationItem };
+          const conns = iJson.data?.connections || [];
+          setOpencodeConnected(conns.length > 0);
+        }
+      } catch {
+        // ignore transient error
+      }
+    })();
+
+    void (async () => {
+      try {
+        const consoleRes = await fetch('/api/opencode/experimental/console', {
+          signal: AbortSignal.timeout(10000),
+        });
+        if (consoleRes.ok) {
+          const cData = (await consoleRes.json()) as ConsoleState;
+          setConsoleState(cData);
+        }
+      } catch {
+        // ignore transient error
+      }
+    })();
+  }, [onProvidersUpdated]);
 
   useEffect(() => {
-    void loadLoginStatus();
+    loadLoginStatus();
     return () => {
       if (pollTimerRef.current !== null) {
         window.clearInterval(pollTimerRef.current);
+      }
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
       }
       abortRef.current?.abort();
     };
   }, [loadLoginStatus]);
 
-  const cancelOngoingFlow = async () => {
+  const cancelOngoingFlow = () => {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -241,29 +292,23 @@ export function ProvidersTab({
     abortRef.current = null;
 
     if (oauthFlow?.provider === 'opencode' && oauthFlow.attemptID) {
-      try {
-        await fetch(`/api/opencode/api/integration/attempt/${oauthFlow.attemptID}`, {
-          method: 'DELETE',
-        });
-      } catch {
-        // ignore cancel failure
-      }
+      void fetch(`/api/opencode/api/integration/attempt/${oauthFlow.attemptID}`, {
+        method: 'DELETE',
+      }).catch(() => {});
     } else if (oauthFlow?.provider === 'antigravity') {
-      try {
-        await fetch('/api/antigravity/login/cancel', { method: 'POST' });
-      } catch {
-        // ignore cancel failure
-      }
+      void fetch('/api/antigravity/login/cancel', { method: 'POST' }).catch(() => {});
     }
 
     setOauthFlow(null);
     setManualCodeInput('');
     setOauthBusy(false);
+    setBusyProviderId(null);
   };
 
   const handleLoginAntigravity = async () => {
-    await cancelOngoingFlow();
+    cancelOngoingFlow();
     setOauthBusy(true);
+    setBusyProviderId('antigravity');
     setOauthError(null);
     setOauthMessage(null);
     setManualCodeInput('');
@@ -273,6 +318,7 @@ export function ProvidersTab({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
+        signal: AbortSignal.timeout(20000),
       });
       const json = (await res.json()) as {
         url?: string;
@@ -297,33 +343,47 @@ export function ProvidersTab({
       setOauthError(err instanceof Error ? err.message : 'Gagal memulai login Antigravity.');
     } finally {
       setOauthBusy(false);
+      setBusyProviderId(null);
     }
   };
 
   const handleLoginOpenCodeConsole = async () => {
-    await cancelOngoingFlow();
+    cancelOngoingFlow();
     setOauthBusy(true);
+    setBusyProviderId('opencode');
     setOauthError(null);
     setOauthMessage(null);
 
     try {
-      const res = await fetch('/api/opencode/api/integration/opencode/connect/oauth', {
+      let res = await fetch('/api/opencode/api/integration/opencode/connect/oauth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ methodID: 'device', inputs: {} }),
+        signal: AbortSignal.timeout(20000),
       });
+      if (res.status === 500 || res.status === 503) {
+        await new Promise((r) => setTimeout(r, 1200));
+        res = await fetch('/api/opencode/api/integration/opencode/connect/oauth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ methodID: 'device', inputs: {} }),
+          signal: AbortSignal.timeout(20000),
+        });
+      }
 
       const json = (await res.json()) as {
         data?: { attemptID: string; url: string; instructions?: string };
         message?: string;
+        error?: string;
       };
 
       if (!res.ok || !json.data?.attemptID || !json.data?.url) {
-        throw new Error(json.message || 'Gagal memulai login OpenCode Console.');
+        throw new Error(json.message || json.error || 'Gagal memulai login OpenCode Console.');
       }
 
       const { attemptID, url, instructions = '' } = json.data;
       const code = extractDeviceCode(instructions, url);
+      setBusyProviderId(null);
       setOauthFlow({
         provider: 'opencode',
         title: 'Login OpenCode Console',
@@ -357,9 +417,10 @@ export function ProvidersTab({
             }
             setOauthFlow(null);
             setOauthBusy(false);
+            setBusyProviderId(null);
             setOauthMessage('Berhasil login OpenCode Console!');
             onProvidersUpdated();
-            void loadLoginStatus();
+            loadLoginStatus();
           } else if (status === 'failed' || status === 'expired') {
             if (pollTimerRef.current !== null) {
               window.clearInterval(pollTimerRef.current);
@@ -367,6 +428,7 @@ export function ProvidersTab({
             }
             setOauthFlow(null);
             setOauthBusy(false);
+            setBusyProviderId(null);
             setOauthError(
               pollJson.data?.message ||
                 (status === 'expired'
@@ -380,13 +442,15 @@ export function ProvidersTab({
       }, 2200);
     } catch (err) {
       setOauthBusy(false);
+      setBusyProviderId(null);
       setOauthError(err instanceof Error ? err.message : 'Gagal memulai login OpenCode Console.');
     }
   };
 
   const handleStartGenericOAuth = async (meta: OAuthCardMeta) => {
-    await cancelOngoingFlow();
+    cancelOngoingFlow();
     setOauthBusy(true);
+    setBusyProviderId(meta.id);
     setOauthError(null);
     setOauthMessage(null);
     setManualCodeInput('');
@@ -435,14 +499,27 @@ export function ProvidersTab({
         }
       }
 
-      const authRes = await fetch(`/api/opencode/provider/${encodeURIComponent(meta.id)}/oauth/authorize`, {
+      let authRes = await fetch(`/api/opencode/provider/${encodeURIComponent(meta.id)}/oauth/authorize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           method: chosenIdx,
           ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
         }),
+        signal: AbortSignal.timeout(20000),
       });
+      if (authRes.status === 500 || authRes.status === 503) {
+        await new Promise((r) => setTimeout(r, 1200));
+        authRes = await fetch(`/api/opencode/provider/${encodeURIComponent(meta.id)}/oauth/authorize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            method: chosenIdx,
+            ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+      }
 
       const authJson = (await authRes.json()) as {
         url?: string;
@@ -450,15 +527,19 @@ export function ProvidersTab({
         instructions?: string;
         data?: { message?: string };
         message?: string;
+        error?: string;
       };
 
       if (!authRes.ok || !authJson.url) {
-        throw new Error(authJson.data?.message || authJson.message || `Gagal memulai login ${meta.title}.`);
+        throw new Error(
+          authJson.data?.message || authJson.message || authJson.error || `Gagal memulai login ${meta.title}.`,
+        );
       }
 
       const flowMethodType: 'auto' | 'code' = authJson.method === 'code' ? 'code' : 'auto';
       const code = extractDeviceCode(authJson.instructions, authJson.url);
 
+      setBusyProviderId(null);
       setOauthFlow({
         provider: meta.id,
         title: `Login ${meta.title}`,
@@ -494,11 +575,12 @@ export function ProvidersTab({
       setOauthBusy(false);
       setOauthMessage(`Berhasil login ${meta.title}! Model dari ${meta.title} sudah siap dipakai.`);
       onProvidersUpdated();
-      void loadLoginStatus();
+      loadLoginStatus();
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setOauthFlow(null);
       setOauthBusy(false);
+      setBusyProviderId(null);
       setOauthError(err instanceof Error ? err.message : `Gagal login ${meta.title}.`);
     }
   };
@@ -1024,26 +1106,30 @@ export function ProvidersTab({
                   }}
                   className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-50 active:scale-95 transition-transform"
                 >
-                  {isAntigravity ? (
+                  {busyProviderId === card.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : isAntigravity ? (
                     <BrandLogo brand="antigravity" className="h-4 w-4 shrink-0" />
                   ) : (
                     <LogIn className="h-3.5 w-3.5" />
                   )}
                   <span>
-                    {isAntigravity
-                      ? isConnected
-                        ? 'Tambah / Login Ulang Antigravity'
-                        : 'Login Google Antigravity'
-                      : isConnected
-                        ? `Login Ulang ${card.title}`
-                        : `Login ${card.title}`}
+                    {busyProviderId === card.id
+                      ? 'Menyiapkan login...'
+                      : isAntigravity
+                        ? isConnected
+                          ? 'Tambah / Login Ulang Antigravity'
+                          : 'Login Google Antigravity'
+                        : isConnected
+                          ? `Login Ulang ${card.title}`
+                          : `Login ${card.title}`}
                   </span>
                 </button>
                 {isConnected && isAntigravity && (
                   <button
                     type="button"
                     disabled={oauthBusy}
-                    onClick={() => void loadLoginStatus(true)}
+                    onClick={() => loadLoginStatus(true)}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
                   >
                     <span>Cek Kuota</span>

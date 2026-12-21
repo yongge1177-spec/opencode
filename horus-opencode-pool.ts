@@ -439,15 +439,10 @@ export class OpencodePoolManager {
           safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'plugins'), path.join(slotConfigOpencode, 'plugins'), true);
           safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'agents'), path.join(slotConfigOpencode, 'agents'), true);
           safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'horus-plugins.json'), path.join(slotConfigOpencode, 'horus-plugins.json'), false);
-          for (const staleFile of ['package.json', 'package-lock.json', 'node_modules']) {
-            const p = path.join(slotConfigOpencode, staleFile);
-            try {
-              if (fs.existsSync(p) || fs.lstatSync(p)) {
-                fs.rmSync(p, { recursive: true, force: true });
-              }
-            } catch {
-              // ignore missing
-            }
+          if (fs.existsSync(path.join(primaryConfigOpencode, 'node_modules', '@opencode-ai', 'plugin', 'package.json'))) {
+            safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'package.json'), path.join(slotConfigOpencode, 'package.json'), false);
+            safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'package-lock.json'), path.join(slotConfigOpencode, 'package-lock.json'), false);
+            safeSymlinkOrCopy(path.join(primaryConfigOpencode, 'node_modules'), path.join(slotConfigOpencode, 'node_modules'), true);
           }
 
           const slotDataOpencode = path.join(slot.xdgDataHome, 'opencode');

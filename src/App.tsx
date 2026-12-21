@@ -341,7 +341,10 @@ export default function App() {
   });
   const [inputText, setInputText] = useState('');
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
+  const [previewCommitKey, setPreviewCommitKey] = useState(0);
   const [workspaceHtmlCount, setWorkspaceHtmlCount] = useState(0);
+  const workspaceMutatedRef = useRef(false);
+  const watcherRefreshTimerRef = useRef<number | null>(null);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionRequest[]>([]);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermissionRequest[]>([]);
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -457,10 +460,7 @@ export default function App() {
   const fallbackHorusSpec = useMemo(() => getHorusModelSpec('horus/auto')!, []);
 
   const artifacts = useMemo(() => extractArtifactsFromMessages(messages), [messages]);
-  const previewableCount = useMemo(
-    () => artifacts.filter((a) => a.isPreviewable).length + workspaceHtmlCount,
-    [artifacts, workspaceHtmlCount],
-  );
+  const previewableCount = workspaceHtmlCount;
 
   const displayMessages = useMemo(() => {
     const grouped: Array<{ key: string; entry: ChatMessageEntry; sourceIds: string[] }> = [];
@@ -816,8 +816,14 @@ export default function App() {
                 const latestMessages = await loadSessionMessages(idleSid, idleDir);
                 if (idleSid === activeSessionRef.current) {
                   const htmlCount = await refreshWorkspaceMeta(idleDir);
-                  const latestArtifacts = extractArtifactsFromMessages(latestMessages);
-                  const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
+                  if (workspaceMutatedRef.current) {
+                    workspaceMutatedRef.current = false;
+                    if (htmlCount > 0) {
+                      setPreviewCommitKey((k) => k + 1);
+                    }
+                  }
+                  void latestMessages;
+                  const hasPreview = htmlCount > 0;
 
                   if (hasPreview && modeRef.current === 'build') {
                     if (typeof window !== 'undefined' && window.innerWidth >= 768) {
@@ -954,19 +960,20 @@ export default function App() {
                   part.state?.status === 'completed' &&
                   /^(run_app_preview|extract_archive|write|edit)$/i.test(part.tool || '')
                 ) {
+                  workspaceMutatedRef.current = true;
                   const sidDir =
                     sessionDirMapRef.current[part.sessionID] || activeDirectoryRef.current;
                   void refreshWorkspaceMeta(sidDir).then((cnt) => {
-                    if (
-                      cnt > 0 &&
-                      part.tool === 'run_app_preview' &&
-                      typeof window !== 'undefined'
-                    ) {
-                      if (window.innerWidth >= 768) {
-                        setWorkspaceTab('preview');
-                        setShowWorkspacePanel(true);
-                      } else {
-                        setPreviewReadyBanner(true);
+                    if (part.tool === 'run_app_preview' && cnt > 0) {
+                      workspaceMutatedRef.current = false;
+                      setPreviewCommitKey((k) => k + 1);
+                      if (typeof window !== 'undefined') {
+                        if (window.innerWidth >= 768) {
+                          setWorkspaceTab('preview');
+                          setShowWorkspacePanel(true);
+                        } else {
+                          setPreviewReadyBanner(true);
+                        }
                       }
                     }
                   });
@@ -1028,7 +1035,16 @@ export default function App() {
                 }
               }
             } else if (ev.type === 'file.edited' || ev.type === 'file.watcher.updated') {
-              void refreshWorkspaceMeta();
+              if (ev.type === 'file.edited') {
+                workspaceMutatedRef.current = true;
+              }
+              if (watcherRefreshTimerRef.current !== null) {
+                window.clearTimeout(watcherRefreshTimerRef.current);
+              }
+              watcherRefreshTimerRef.current = window.setTimeout(() => {
+                watcherRefreshTimerRef.current = null;
+                void refreshWorkspaceMeta();
+              }, 900);
             } else {
               const rawType = (ev as { type: string }).type;
               const rawProps = (ev as { properties?: Record<string, unknown> }).properties || {};
@@ -1131,9 +1147,14 @@ export default function App() {
             routeFallbackMapRef.current.delete(sid);
             if (sid === activeSessionRef.current) {
               const htmlCount = await refreshWorkspaceMeta(dir);
-              const latestArtifacts = extractArtifactsFromMessages(latest);
-              const hasPreview = htmlCount > 0 || latestArtifacts.some((a) => a.isPreviewable);
-              if (hasPreview && modeRef.current === 'build') {
+              if (workspaceMutatedRef.current) {
+                workspaceMutatedRef.current = false;
+                if (htmlCount > 0) {
+                  setPreviewCommitKey((k) => k + 1);
+                }
+              }
+              void latest;
+              if (htmlCount > 0 && modeRef.current === 'build') {
                 if (typeof window !== 'undefined' && window.innerWidth >= 768) {
                   setWorkspaceTab('preview');
                   setShowWorkspacePanel(true);
@@ -1209,6 +1230,11 @@ export default function App() {
   const handleSelectSession = async (id: string) => {
     const targetSession = sessions.find((s) => s.id === id);
     const targetDir = sessionDirMap[id] || targetSession?.directory || null;
+    workspaceMutatedRef.current = false;
+    if (watcherRefreshTimerRef.current !== null) {
+      window.clearTimeout(watcherRefreshTimerRef.current);
+      watcherRefreshTimerRef.current = null;
+    }
     setErrorBanner(null);
     setPreviewReadyBanner(false);
     setThoughtsMessageId(null);
@@ -1249,6 +1275,11 @@ export default function App() {
   };
 
   const handleNewChat = () => {
+    workspaceMutatedRef.current = false;
+    if (watcherRefreshTimerRef.current !== null) {
+      window.clearTimeout(watcherRefreshTimerRef.current);
+      watcherRefreshTimerRef.current = null;
+    }
     setErrorBanner(null);
     setPreviewReadyBanner(false);
     setThoughtsMessageId(null);
@@ -2298,7 +2329,7 @@ export default function App() {
   const handleOpenArtifact = (artifact: CodeArtifact, targetMode: 'preview' | 'code') => {
     setSelectedArtifactId(artifact.id);
     setPreviewReadyBanner(false);
-    setWorkspaceTab(targetMode === 'preview' && artifact.isPreviewable ? 'preview' : 'artifacts');
+    setWorkspaceTab(targetMode === 'preview' && workspaceHtmlCount > 0 ? 'preview' : 'artifacts');
     setShowWorkspacePanel(true);
   };
 
@@ -2506,7 +2537,7 @@ export default function App() {
                 whileTap={{ scale: 0.93 }}
                 onClick={() => {
                   setPreviewReadyBanner(false);
-                  setWorkspaceTab('preview');
+                  setWorkspaceTab(workspaceHtmlCount > 0 ? 'preview' : 'artifacts');
                   setShowWorkspacePanel(true);
                 }}
                 className="hidden md:inline-flex h-11 items-center gap-1.5 rounded-full bg-[#F4F4F5] dark:bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100"
@@ -3228,10 +3259,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setWorkspaceTab('virtual-pc');
+                      setWorkspaceTab('files');
                       setShowWorkspacePanel(true);
                     }}
-                    aria-label="Komputer Horus"
+                    aria-label="Buka Files Workspace"
                     className="absolute left-[18px] -top-2 flex h-11 w-[66px] flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-950 shadow-md active:scale-95 transition-transform"
                   >
                     <MiniTerminalPreview
@@ -3579,6 +3610,7 @@ export default function App() {
                 onGoogleLogin={handleGoogleLogin}
                 onGoogleLogout={handleGoogleLogout}
                 workspaceRefreshKey={workspaceRefreshKey}
+                previewCommitKey={previewCommitKey}
                 isMobileFullscreen
                 onQuickRevision={(prompt) => {
                   setShowWorkspacePanel(false);
@@ -3792,6 +3824,7 @@ export default function App() {
               onGoogleLogin={handleGoogleLogin}
               onGoogleLogout={handleGoogleLogout}
               workspaceRefreshKey={workspaceRefreshKey}
+              previewCommitKey={previewCommitKey}
               onQuickRevision={(prompt) => {
                 void handleSendMessage(prompt);
               }}

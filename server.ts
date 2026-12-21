@@ -579,34 +579,42 @@ async function prewarmRemoteProviderCache(
   cacheScope = 'remote',
 ): Promise<void> {
   if (!targetBaseUrl) return;
-  const cacheKey = `${cacheScope}:/provider`;
-  if (inFlightProviderRefresh.has(cacheKey)) return inFlightProviderRefresh.get(cacheKey);
-  const task = (async () => {
-    try {
-      const target = `${targetBaseUrl.replace(/\/+$/, '')}/provider`;
-      const res = await fetch(target, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!res.ok) return;
-      const body = Buffer.from(await res.arrayBuffer());
-      const now = Date.now();
-      providerResponseCache.set(cacheKey, {
-        statusCode: 200,
-        headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
-        body,
-        expiresAt: now + 5 * 60_000,
-        staleAt: now + 30 * 60_000,
-      });
-    } catch {
-      // ignore pre-warm errors
-    } finally {
-      inFlightProviderRefresh.delete(cacheKey);
-    }
-  })();
-  inFlightProviderRefresh.set(cacheKey, task);
-  return task;
+  const targets = ['/provider', '/provider/auth'];
+  await Promise.all(
+    targets.map(async (endpointPath) => {
+      const cacheKey = `${cacheScope}:${endpointPath}`;
+      if (inFlightProviderRefresh.has(cacheKey)) return inFlightProviderRefresh.get(cacheKey);
+      const task = (async () => {
+        try {
+          const target = `${targetBaseUrl.replace(/\/+$/, '')}${endpointPath}`;
+          const headers: Record<string, string> = { Accept: 'application/json' };
+          const authHeader = targetBaseUrl.includes('127.0.0.1') ? getUpstreamAuthHeader() : undefined;
+          if (authHeader) headers.Authorization = authHeader;
+          const res = await fetch(target, {
+            method: 'GET',
+            headers,
+            signal: AbortSignal.timeout(12000),
+          });
+          if (!res.ok) return;
+          const body = Buffer.from(await res.arrayBuffer());
+          const now = Date.now();
+          providerResponseCache.set(cacheKey, {
+            statusCode: 200,
+            headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
+            body,
+            expiresAt: now + 5 * 60_000,
+            staleAt: now + 30 * 60_000,
+          });
+        } catch {
+          // ignore pre-warm errors
+        } finally {
+          inFlightProviderRefresh.delete(cacheKey);
+        }
+      })();
+      inFlightProviderRefresh.set(cacheKey, task);
+      return task;
+    }),
+  );
 }
 
 async function warmRemoteConnector(): Promise<void> {
@@ -755,7 +763,7 @@ function proxyToRemoteOpencode(
   cacheScope = 'remote',
 ): void {
   const normalizedPath = (targetPath || '/').split('?')[0];
-  const isProviderGet = req.method === 'GET' && normalizedPath === '/provider';
+  const isProviderGet = req.method === 'GET' && (normalizedPath === '/provider' || normalizedPath === '/provider/auth');
   forwardRemoteHttp(req, res, targetUrl, targetPath, {
     cacheKey: isProviderGet ? `${cacheScope}:${targetPath || '/'}` : undefined,
     cacheTtlMs: 5 * 60_000,
@@ -788,12 +796,17 @@ function proxyToOpencode(
       : String(slot.id);
 
   const normalizedPath = (targetPath || '/').split('?')[0];
-  if (req.method !== 'GET' && /^\/(auth|provider|config)/.test(normalizedPath)) {
+  if (
+    req.method !== 'GET' &&
+    (/^\/(auth|config)/.test(normalizedPath) ||
+      normalizedPath.endsWith('/oauth/callback') ||
+      (req.method === 'DELETE' && /^\/(provider|api\/integration)/.test(normalizedPath)))
+  ) {
     invalidateProviderCache();
   }
 
   const cacheKey = `${cacheScope}:${targetPath || '/'}`;
-  if (req.method === 'GET' && normalizedPath === '/provider') {
+  if (req.method === 'GET' && (normalizedPath === '/provider' || normalizedPath === '/provider/auth')) {
     const cached = providerResponseCache.get(cacheKey);
     const now = Date.now();
     if (cached && now < cached.staleAt) {
@@ -802,8 +815,9 @@ function proxyToOpencode(
       outHeaders['content-length'] = String(cached.body.length);
       res.writeHead(cached.statusCode, outHeaders);
       res.end(cached.body);
-      if (now >= cached.expiresAt && remoteTargetUrl) {
-        void prewarmRemoteProviderCache(remoteTargetUrl, cacheScope);
+      if (now >= cached.expiresAt) {
+        const warmTarget = remoteTargetUrl || `http://${OPENCODE_HOST}:${slot.port}`;
+        void prewarmRemoteProviderCache(warmTarget, cacheScope);
       }
       return;
     }
@@ -849,7 +863,11 @@ function proxyToOpencode(
           return;
         }
 
-        if (req.method === 'GET' && normalizedPath === '/provider' && proxyRes.statusCode === 200) {
+        if (
+          req.method === 'GET' &&
+          (normalizedPath === '/provider' || normalizedPath === '/provider/auth') &&
+          proxyRes.statusCode === 200
+        ) {
           const chunks: Buffer[] = [];
           proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
           proxyRes.on('end', () => {
@@ -955,15 +973,31 @@ function ensureHorusBuiltinTools(): void {
     const configFile = path.join(configDir, 'opencode.jsonc');
     fs.mkdirSync(pluginsDir, { recursive: true });
 
-    // Remove stale npm package.json/node_modules inside ~/.config/opencode so OpenCode boots in <1s without npm install
-    for (const staleName of ['package.json', 'package-lock.json', 'node_modules']) {
-      const stalePath = path.join(configDir, staleName);
+    // Keep healthy @opencode-ai/plugin install intact so OpenCode boots in <1s without re-running bun/npm install every restart
+    const pkgJsonPath = path.join(configDir, 'package.json');
+    const installedPluginPkgPath = path.join(configDir, 'node_modules', '@opencode-ai', 'plugin', 'package.json');
+    let hasCleanPluginInstall = fs.existsSync(installedPluginPkgPath);
+    if (hasCleanPluginInstall && fs.existsSync(pkgJsonPath)) {
       try {
-        if (fs.existsSync(stalePath) || fs.lstatSync(stalePath)) {
-          fs.rmSync(stalePath, { recursive: true, force: true });
+        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as { dependencies?: Record<string, string> };
+        const deps = Object.keys(pkg.dependencies || {});
+        if (deps.some((d) => d !== '@opencode-ai/plugin')) {
+          hasCleanPluginInstall = false;
         }
       } catch {
-        // ignore missing
+        hasCleanPluginInstall = false;
+      }
+    }
+    if (!hasCleanPluginInstall) {
+      for (const staleName of ['package.json', 'package-lock.json', 'node_modules']) {
+        const stalePath = path.join(configDir, staleName);
+        try {
+          if (fs.existsSync(stalePath) || fs.lstatSync(stalePath)) {
+            fs.rmSync(stalePath, { recursive: true, force: true });
+          }
+        } catch {
+          // ignore missing
+        }
       }
     }
 
@@ -3529,7 +3563,7 @@ async function bootstrap(): Promise<void> {
       console.log(`[phone] langkah ${Number(step) || 1} (${selectedModel}): ${String(action.action)} (server ${serverSteps.length})`);
       res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota, model: selectedModel } : { ...action, quota, model: selectedModel });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Gemini tidak menjawab' });
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Antigravity tidak menjawab' });
     }
   });
 
@@ -6982,7 +7016,11 @@ This archive contains your complete web application formatted for Android instal
     console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
     void ensureAgy();
     void ensureUpstreamReady(60000, 1).then((ready) => {
-      if (ready) void warmPhoneAgent(`http://${OPENCODE_HOST}:${getOpencodePort(1)}`, getUpstreamAuthHeader(), WORKSPACE_ROOT);
+      if (ready) {
+        const localBase = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
+        void prewarmRemoteProviderCache(localBase, '1');
+        void warmPhoneAgent(localBase, getUpstreamAuthHeader(), WORKSPACE_ROOT);
+      }
     });
     // Persistent background keepalive loop: keeps slot 1 and tunnel pool always warm on published links
     setInterval(() => {

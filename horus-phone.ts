@@ -392,23 +392,21 @@ export async function checkGeminiKey(_key: string): Promise<{ ok: boolean; messa
 
 export function phoneModelOptions(_userKey?: string): Array<{ id: string; label: string; note: string; enabled: boolean }> {
   return [
-    { id: 'auto', label: 'Hemat & Cepat (Rekomendasi)', note: 'Gemini 3.5 Flash-Lite — respons cepat & hemat untuk baca layar', enabled: true },
-    { id: 'smart', label: 'Seimbang (Helium)', note: 'Gemini Helium — lebih pintar untuk analisis & tugas rumit', enabled: true },
+    { id: 'auto', label: 'Antigravity Cepat (Rekomendasi)', note: 'Antigravity OAuth (gemini-2.5-flash / gemini-3-flash) — cepat & hemat untuk baca layar', enabled: true },
+    { id: 'smart', label: 'Antigravity Pintar', note: 'Antigravity OAuth (gemini-3-flash / gemini-3.1-pro) — lebih teliti untuk tugas rumit', enabled: true },
   ];
 }
 
 export function normalizePhoneModel(value: unknown): 'auto' | 'smart' {
   const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (v === 'smart' || v === 'gemini-pro' || v === 'gemini-helium' || v === 'balanced') {
+  if (v === 'smart' || v === 'gemini-pro' || v === 'gemini-helium' || v === 'balanced' || v === 'pro') {
     return 'smart';
   }
   return 'auto';
 }
 
 export function phoneModelInfo(): string {
-  return process.env.GEMINI_API_KEY
-    ? `Agent HP aktif (${PHONE_AGENT_MODEL}, fallback ${PHONE_SMART_MODEL}, limit ${FLOAT_LIMIT_MAX}/${Math.round(FLOAT_LIMIT_WINDOW_MS / 60000)}m)`
-    : 'Gemini belum aktif (GEMINI_API_KEY belum diatur di server)';
+  return `Agent HP & Float aktif via Antigravity OAuth (fallback server ${PHONE_AGENT_MODEL}, limit ${FLOAT_LIMIT_MAX}/${Math.round(FLOAT_LIMIT_WINDOW_MS / 60000)}m)`;
 }
 
 async function runPhoneGemini(
@@ -438,50 +436,59 @@ export async function askPhoneModel(
   _userKey?: string,
 ): Promise<Record<string, unknown>> {
   const mode = normalizePhoneModel(choice);
+  let antigravityErr: unknown = null;
 
-  if (!(process.env.GEMINI_API_KEY || '').trim()) {
+  // 1. Always prioritize Antigravity OAuth quota for the floating phone agent
+  try {
     const generated = await generateWithAntigravityQuota({
       systemInstruction: SYSTEM_PHONE,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      preferredModels: mode === 'smart' ? ['gemini-3-flash', 'gemini-3.1-pro', 'gemini-2.5-flash'] : ['gemini-2.5-flash', 'gemini-3-flash'],
+      preferredModels:
+        mode === 'smart'
+          ? ['gemini-3-flash', 'gemini-3.1-pro', 'gemini-3-pro', 'gemini-2.5-flash']
+          : ['gemini-2.5-flash', 'gemini-3-flash'],
       jsonMode: true,
+      disableThinking: mode === 'auto',
       temperature: 0.15,
       timeoutMs: 25000,
     });
     const action = parseAction(generated.text);
-    if (!action) {
-      throw new Error('Antigravity tidak membalas JSON aksi yang bisa dipakai');
-    }
-    return action;
-  }
-
-  const ai = getGeminiClient();
-  const primary = mode === 'smart'
-    ? { model: PHONE_SMART_MODEL, thinking: 'low' as const }
-    : { model: PHONE_AGENT_MODEL, thinking: 'minimal' as const };
-  const fallback = mode === 'smart'
-    ? { model: PHONE_AGENT_MODEL, thinking: 'minimal' as const }
-    : { model: PHONE_SMART_MODEL, thinking: 'minimal' as const };
-
-  let lastErr: unknown = null;
-  try {
-    const action = await runPhoneGemini(ai, primary.model, primary.thinking, prompt);
     if (action) return action;
-    lastErr = new Error('Respons model belum berupa JSON aksi yang valid');
+    antigravityErr = new Error('Antigravity tidak membalas JSON aksi yang bisa dipakai.');
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/429|RESOURCE_EXHAUSTED|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-      throw err;
+    antigravityErr = err;
+  }
+
+  // 2. Fallback to server GEMINI_API_KEY only if Antigravity isn't connected or fails transiently
+  if ((process.env.GEMINI_API_KEY || '').trim()) {
+    const ai = getGeminiClient();
+    const primary = mode === 'smart'
+      ? { model: PHONE_SMART_MODEL, thinking: 'low' as const }
+      : { model: PHONE_AGENT_MODEL, thinking: 'minimal' as const };
+    const fallback = mode === 'smart'
+      ? { model: PHONE_AGENT_MODEL, thinking: 'minimal' as const }
+      : { model: PHONE_SMART_MODEL, thinking: 'minimal' as const };
+
+    try {
+      const action = await runPhoneGemini(ai, primary.model, primary.thinking, prompt);
+      if (action) return action;
+    } catch {
+      // try fallback model below
     }
-    lastErr = err;
+
+    if (fallback.model !== primary.model) {
+      try {
+        const action = await runPhoneGemini(ai, fallback.model, fallback.thinking, prompt);
+        if (action) return action;
+      } catch {
+        // surface original Antigravity error below
+      }
+    }
   }
 
-  if (fallback.model !== primary.model) {
-    const action = await runPhoneGemini(ai, fallback.model, fallback.thinking, prompt);
-    if (action) return action;
-  }
-
-  throw lastErr instanceof Error ? lastErr : new Error('Gemini tidak membalas JSON aksi yang bisa dipakai');
+  throw antigravityErr instanceof Error
+    ? antigravityErr
+    : new Error('Antigravity tidak membalas JSON aksi yang bisa dipakai');
 }
 
 const EMOTION_VOICE_STYLE: Record<FloatEmotion, string> = {
