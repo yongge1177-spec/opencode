@@ -3507,24 +3507,36 @@ async function bootstrap(): Promise<void> {
     res.json(await checkGeminiKey(''));
   });
 
-  app.post('/api/phone/step', express.json({ limit: '200kb' }), async (req, res) => {
+  app.post('/api/phone/step', express.json({ limit: '1mb' }), async (req, res) => {
     try {
-      const { task, screen, history, apps, control, step, otpReady, model, thinking } = req.body || {};
+      const { task, screen, history, apps, control, step, otpReady, model, thinking, frame, frameMime, gameMode } = req.body || {};
       const thinkingEnabled = Boolean(thinking);
+      const isGameMode = Boolean(gameMode);
+      const stepNum = Math.max(1, Number(step) || 1);
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
       if (typeof task !== 'string' || !task.trim() || typeof screen !== 'string') {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
       }
-      const { allowed, quota } = consumeFloatQuota(clientKey);
-      if (!allowed) {
-        const waitMin = Math.max(1, Math.ceil((quota.resetAt - Date.now()) / 60000));
+      const shouldConsumeQuota = !isGameMode || stepNum % 3 === 1;
+      const quotaCheck = shouldConsumeQuota
+        ? consumeFloatQuota(clientKey)
+        : { allowed: getFloatQuota(clientKey).remaining > 0, quota: getFloatQuota(clientKey) };
+      if (!quotaCheck.allowed) {
+        const waitMin = Math.max(1, Math.ceil((quotaCheck.quota.resetAt - Date.now()) / 60000));
         res.status(429).json({
           error: `Limit pemakaian tercapai. Reset otomatis dalam ${waitMin} menit.`,
-          quota,
+          quota: quotaCheck.quota,
         });
         return;
       }
+      const quota = quotaCheck.quota;
+      const safeFrame =
+        typeof frame === 'string' && frame.length > 40 && frame.length <= 450_000
+          ? frame.replace(/^data:image\/\w+;base64,/i, '')
+          : undefined;
+      const safeFrameMime =
+        frameMime === 'image/png' || frameMime === 'image/webp' ? frameMime : 'image/jpeg';
       const selectedModel = thinkingEnabled ? 'smart' : normalizePhoneModel(model);
       const maxHistItems = thinkingEnabled ? 10 : 5;
       const maxHistChars = thinkingEnabled ? 220 : 120;
@@ -3541,12 +3553,21 @@ async function bootstrap(): Promise<void> {
           ),
           apps: control !== false ? list(apps, thinkingEnabled ? 75 : 40, 60) : [],
           control: control !== false,
-          step: Number(step) || 1,
+          step: stepNum,
           otpReady: otpReady === true,
           thinking: thinkingEnabled,
+          gameMode: isGameMode,
+          hasFrame: Boolean(safeFrame),
         });
       const base = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;
-      const modelOpts = { thinking: thinkingEnabled, task: task.slice(0, 600), otpReady: otpReady === true };
+      const modelOpts = {
+        thinking: thinkingEnabled,
+        task: task.slice(0, 600),
+        otpReady: otpReady === true,
+        imageBase64: safeFrame,
+        imageMime: safeFrame ? safeFrameMime : undefined,
+        gameMode: isGameMode,
+      };
       let action = await askPhoneModel(base, getUpstreamAuthHeader(), WORKSPACE_ROOT, build(), selectedModel, undefined, modelOpts);
       // pencarian dan baca web dikerjakan di server (layar HP tidak disentuh), lalu model diminta lanjut
       const maxWebLoops = thinkingEnabled ? 3 : 2;

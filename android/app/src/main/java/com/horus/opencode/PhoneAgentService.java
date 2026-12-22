@@ -21,6 +21,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -44,6 +45,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Agent Horus native berbasis AccessibilityService (tanpa izin SYSTEM_ALERT_WINDOW).
@@ -54,10 +56,13 @@ public class PhoneAgentService extends AccessibilityService {
     static final String DEFAULT_SERVER = "https://horus-1.ai.studio";
     static final String PREFS_NAME = "horus-agent";
     private static final int MAX_STEPS = 60;
+    private static final int MAX_GAME_STEPS = 160;
     private static final int MAX_NODES = 65;
     private static final int MAX_SCREEN_CHARS = 1800;
     private static final int MAX_DEPTH = 24;
     private static final int MAX_VISITED = 320;
+    private static final Pattern GAME_TASK_PATTERN = Pattern.compile(
+            "(?i)\\b(game|main|mainkan|play|ml|mlbb|mobile\\s*legends|pubg|ff|free\\s*fire|roblox|genshin|clash|chess|catur|puzzle|candy|block|tetris|2048|sudoku|uno|ludo|brawl|minecraft|subway|racing|balap|menang|ulti|skill|push|level|stage|boss|score|skor|combo|match|kartu|arcade|rpg|moba)\\b");
 
     static volatile PhoneAgentService instance;
 
@@ -388,11 +393,28 @@ public class PhoneAgentService extends AccessibilityService {
         }
     }
 
+    /** 1-tap langsung mainkan game yang sedang terbuka di layar seperti pro player. */
+    void playCurrentGame() {
+        if (working) {
+            openChatOverlay();
+            return;
+        }
+        String prompt = "Mainkan game yang sedang terbuka di layar sampai menang atau skor maksimal. Baca layar visual tiap langkah, eksekusi combo atau gerakan terbaik, dan lewati popup start/retry.";
+        if (overlay != null) {
+            overlay.addMessage(true, "Mainkan game ini");
+        }
+        startTask(prompt, true, true);
+    }
+
     void startTask(String task) {
-        startTask(task, true);
+        startTask(task, true, false);
     }
 
     void startTask(String task, boolean allowControl) {
+        startTask(task, allowControl, false);
+    }
+
+    void startTask(String task, boolean allowControl, boolean forceGameMode) {
         final int mine = ++run;
         working = true;
         if (allowControl) {
@@ -400,51 +422,85 @@ public class PhoneAgentService extends AccessibilityService {
             setControlEnabled(true);
         }
         final boolean taskControl = allowControl && isControlEnabled();
+        final boolean initialGameMode = forceGameMode || (task != null && GAME_TASK_PATTERN.matcher(task).find());
         otp = null;
         otpApproved = false;
         replies.clear();
         if (overlay != null) {
-            overlay.setWorking(true, taskControl ? "Membaca layar…" : "Menganalisis layar…");
+            overlay.setWorking(true, initialGameMode ? "Membaca arena game…" : taskControl ? "Membaca layar…" : "Menganalisis layar…");
         }
-        new Thread(() -> loop(task, mine, taskControl), "horus-agent").start();
+        new Thread(() -> loop(task, mine, taskControl, initialGameMode), "horus-agent").start();
     }
 
     // ---------- loop utama ----------
-    private void loop(String task, int mine, boolean allowControl) {
+    private void loop(String task, int mine, boolean allowControl, boolean initialGameMode) {
         List<String> history = new ArrayList<>(memory);
         String finalText = null;
         try {
-            sleep(450); // tunggu panel chat tertutup supaya layar aplikasi asli terbaca
+            sleep(380); // tunggu panel chat tertutup supaya layar aplikasi asli terbaca
             int failures = 0;
             String prevScreen = null;
             int sameScreen = 0;
             String prevName = "";
-            for (int step = 1; step <= MAX_STEPS && mine == run; step++) {
+            boolean gameMode = initialGameMode;
+            int maxSteps = gameMode ? MAX_GAME_STEPS : MAX_STEPS;
+            for (int step = 1; step <= maxSteps && mine == run; step++) {
                 String screen = readScreen();
-                if ("(layar tidak terbaca)".equals(screen)) {
-                    sleep(320);
+                if ("(layar tidak terbaca)".equals(screen) && !gameMode) {
+                    sleep(280);
                     screen = readScreen();
                 }
                 lastScreen = screen;
                 boolean controlNow = allowControl && isControlEnabled();
+                int nodeCount;
+                synchronized (nodes) {
+                    nodeCount = nodes.size();
+                }
+                boolean canvasLike = "(layar tidak terbaca)".equals(screen)
+                        || nodeCount <= 3
+                        || screen.contains("SurfaceView")
+                        || screen.contains("TextureView")
+                        || screen.contains("GLSurfaceView")
+                        || screen.contains("UnityPlayer");
+                if (!gameMode && (initialGameMode || (controlNow && canvasLike && step >= 1 && !blockedNow(appRoot())))) {
+                    if (initialGameMode || "(layar tidak terbaca)".equals(screen) || screen.contains("SurfaceView") || screen.contains("UnityPlayer")) {
+                        gameMode = true;
+                        maxSteps = MAX_GAME_STEPS;
+                    }
+                }
 
-                if ("(layar tidak terbaca)".equals(screen) && !controlNow) {
+                String frameBase64 = null;
+                long frameHash = 0L;
+                if ((gameMode || canvasLike) && Build.VERSION.SDK_INT >= 30 && !blockedNow(appRoot())) {
+                    FrameSnapshot snap = captureGameFrame();
+                    if (snap != null) {
+                        frameBase64 = snap.base64;
+                        frameHash = snap.hash;
+                    }
+                }
+
+                if ("(layar tidak terbaca)".equals(screen) && frameBase64 == null && !controlNow) {
                     finalText = "Layar belum bisa dibaca sekarang. Coba pastikan aplikasi sudah terbuka penuh lalu ulangi ya.";
                     break;
                 }
 
-                // Hemat & cegah macet: layar tidak berubah berulang kali (selain menunggu)
-                String signature = activePackage + "|" + screen;
+                // Hemat & cegah macet: kalau di game, bandingkan hash visual frame (bukan node UI yang statis)
+                String signature = gameMode && frameHash != 0L
+                        ? (activePackage + "|f:" + frameHash)
+                        : (activePackage + "|" + screen);
                 if (signature.equals(prevScreen) && !prevName.equals("wait")) sameScreen++;
                 else sameScreen = 0;
                 prevScreen = signature;
-                if (sameScreen >= 4) {
-                    finalText = "Layar tidak berubah setelah beberapa langkah, jadi aku berhenti dulu. Coba perintah yang lebih jelas atau kirim \"lanjut\".";
+                int staleLimit = gameMode ? 10 : 4;
+                if (sameScreen >= staleLimit) {
+                    finalText = gameMode
+                            ? "Layar game tampak berhenti bergerak. Ketuk Main Game lagi kalau sudah siap lanjut."
+                            : "Layar tidak berubah setelah beberapa langkah, jadi aku berhenti dulu. Coba perintah yang lebih jelas atau kirim \"lanjut\".";
                     break;
                 }
 
                 if (overlay != null && mine == run) {
-                    String thinkingLabel = controlNow ? "Berpikir…" : "Meringkas layar…";
+                    String thinkingLabel = gameMode ? "Menganalisis arena…" : controlNow ? "Berpikir…" : "Meringkas layar…";
                     main.post(() -> {
                         if (mine == run && overlay != null) overlay.setWorking(true, thinkingLabel);
                     });
@@ -456,9 +512,14 @@ public class PhoneAgentService extends AccessibilityService {
                 body.put("screen", screen);
                 body.put("control", controlNow);
                 body.put("thinking", thinkingNow);
+                body.put("gameMode", gameMode);
                 body.put("step", step);
                 body.put("otpReady", otp != null);
                 body.put("model", thinkingNow ? "smart" : model());
+                if (frameBase64 != null) {
+                    body.put("frame", frameBase64);
+                    body.put("frameMime", "image/jpeg");
+                }
                 if (step == 1 && controlNow) body.put("apps", new JSONArray(installedApps(task, thinkingNow ? 60 : 35)));
                 int maxHist = thinkingNow ? 10 : 5;
                 body.put("history", new JSONArray(history.subList(Math.max(0, history.size() - maxHist), history.size())));
@@ -476,7 +537,7 @@ public class PhoneAgentService extends AccessibilityService {
                     if (++failures >= 2) throw e;
                     step(mine, "Koneksi lambat, mencoba ulang…", msg);
                     finishStep(mine, false);
-                    sleep(1200);
+                    sleep(900);
                     continue;
                 }
                 if (mine != run) return;
@@ -514,13 +575,16 @@ public class PhoneAgentService extends AccessibilityService {
                 if (mine != run) return;
                 finishStep(mine, result.startsWith("ok"));
                 prevName = name;
-                history.add("Langkah " + step + ": " + name + " "
-                        + action.optString("target", action.optString("app", action.optString("url", action.optString("text"))))
-                        + " → " + result);
-                long waitMs = name.equals("open_app") || name.equals("open_url") ? 2200 : name.equals("wait") ? 200 : 950;
+                history.add("L" + step + ": " + detailOf(action) + " → " + result);
+                long defaultWait = name.equals("open_app") || name.equals("open_url") ? 1900L
+                        : name.equals("wait") ? 150L
+                        : gameMode ? 200L : 850L;
+                long waitMs = action.has("waitMs")
+                        ? Math.max(60L, Math.min(3000L, action.optLong("waitMs", defaultWait)))
+                        : defaultWait;
                 sleep(waitMs);
-                if (step == MAX_STEPS) {
-                    finalText = "Sudah " + MAX_STEPS + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau diteruskan.";
+                if (step == maxSteps) {
+                    finalText = "Sudah " + maxSteps + " langkah, aku berhenti dulu. Kirim \"lanjut\" kalau mau main terus.";
                 }
             }
         } catch (Exception e) {
@@ -572,6 +636,10 @@ public class PhoneAgentService extends AccessibilityService {
             case "open_app": return "Membuka " + action.optString("app");
             case "open_url": return "Membuka halaman web";
             case "tap": return "Menekan \"" + labelOf(action.optInt("id")) + "\"";
+            case "tap_xy": return "Mengetuk layar (" + action.optInt("x") + ", " + action.optInt("y") + ")";
+            case "hold_xy": return "Menahan tombol game";
+            case "swipe_xy": return "Menggeser kontrol game";
+            case "combo": return "Eksekusi combo game";
             case "long_press": return "Menahan \"" + labelOf(action.optInt("id")) + "\"";
             case "type": return "Mengetik di \"" + labelOf(action.optInt("id")) + "\"";
             case "scroll": return "Menggulir layar";
@@ -589,6 +657,12 @@ public class PhoneAgentService extends AccessibilityService {
     private String detailOf(JSONObject action) {
         StringBuilder d = new StringBuilder(action.optString("action"));
         if (action.has("id")) d.append(" #").append(action.optInt("id"));
+        if (action.has("x") && action.has("y")) d.append(" (").append(action.optInt("x")).append(",").append(action.optInt("y")).append(")");
+        if (action.has("x1") && action.has("y1")) d.append(" (").append(action.optInt("x1")).append(",").append(action.optInt("y1")).append("->").append(action.optInt("x2")).append(",").append(action.optInt("y2")).append(")");
+        if (action.has("steps")) {
+            JSONArray arr = action.optJSONArray("steps");
+            if (arr != null) d.append(" x").append(arr.length());
+        }
         if (action.has("app")) d.append(" ").append(action.optString("app"));
         if (action.has("url")) d.append(" ").append(clip(action.optString("url")));
         if (action.has("direction")) d.append(" ").append(action.optString("direction"));
@@ -806,6 +880,10 @@ public class PhoneAgentService extends AccessibilityService {
         }
         if (blockedNow(appRoot())) return "ditolak: app sensitif";
         if (name.equals("scroll")) return scroll(action.optString("direction", "down"));
+        if (name.equals("tap_xy")) return performTapXy(action, mine);
+        if (name.equals("hold_xy")) return performHoldXy(action, mine);
+        if (name.equals("swipe_xy")) return performSwipeXy(action, mine);
+        if (name.equals("combo")) return performCombo(action, mine);
 
         AccessibilityNodeInfo node;
         synchronized (nodes) {
@@ -1079,6 +1157,211 @@ public class PhoneAgentService extends AccessibilityService {
             }
         }
         return ok ? "ok" : "gagal";
+    }
+
+    private float normX(double x) {
+        int w = Math.max(100, getResources().getDisplayMetrics().widthPixels);
+        double clamped = Math.max(5.0, Math.min(995.0, x));
+        return (float) (clamped * w / 1000.0);
+    }
+
+    private float normY(double y) {
+        int h = Math.max(100, getResources().getDisplayMetrics().heightPixels);
+        double clamped = Math.max(5.0, Math.min(995.0, y));
+        return (float) (clamped * h / 1000.0);
+    }
+
+    private String performTapXy(JSONObject action, int mine) throws InterruptedException {
+        float px = normX(action.optDouble("x", 500));
+        float py = normY(action.optDouble("y", 500));
+        int times = Math.max(1, Math.min(5, action.optInt("times", 1)));
+        boolean ok = false;
+        for (int i = 0; i < times && mine == run; i++) {
+            ok = swipe(px, py, px, py, 55L);
+            if (i + 1 < times) sleep(65L);
+        }
+        return ok ? "ok" : "gagal";
+    }
+
+    private String performHoldXy(JSONObject action, int mine) {
+        if (mine != run) return "dihentikan";
+        float px = normX(action.optDouble("x", 500));
+        float py = normY(action.optDouble("y", 500));
+        long ms = Math.max(120L, Math.min(2500L, action.optLong("ms", 500L)));
+        return swipe(px, py, px, py, ms) ? "ok" : "gagal";
+    }
+
+    private String performSwipeXy(JSONObject action, int mine) {
+        if (mine != run) return "dihentikan";
+        float x1 = normX(action.optDouble("x1", 500));
+        float y1 = normY(action.optDouble("y1", 500));
+        float x2 = normX(action.optDouble("x2", 500));
+        float y2 = normY(action.optDouble("y2", 500));
+        long ms = Math.max(80L, Math.min(1800L, action.optLong("ms", 200L)));
+        return swipe(x1, y1, x2, y2, ms) ? "ok" : "gagal";
+    }
+
+    private String performCombo(JSONObject action, int mine) throws InterruptedException {
+        JSONArray steps = action.optJSONArray("steps");
+        if (steps == null || steps.length() == 0) return "combo kosong";
+        int limit = Math.min(5, steps.length());
+        boolean parallel = action.optBoolean("parallel", false);
+        if (parallel && Build.VERSION.SDK_INT >= 26) {
+            GestureDescription.Builder builder = new GestureDescription.Builder();
+            int added = 0;
+            long maxDur = 0L;
+            long staggerMs = 0L;
+            for (int i = 0; i < limit; i++) {
+                JSONObject st = steps.optJSONObject(i);
+                if (st == null) continue;
+                String sName = st.optString("action");
+                Path path = new Path();
+                long dur = 120L;
+                if ("swipe_xy".equals(sName)) {
+                    float x1 = normX(st.optDouble("x1", 500));
+                    float y1 = normY(st.optDouble("y1", 500));
+                    float x2 = normX(st.optDouble("x2", 500));
+                    float y2 = normY(st.optDouble("y2", 500));
+                    dur = Math.max(80L, Math.min(1800L, st.optLong("ms", 450L)));
+                    path.moveTo(x1, y1);
+                    path.lineTo(x2, y2);
+                    if (overlay != null) overlay.showTouch((int) x1, (int) y1);
+                } else if ("hold_xy".equals(sName)) {
+                    float px = normX(st.optDouble("x", 500));
+                    float py = normY(st.optDouble("y", 500));
+                    dur = Math.max(120L, Math.min(2000L, st.optLong("ms", 500L)));
+                    path.moveTo(px, py);
+                    if (overlay != null) overlay.showTouch((int) px, (int) py);
+                } else if ("tap_xy".equals(sName)) {
+                    float px = normX(st.optDouble("x", 500));
+                    float py = normY(st.optDouble("y", 500));
+                    dur = 55L;
+                    path.moveTo(px, py);
+                    if (overlay != null) overlay.showTouch((int) px, (int) py);
+                } else {
+                    continue;
+                }
+                long startAt = "tap_xy".equals(sName) ? staggerMs : 0L;
+                if ("tap_xy".equals(sName)) staggerMs += 110L;
+                builder.addStroke(new GestureDescription.StrokeDescription(path, startAt, dur));
+                maxDur = Math.max(maxDur, startAt + dur);
+                added++;
+            }
+            if (added > 0) {
+                CountDownLatch done = new CountDownLatch(1);
+                final boolean[] ok = {false};
+                boolean sent = dispatchGesture(builder.build(), new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription d) {
+                        ok[0] = true;
+                        done.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription d) {
+                        done.countDown();
+                    }
+                }, main);
+                if (!sent) return "gagal";
+                done.await(maxDur + 1500L, TimeUnit.MILLISECONDS);
+                return ok[0] ? "ok" : "gagal";
+            }
+        }
+
+        int okCount = 0;
+        for (int i = 0; i < limit && mine == run; i++) {
+            JSONObject st = steps.optJSONObject(i);
+            if (st == null) continue;
+            String sName = st.optString("action");
+            String res;
+            if ("tap_xy".equals(sName)) res = performTapXy(st, mine);
+            else if ("hold_xy".equals(sName)) res = performHoldXy(st, mine);
+            else if ("swipe_xy".equals(sName)) res = performSwipeXy(st, mine);
+            else if ("scroll".equals(sName)) res = scroll(st.optString("direction", "down"));
+            else if ("wait".equals(sName)) {
+                sleep(Math.max(50L, Math.min(2000L, st.optLong("ms", 180L))));
+                res = "ok";
+            } else {
+                res = perform(st, mine);
+            }
+            if (res.startsWith("ok")) okCount++;
+            if (i + 1 < limit) sleep(70L);
+        }
+        return okCount > 0 ? "ok (" + okCount + "/" + limit + ")" : "gagal";
+    }
+
+    private static final class FrameSnapshot {
+        final String base64;
+        final long hash;
+
+        FrameSnapshot(String base64, long hash) {
+            this.base64 = base64;
+            this.hash = hash;
+        }
+    }
+
+    private FrameSnapshot captureGameFrame() {
+        if (Build.VERSION.SDK_INT < 30) return null;
+        CountDownLatch latch = new CountDownLatch(1);
+        final FrameSnapshot[] out = {null};
+        main.post(() -> {
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                    @Override
+                    public void onSuccess(ScreenshotResult result) {
+                        try {
+                            Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
+                            Bitmap soft = hardware == null ? null : hardware.copy(Bitmap.Config.ARGB_8888, false);
+                            if (soft != null) {
+                                int w = soft.getWidth();
+                                int h = soft.getHeight();
+                                int maxDim = Math.max(w, h);
+                                float scale = maxDim > 512 ? 512f / maxDim : 1f;
+                                int tw = Math.max(64, Math.round(w * scale));
+                                int th = Math.max(64, Math.round(h * scale));
+                                Bitmap scaled = Bitmap.createScaledBitmap(soft, tw, th, true);
+                                soft.recycle();
+
+                                long hash = 1469598103934665603L;
+                                for (int gy = 1; gy <= 5; gy++) {
+                                    for (int gx = 1; gx <= 5; gx++) {
+                                        int px = Math.min(tw - 1, (tw * gx) / 6);
+                                        int py = Math.min(th - 1, (th * gy) / 6);
+                                        hash ^= scaled.getPixel(px, py);
+                                        hash *= 1099511628211L;
+                                    }
+                                }
+
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 62, baos);
+                                scaled.recycle();
+                                String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                                out[0] = new FrameSnapshot(b64, hash);
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            try {
+                                result.getHardwareBuffer().close();
+                            } catch (Exception ignored) {
+                            }
+                            latch.countDown();
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(int errorCode) {
+                        latch.countDown();
+                    }
+                });
+            } catch (Exception ignored) {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(1800L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return out[0];
     }
 
     private boolean swipe(float x1, float y1, float x2, float y2, long ms) {

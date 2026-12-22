@@ -411,6 +411,10 @@ final class AgentOverlay {
                     closeMenu();
                     service.captureScreen();
                 }),
+                menuPill(R.drawable.ic_gamepad, "Main Game", 0xFF0EA5E9, () -> {
+                    closeMenu();
+                    service.playCurrentGame();
+                }),
                 menuPill(R.drawable.ic_mic, "Bicara", CORAL, () -> {
                     closeMenu();
                     openVoice();

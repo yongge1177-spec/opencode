@@ -1265,6 +1265,23 @@ export function HorusFloatWidget({ pageContext, initialOpen = false, overlay = f
                 </div>
               )}
 
+              {/* Quick 1-Tap Pro Gamer Launch in Overlay Mode */}
+              {overlay && !phone.working && messages.length === 0 && (
+                <div className="mb-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendMessage(
+                        'Mainkan game yang sedang terbuka di layar sampai menang atau skor maksimal. Baca layar visual tiap langkah dan eksekusi combo terbaik.',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full bg-sky-600 hover:bg-sky-700 px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-sm transition-colors"
+                  >
+                    <span>Main Game di Layar</span>
+                  </button>
+                </div>
+              )}
+
               {/* Conversation Messages */}
               {messages.length > 0 && (
                 <div className="mt-1 space-y-2 pb-1">
