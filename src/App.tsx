@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Gamepad2,
   Hammer,
+  HardDrive,
   ImagePlus,
   Layers,
   LayoutDashboard,
@@ -23,7 +24,9 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Square,
   SquarePen,
@@ -50,7 +53,17 @@ import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { AcodeConnectModal } from './components/AcodeConnectModal';
 import { OpencodePoolModal } from './components/OpencodePoolModal';
+import { PhoneFilesModal } from './components/PhoneFilesModal';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
+import {
+  exportPhoneApkToWorkspace,
+  getPhoneStorageStatus,
+  isNativeAndroidPhone,
+  listPhoneInstalledApks,
+  requestPhoneStoragePermission,
+  startDeviceBridge,
+  type PhoneApkItem,
+} from './lib/deviceBridge';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
   downloadArtifactsAsZip,
@@ -304,7 +317,15 @@ export default function App() {
   const [activeSkillTags, setActiveSkillTags] = useState<string[]>([]);
   const [activeAgentTags, setActiveAgentTags] = useState<string[]>([]);
   const [activePluginTags, setActivePluginTags] = useState<Array<{ id: string; name: string }>>([]);
+  const [activeApkTags, setActiveApkTags] = useState<PhoneApkItem[]>([]);
+  const [phoneApks, setPhoneApks] = useState<PhoneApkItem[]>([]);
+  const [phoneApksLoading, setPhoneApksLoading] = useState(false);
+  const [phoneApksSource, setPhoneApksSource] = useState<'android' | 'synced'>('synced');
+  const [showSystemApks, setShowSystemApks] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+  const [hashSelectedIndex, setHashSelectedIndex] = useState(0);
+  const [phoneFilesModalOpen, setPhoneFilesModalOpen] = useState(false);
+  const [phoneStorageGranted, setPhoneStorageGranted] = useState<boolean | null>(null);
   const [ideaOffset, setIdeaOffset] = useState(0);
 
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -435,6 +456,7 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const apkFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.classList.remove('dark');
@@ -672,6 +694,14 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const stopDeviceBridge = startDeviceBridge();
+    if (isNativeAndroidPhone()) {
+      void getPhoneStorageStatus()
+        .then((st) => {
+          if (active) setPhoneStorageGranted(st.granted);
+        })
+        .catch(() => {});
+    }
     void refreshExtensionsData();
     const syncAllOnReady = async () => {
       await Promise.all([
@@ -721,6 +751,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       active = false;
+      stopDeviceBridge();
       window.clearInterval(keepaliveTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -1504,16 +1535,19 @@ export default function App() {
     const skillsToSend = overrideText || overrideAttachments ? [] : activeSkillTags;
     const taggedAgentsToSend = overrideText || overrideAttachments ? [] : activeAgentTags;
     const taggedPluginsToSend = overrideText || overrideAttachments ? [] : activePluginTags;
+    const apksToSend = overrideText || overrideAttachments ? [] : activeApkTags;
 
-    if ((!rawPrompt && attachmentsToSend.length === 0 && taggedPluginsToSend.length === 0) || isBusy) return;
+    if ((!rawPrompt && attachmentsToSend.length === 0 && taggedPluginsToSend.length === 0 && apksToSend.length === 0) || isBusy) return;
 
     const promptText =
       rawPrompt ||
-      (taggedPluginsToSend.length > 0
-        ? `Gunakan plugin ${taggedPluginsToSend.map((p) => p.name).join(', ')} untuk membantu proyek ini.`
-        : attachmentsToSend.every((a) => a.isImage)
-          ? 'Tolong analisis gambar terlampir secara menyeluruh (teks/OCR, elemen visual, detail penting) dan bantu proses sesuai kebutuhan.'
-          : 'Tolong analisis semua file terlampir di workspace ini menggunakan analyze_file / analyze_files_batch dan jelaskan isi serta ringkasan pentingnya.');
+      (apksToSend.length > 0
+        ? `Tolong analisis dan clone APK ${apksToSend.map((a) => `${a.name} (${a.packageName})`).join(', ')} menjadi aplikasi yang lengkap dan berfungsi semirip mungkin (tampilan, navigasi, ikon, aset, dan fiturnya).`
+        : taggedPluginsToSend.length > 0
+          ? `Gunakan plugin ${taggedPluginsToSend.map((p) => p.name).join(', ')} untuk membantu proyek ini.`
+          : attachmentsToSend.every((a) => a.isImage)
+            ? 'Tolong analisis gambar terlampir secara menyeluruh (teks/OCR, elemen visual, detail penting) dan bantu proses sesuai kebutuhan.'
+            : 'Tolong analisis semua file terlampir di workspace ini menggunakan analyze_file / analyze_files_batch dan jelaskan isi serta ringkasan pentingnya.');
 
     let activeModelToUse = selectedModel;
     let effectivePrompt = promptText;
@@ -1571,6 +1605,7 @@ export default function App() {
       setActiveSkillTags([]);
       setActiveAgentTags([]);
       setActivePluginTags([]);
+      setActiveApkTags([]);
     }
     const startedSessionAtClick = activeSessionId;
     let trackedBusyKey = startedSessionAtClick || '__new__';
@@ -1584,15 +1619,23 @@ export default function App() {
         mime: a.mime,
         size: a.size,
       }));
+    const persistedApkTags = apksToSend.map((a) => ({
+      packageName: a.packageName,
+      name: a.name,
+      versionName: a.versionName,
+      icon: a.icon,
+    }));
     const hasPreviewTagMetadata =
       pluginsToSend.length > 0 ||
       skillsToSend.length > 0 ||
       taggedAgentsToSend.length > 0 ||
+      persistedApkTags.length > 0 ||
       persistedPreviewTags.length > 0;
     const previewTagMetadata = {
       ...(pluginsToSend.length > 0 ? { horusPlugins: pluginsToSend } : {}),
       ...(skillsToSend.length > 0 ? { horusSkills: skillsToSend } : {}),
       ...(taggedAgentsToSend.length > 0 ? { horusAgents: taggedAgentsToSend } : {}),
+      ...(persistedApkTags.length > 0 ? { horusApks: persistedApkTags } : {}),
       ...(persistedPreviewTags.length > 0 ? { horusFiles: persistedPreviewTags } : {}),
     };
     const instantOptimisticParts: Part[] = [
@@ -1733,7 +1776,7 @@ export default function App() {
         }
 
         let extractedFileContext = '';
-        if (attachmentsToSend.length > 0) {
+        if (attachmentsToSend.length > 0 || apksToSend.length > 0) {
           if (!localTargetDir) {
             const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
             if (dirRes.ok) {
@@ -1747,19 +1790,27 @@ export default function App() {
             }
           }
           if (localTargetDir) {
-            const uploaded = await uploadAttachmentsToWorkspace(localTargetDir, attachmentsToSend);
-            if (uploaded.length > 0) {
-              const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  directory: localTargetDir,
-                  filePaths: uploaded.map((u) => u.relativePath),
-                }),
-              }).catch(() => null);
-              if (analyzeRes?.ok) {
-                const aJson = (await analyzeRes.json()) as { report?: string };
-                if (aJson.report) extractedFileContext = `\n\n[ISI FILE TERLAMPIR]\n${aJson.report}`;
+            if (attachmentsToSend.length > 0) {
+              const uploaded = await uploadAttachmentsToWorkspace(localTargetDir, attachmentsToSend);
+              if (uploaded.length > 0) {
+                const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    directory: localTargetDir,
+                    filePaths: uploaded.map((u) => u.relativePath),
+                  }),
+                }).catch(() => null);
+                if (analyzeRes?.ok) {
+                  const aJson = (await analyzeRes.json()) as { report?: string };
+                  if (aJson.report) extractedFileContext = `\n\n[ISI FILE TERLAMPIR]\n${aJson.report}`;
+                }
+              }
+            }
+            for (const apkItem of apksToSend) {
+              const exported = await exportPhoneApkToWorkspace({ apk: apkItem, sessionDir: localTargetDir });
+              if (exported.report) {
+                extractedFileContext += `\n\n[APK HP: ${apkItem.name} (${apkItem.packageName})]\n${exported.report.slice(0, 10000)}`;
               }
             }
           }
@@ -1885,7 +1936,7 @@ export default function App() {
 
         let antFileContext = '';
         let antRunReport = '';
-        if (attachmentsToSend.length > 0) {
+        if (attachmentsToSend.length > 0 || apksToSend.length > 0) {
           if (!antTargetDir) {
             const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
             if (dirRes.ok) {
@@ -1899,42 +1950,52 @@ export default function App() {
             }
           }
           if (antTargetDir) {
-            const uploaded = await uploadAttachmentsToWorkspace(antTargetDir, attachmentsToSend);
-            const nonImages = uploaded.filter((u) => !INLINE_VISION_IMAGE_MIMES.has(u.mime));
-            if (nonImages.length > 0) {
-              const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  directory: antTargetDir,
-                  filePaths: nonImages.map((u) => u.relativePath),
-                }),
-              }).catch(() => null);
-              if (analyzeRes?.ok) {
-                const aJson = (await analyzeRes.json()) as { report?: string };
-                if (aJson.report) antFileContext = `\n\n[ISI FILE TERLAMPIR DI WORKSPACE]\n${aJson.report}`;
-              }
-              if (/\b(jalanin|jalankan|run|serve|preview|buka)\b/i.test(effectivePrompt)) {
-                const runRes = await fetch('/api/agent/run-app-preview', {
+            let firstNonImageRel = '';
+            if (attachmentsToSend.length > 0) {
+              const uploaded = await uploadAttachmentsToWorkspace(antTargetDir, attachmentsToSend);
+              const nonImages = uploaded.filter((u) => !INLINE_VISION_IMAGE_MIMES.has(u.mime));
+              if (nonImages.length > 0) {
+                firstNonImageRel = nonImages[0].relativePath;
+                const analyzeRes = await fetch('/api/agent/analyze-files-batch', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     directory: antTargetDir,
-                    targetPath: nonImages[0].relativePath,
+                    filePaths: nonImages.map((u) => u.relativePath),
                   }),
                 }).catch(() => null);
-                if (runRes?.ok) {
-                  const rJson = (await runRes.json()) as { report?: string };
-                  if (rJson.report) {
-                    antRunReport = `\n\n[STATUS PREVIEW WORKSPACE]\n${rJson.report}`;
-                    const cnt = await refreshWorkspaceMeta(antTargetDir);
-                    if (cnt > 0 && typeof window !== 'undefined') {
-                      if (window.innerWidth >= 768) {
-                        setWorkspaceTab('preview');
-                        setShowWorkspacePanel(true);
-                      } else {
-                        setPreviewReadyBanner(true);
-                      }
+                if (analyzeRes?.ok) {
+                  const aJson = (await analyzeRes.json()) as { report?: string };
+                  if (aJson.report) antFileContext = `\n\n[ISI FILE TERLAMPIR DI WORKSPACE]\n${aJson.report}`;
+                }
+              }
+            }
+            for (const apkItem of apksToSend) {
+              const exported = await exportPhoneApkToWorkspace({ apk: apkItem, sessionDir: antTargetDir });
+              if (exported.report) {
+                antFileContext += `\n\n[APK HP: ${apkItem.name} (${apkItem.packageName})]\n${exported.report.slice(0, 12000)}`;
+              }
+            }
+            if (firstNonImageRel && /\b(jalanin|jalankan|run|serve|preview|buka)\b/i.test(effectivePrompt)) {
+              const runRes = await fetch('/api/agent/run-app-preview', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  directory: antTargetDir,
+                  targetPath: firstNonImageRel,
+                }),
+              }).catch(() => null);
+              if (runRes?.ok) {
+                const rJson = (await runRes.json()) as { report?: string };
+                if (rJson.report) {
+                  antRunReport = `\n\n[STATUS PREVIEW WORKSPACE]\n${rJson.report}`;
+                  const cnt = await refreshWorkspaceMeta(antTargetDir);
+                  if (cnt > 0 && typeof window !== 'undefined') {
+                    if (window.innerWidth >= 768) {
+                      setWorkspaceTab('preview');
+                      setShowWorkspacePanel(true);
+                    } else {
+                      setPreviewReadyBanner(true);
                     }
                   }
                 }
@@ -2169,6 +2230,45 @@ export default function App() {
         uploadedFiles = await uploadAttachmentsToWorkspace(targetDirectory, attachmentsToSend);
       }
 
+      let exportedApks: Array<{
+        apk: PhoneApkItem;
+        apkPath: string;
+        iconPath?: string;
+        extractDirRel?: string;
+        blueprintRel?: string;
+        hybridEntryRel?: string;
+        report?: string;
+      }> = [];
+
+      if (apksToSend.length > 0) {
+        if (!targetDirectory) {
+          const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+          if (!dirRes.ok) {
+            throw new Error('Tidak dapat menyiapkan folder workspace untuk APK terlampir.');
+          }
+          const dirData = (await dirRes.json()) as { directory?: string };
+          if (!dirData.directory) {
+            throw new Error('Folder workspace untuk APK gagal dibuat.');
+          }
+          targetDirectory = dirData.directory;
+          if (targetSessionId) {
+            setSessionDirMap((prev) => ({ ...prev, [targetSessionId!]: targetDirectory! }));
+            sessionDirMapRef.current = { ...sessionDirMapRef.current, [targetSessionId]: targetDirectory };
+            if (activeSessionRef.current === targetSessionId) {
+              activeDirectoryRef.current = targetDirectory;
+            }
+          }
+        }
+        for (const apkItem of apksToSend) {
+          const exported = await exportPhoneApkToWorkspace({
+            apk: apkItem,
+            sessionDir: targetDirectory,
+          });
+          exportedApks.push({ apk: apkItem, ...exported });
+        }
+        void refreshWorkspaceMeta(targetDirectory);
+      }
+
       const persistedFileTags = attachmentsToSend
         .filter((a) => !a.isImage)
         .map((a) => ({
@@ -2190,17 +2290,27 @@ export default function App() {
         uploadedFiles.length > 0
           ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)}, ${f.mime})`).join(', ')}. Kamu menerima file jenis APA PUN lewat path tersebut: gunakan \`analyze_file\` / \`analyze_files_batch\` untuk membaca isinya, \`extract_archive\` bila berbentuk .zip/.tar/.tgz/.gz, dan \`run_app_preview\` bila pengguna meminta menjalankan, mengetes, atau membuka aplikasi/kode yang dikirim di Preview.]`
           : '',
+        exportedApks.length > 0
+          ? `[APK dari HP pengguna sudah ditarik & diekstrak ke workspace untuk di-clone:\n${exportedApks
+              .map(
+                (item) =>
+                  `- ${item.apk.name} (${item.apk.packageName} v${item.apk.versionName || '?'}): APK="${item.apkPath}"${item.iconPath ? `, Icon="${item.iconPath}"` : ''}${item.blueprintRel ? `, Blueprint="${item.blueprintRel}"` : ''}${item.hybridEntryRel ? `, HybridWeb="${item.hybridEntryRel}"` : ''}`,
+              )
+              .join('\n')}\nBaca \`CLONE_BLUEPRINT.md\` / \`analyze_file\` atau pakai \`device_pull_apk\` bila butuh inspeksi lanjutan, bangun ulang antarmuka + aset + ikon + fiturnya dengan akurat, test di \`run_app_preview\`, dan siapkan APK clone lewat \`build_apk\` bila cocok.]`
+          : '',
       ].filter(Boolean);
 
       const hasTagMetadata =
         pluginsToSend.length > 0 ||
         skillsToSend.length > 0 ||
         taggedAgentsToSend.length > 0 ||
+        persistedApkTags.length > 0 ||
         persistedFileTags.length > 0;
       const tagMetadata = {
         ...(pluginsToSend.length > 0 ? { horusPlugins: pluginsToSend } : {}),
         ...(skillsToSend.length > 0 ? { horusSkills: skillsToSend } : {}),
         ...(taggedAgentsToSend.length > 0 ? { horusAgents: taggedAgentsToSend } : {}),
+        ...(persistedApkTags.length > 0 ? { horusApks: persistedApkTags } : {}),
         ...(persistedFileTags.length > 0 ? { horusFiles: persistedFileTags } : {}),
       };
 
@@ -2361,6 +2471,7 @@ export default function App() {
           setActiveSkillTags(skillsToSend);
           setActiveAgentTags(taggedAgentsToSend);
           setActivePluginTags(taggedPluginsToSend);
+          setActiveApkTags(apksToSend);
         }
         setErrorBanner(errMsg || 'Gagal mengirim pesan ke Horus.');
       }
@@ -2586,6 +2697,78 @@ export default function App() {
     },
     [],
   );
+
+  const hashMatch = useMemo(() => /(?:^|\s)#([^\s]*)$/i.exec(inputText), [inputText]);
+
+  const loadPhoneApkList = useCallback(
+    async (includeSystemFlag: boolean, forceRefresh = false) => {
+      setPhoneApksLoading(true);
+      try {
+        const res = await listPhoneInstalledApks({
+          includeSystem: includeSystemFlag,
+          forceRefresh,
+        });
+        setPhoneApks(res.apks);
+        setPhoneApksSource(res.source);
+      } catch {
+        setPhoneApks([]);
+      } finally {
+        setPhoneApksLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!hashMatch) return;
+    void loadPhoneApkList(showSystemApks, false);
+    if (isNativeAndroidPhone()) {
+      void getPhoneStorageStatus()
+        .then((st) => setPhoneStorageGranted(st.granted))
+        .catch(() => {});
+    }
+  }, [Boolean(hashMatch), showSystemApks, loadPhoneApkList]);
+
+  const filteredHashApks = useMemo(() => {
+    if (!hashMatch) return [];
+    const q = (hashMatch[1] || '').toLowerCase();
+    return phoneApks.filter(
+      (a) =>
+        !q ||
+        a.name.toLowerCase().includes(q) ||
+        a.packageName.toLowerCase().includes(q),
+    );
+  }, [hashMatch, phoneApks]);
+
+  useEffect(() => {
+    setHashSelectedIndex(0);
+  }, [hashMatch?.[1], filteredHashApks.length]);
+
+  const handleSelectHashApk = useCallback((apk: PhoneApkItem) => {
+    setInputText((prev) => prev.replace(/(?:^|\s)#[^\s]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')));
+    setActiveApkTags((prev) =>
+      prev.some((a) => a.packageName === apk.packageName) ? prev : [...prev, apk],
+    );
+    setTimeout(() => textareaRef.current?.focus(), 20);
+  }, []);
+
+  const handleStageManualApkFile = useCallback((files: FileList | File[]) => {
+    const file = Array.from(files)[0];
+    if (!file) return;
+    const stem = file.name.replace(/\.apk$/i, '').replace(/[^a-zA-Z0-9._-]/g, '_') || `app_${Date.now()}`;
+    const manualApk: PhoneApkItem = {
+      packageName: stem,
+      name: file.name.replace(/\.apk$/i, ''),
+      sizeBytes: file.size,
+      source: 'local-file',
+      localFile: file,
+    };
+    setInputText((prev) => prev.replace(/(?:^|\s)#[^\s]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')));
+    setActiveApkTags((prev) =>
+      prev.some((a) => a.packageName === manualApk.packageName) ? prev : [...prev, manualApk],
+    );
+    setTimeout(() => textareaRef.current?.focus(), 20);
+  }, []);
 
   const rotatedIdeas = useMemo(() => {
     const out: IdeaPreset[] = [];
@@ -3043,6 +3226,16 @@ export default function App() {
               e.target.value = '';
             }}
           />
+          <input
+            ref={apkFileInputRef}
+            type="file"
+            accept=".apk,application/vnd.android.package-archive"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) handleStageManualApkFile(e.target.files);
+              e.target.value = '';
+            }}
+          />
 
           {/* + Add Photos & Files Popover */}
           {/* + Add Photos & Files Popover with Lively Spring Animation */}
@@ -3054,7 +3247,7 @@ export default function App() {
                 exit={{ opacity: 0, y: 12, scale: 0.92 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 25, mass: 0.7 }}
                 style={{ transformOrigin: 'bottom left' }}
-                className="absolute bottom-full left-3.5 mb-2.5 w-56 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-[0_12px_36px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.5)] space-y-1"
+                className="absolute bottom-full left-3.5 mb-2.5 w-64 rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 shadow-[0_12px_36px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.5)] space-y-1"
               >
                 <motion.div
                   initial="hidden"
@@ -3098,6 +3291,59 @@ export default function App() {
                   >
                     <FilePlus2 className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-400" />
                     Tambah File
+                  </motion.button>
+                  <motion.button
+                    variants={{
+                      hidden: { opacity: 0, y: 8, scale: 0.94 },
+                      show: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 22 } },
+                    }}
+                    whileHover={{ scale: 1.02, x: 2 }}
+                    whileTap={{ scale: 0.96 }}
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setPhoneFilesModalOpen(true);
+                    }}
+                    className="flex min-h-[46px] w-full items-center justify-between gap-2 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    <span className="flex items-center gap-3">
+                      <HardDrive className="h-4.5 w-4.5 text-zinc-600 dark:text-zinc-400" />
+                      <span>Akses File HP</span>
+                    </span>
+                    {phoneStorageGranted !== null && (
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          phoneStorageGranted ? 'bg-emerald-500' : 'bg-amber-500'
+                        }`}
+                      />
+                    )}
+                  </motion.button>
+                  <motion.button
+                    variants={{
+                      hidden: { opacity: 0, y: 8, scale: 0.94 },
+                      show: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 22 } },
+                    }}
+                    whileHover={{ scale: 1.02, x: 2 }}
+                    whileTap={{ scale: 0.96 }}
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setInputText((prev) => {
+                        if (!prev) return '#';
+                        if (/(?:^|\s)#[^\s]*$/i.test(prev)) return prev;
+                        return prev.endsWith(' ') ? `${prev}#` : `${prev} #`;
+                      });
+                      setTimeout(() => textareaRef.current?.focus(), 20);
+                    }}
+                    className="flex min-h-[46px] w-full items-center justify-between gap-2 rounded-2xl px-3.5 text-[15px] font-medium text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Smartphone className="h-4.5 w-4.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>Clone APK HP</span>
+                    </span>
+                    <span className="rounded-md bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-500">
+                      #
+                    </span>
                   </motion.button>
                 </motion.div>
               </motion.div>
@@ -3393,6 +3639,152 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* # APK HP Quick Autocomplete Popover */}
+          <AnimatePresence>
+            {!plusMenuOpen && !modeMenuOpen && !modelPickerOpen && !slashMatch && !mentionMatch && Boolean(hashMatch) && (
+              <motion.div
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                transition={{ duration: 0.14 }}
+                className="mb-2 max-h-72 overflow-y-auto rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1.5 shadow-xl"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium text-zinc-400">
+                  <span className="text-zinc-600 dark:text-zinc-300 font-semibold">
+                    APK di HP ({filteredHashApks.length}){phoneApksSource === 'synced' && !isNativeAndroidPhone() && phoneApks.length > 0 ? ' · tersinkron' : ''}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {isNativeAndroidPhone() && phoneStorageGranted === false && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void requestPhoneStoragePermission().then((r) => {
+                            if (r.granted) setPhoneStorageGranted(true);
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-200"
+                      >
+                        <ShieldAlert className="h-3 w-3" />
+                        Izin File HP
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowSystemApks((prev) => !prev)}
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                        showSystemApks
+                          ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200'
+                          : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'
+                      }`}
+                    >
+                      {showSystemApks ? 'Semua App' : '+ App Sistem'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Muat ulang daftar APK"
+                      onClick={() => void loadPhoneApkList(showSystemApks, true)}
+                      className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${phoneApksLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {phoneApksLoading && filteredHashApks.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-xs text-zinc-500">
+                    Memindai semua APK terpasang di HP...
+                  </div>
+                ) : filteredHashApks.length === 0 ? (
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Smartphone className="h-6 w-6 shrink-0 text-indigo-500" />
+                      <span className="truncate">
+                        {phoneApks.length === 0
+                          ? isNativeAndroidPhone()
+                            ? 'Belum ada APK terbaca atau izin aplikasi dibutuhkan.'
+                            : 'Buka di APK Horus Android untuk melihat semua app di HP, atau pilih file .apk manual.'
+                          : 'APK yang dicari tidak ketemu.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => apkFileInputRef.current?.click()}
+                      className="shrink-0 rounded-full bg-zinc-900 dark:bg-white px-3 py-1 text-[11px] font-semibold text-white dark:text-zinc-900"
+                    >
+                      Pilih File .apk
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {filteredHashApks.slice(0, 60).map((apk, idx) => {
+                      const highlighted = idx === Math.min(hashSelectedIndex, Math.min(filteredHashApks.length, 60) - 1);
+                      const sizeLabel = apk.sizeBytes
+                        ? `${(apk.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : '';
+                      return (
+                        <button
+                          key={apk.packageName}
+                          type="button"
+                          onClick={() => handleSelectHashApk(apk)}
+                          className={`flex min-h-[48px] w-full items-center justify-between gap-2.5 rounded-2xl px-3 py-1.5 text-left transition-colors ${
+                            highlighted
+                              ? 'bg-zinc-100 dark:bg-zinc-800'
+                              : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950">
+                              {apk.icon ? (
+                                <img src={apk.icon} alt={apk.name} className="h-full w-full object-cover" />
+                              ) : (
+                                <Smartphone className="h-4 w-4 text-indigo-500" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                  #{apk.name}
+                                </span>
+                                {apk.versionName && (
+                                  <span className="shrink-0 text-[10.5px] text-zinc-400">
+                                    v{apk.versionName}
+                                  </span>
+                                )}
+                                {apk.isSystem && (
+                                  <span className="shrink-0 rounded bg-zinc-200/80 dark:bg-zinc-700 px-1.5 py-0.2 text-[9.5px] font-medium text-zinc-600 dark:text-zinc-300">
+                                    Sistem
+                                  </span>
+                                )}
+                              </div>
+                              <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {apk.packageName}
+                              </p>
+                            </div>
+                          </div>
+                          {sizeLabel && (
+                            <span className="shrink-0 rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                              {sizeLabel}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <div className="border-t border-zinc-100 dark:border-zinc-800 pt-1 mt-1 px-2 flex items-center justify-between text-[11px] text-zinc-400">
+                      <span>Tap APK untuk ditarik &amp; di-clone oleh AI</span>
+                      <button
+                        type="button"
+                        onClick={() => apkFileInputRef.current?.click()}
+                        className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        Upload .apk manual
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Baki "Sedang bekerja" yang menyatu dengan kolom teks */}
           <AnimatePresence>
             {isBusy && (
@@ -3443,7 +3835,8 @@ export default function App() {
               {(pendingAttachments.length > 0 ||
                 activeSkillTags.length > 0 ||
                 activeAgentTags.length > 0 ||
-                activePluginTags.length > 0) && (
+                activePluginTags.length > 0 ||
+                activeApkTags.length > 0) && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -3453,6 +3846,36 @@ export default function App() {
                 >
                   <div className="mb-2 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                     <AnimatePresence initial={false}>
+                      {activeApkTags.map((apk) => (
+                        <motion.span
+                          key={`apk-${apk.packageName}`}
+                          layout
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.8 }}
+                          transition={{ duration: 0.14 }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1 text-xs font-semibold text-indigo-900 dark:text-indigo-100"
+                        >
+                          {apk.icon ? (
+                            <img src={apk.icon} alt={apk.name} className="h-3.5 w-3.5 rounded object-cover" />
+                          ) : (
+                            <Smartphone className="h-3.5 w-3.5 text-indigo-600" />
+                          )}
+                          <span>#{apk.name}</span>
+                          <button
+                            type="button"
+                            aria-label={`Hapus APK ${apk.name}`}
+                            onClick={() =>
+                              setActiveApkTags((prev) =>
+                                prev.filter((item) => item.packageName !== apk.packageName),
+                              )
+                            }
+                            className="ml-0.5 rounded-full opacity-75 hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </motion.span>
+                      ))}
                       {activePluginTags.map((plugin) => (
                         <motion.span
                           key={`pl-${plugin.id}`}
@@ -3595,6 +4018,34 @@ export default function App() {
                 }
               }}
               onKeyDown={(e) => {
+                if (hashMatch && filteredHashApks.length > 0) {
+                  const maxItems = Math.min(filteredHashApks.length, 60);
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setHashSelectedIndex((prev) => (prev + 1) % maxItems);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHashSelectedIndex((prev) => (prev <= 0 ? maxItems - 1 : prev - 1));
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const pickedApk = filteredHashApks[Math.min(hashSelectedIndex, maxItems - 1)];
+                    if (pickedApk) {
+                      handleSelectHashApk(pickedApk);
+                    }
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setInputText((prev) =>
+                      prev.replace(/(?:^|\s)#[^\s]*$/i, (full) => (full.startsWith(' ') ? ' ' : '')),
+                    );
+                    return;
+                  }
+                }
                 if (slashMatch && filteredSlashPlugins.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -3713,11 +4164,11 @@ export default function App() {
                       exit={{ opacity: 0, scale: 0.8 }}
                       transition={{ duration: 0.14 }}
                       whileTap={{ scale: 0.9 }}
-                      disabled={!inputText.trim() && pendingAttachments.length === 0 && activePluginTags.length === 0}
+                      disabled={!inputText.trim() && pendingAttachments.length === 0 && activePluginTags.length === 0 && activeApkTags.length === 0}
                       onClick={() => void handleSendMessage()}
                       aria-label="Send prompt"
                       className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-                        inputText.trim() || pendingAttachments.length > 0 || activePluginTags.length > 0
+                        inputText.trim() || pendingAttachments.length > 0 || activePluginTags.length > 0 || activeApkTags.length > 0
                           ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
                           : 'bg-[#F4F4F5] dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600'
                       }`}
@@ -4041,6 +4492,37 @@ export default function App() {
         onUsePlugin={(pluginId, pluginName) => {
           setActivePluginTags((prev) =>
             prev.some((p) => p.id === pluginId) ? prev : [...prev, { id: pluginId, name: pluginName }],
+          );
+          setTimeout(() => textareaRef.current?.focus(), 60);
+        }}
+      />
+
+      <PhoneFilesModal
+        open={phoneFilesModalOpen}
+        onClose={() => setPhoneFilesModalOpen(false)}
+        sessionDirectory={activeSessionDirectory}
+        ensureSessionDirectory={async () => {
+          if (activeDirectoryRef.current) return activeDirectoryRef.current;
+          const dirRes = await fetch('/api/workspace/session-dir', { method: 'POST' });
+          if (!dirRes.ok) throw new Error('Gagal menyiapkan folder workspace');
+          const dirData = (await dirRes.json()) as { directory?: string };
+          if (!dirData.directory) throw new Error('Folder workspace kosong');
+          activeDirectoryRef.current = dirData.directory;
+          if (activeSessionRef.current) {
+            setSessionDirMap((prev) => ({ ...prev, [activeSessionRef.current!]: dirData.directory! }));
+            sessionDirMapRef.current = {
+              ...sessionDirMapRef.current,
+              [activeSessionRef.current]: dirData.directory!,
+            };
+          }
+          return dirData.directory;
+        }}
+        onFileImported={(info) => {
+          void refreshWorkspaceMeta();
+          setInputText((prev) =>
+            prev.trim()
+              ? prev
+              : `Tolong baca dan bantu proses file dari HP: ${info.relativePath} (asal HP: ${info.phonePath})`,
           );
           setTimeout(() => textareaRef.current?.focus(), 60);
         }}

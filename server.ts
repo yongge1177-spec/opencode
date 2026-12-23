@@ -37,7 +37,20 @@ import {
   inspectWebsite,
   searchInternetImages,
 } from './horus-web-tools.ts';
-import { analyzeWorkspaceFile } from './horus-file-analyzer.ts';
+import { analyzeWorkspaceFile, extractApkForCloning } from './horus-file-analyzer.ts';
+import {
+  dispatchDeviceCommand,
+  getDeviceBridgeSummary,
+  getSyncedDeviceApks,
+  pickActiveDevice,
+  registerDeviceSse,
+  resolveDeviceCommand,
+  SAFE_APK_PACKAGE_RE,
+  sanitizeDeviceClientId,
+  sanitizePhonePath,
+  syncDeviceApks,
+  updateDeviceHeartbeat,
+} from './horus-device-bridge.ts';
 import {
   AppRunnerRegistry,
   extractWorkspaceArchive,
@@ -1950,6 +1963,69 @@ export default (async () => {
           const data = await callHorusApi<{ report: string }>("/api/agent/stop-app-preview", {
             directory: context.directory,
           }, 15000);
+          return data.report;
+        },
+      }),
+
+      device_list_files: tool({
+        description:
+          "List or search files and folders inside the user's connected Android phone storage (/storage/emulated/0). Use this when the user asks to browse, find, or access files anywhere on their phone (Download, Documents, DCIM, Music, WhatsApp Media, etc.).",
+        args: {
+          dir: tool.schema.string().optional().describe("Relative or full folder path on phone (default root '/storage/emulated/0', e.g. 'Download', 'Documents', 'DCIM/Camera')"),
+          query: tool.schema.string().optional().describe("Optional filename search query across subfolders"),
+          limit: tool.schema.number().optional().describe("Max entries to return (default 80, max 200)"),
+        },
+        async execute(args) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/device-list-files", args, 30000);
+          return data.report;
+        },
+      }),
+
+      device_read_file: tool({
+        description:
+          "Read or import ANY file from the user's Android phone storage into the current workspace and analyze its contents. Supports text/code, PDF, DOCX, XLSX, images, audio, video, ZIP, and APK files.",
+        args: {
+          phonePath: tool.schema.string().describe("Relative or full path on the user's phone (e.g. 'Download/notes.txt' or '/storage/emulated/0/Documents/spec.pdf')"),
+          mode: tool.schema.enum(["read", "import"]).optional().describe("'read' returns text directly or imports & analyzes binaries/docs; 'import' always copies into workspace phone-files/"),
+          question: tool.schema.string().optional().describe("Optional specific question when analyzing images, PDFs, or binaries"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/device-read-file", {
+            directory: context.directory,
+            phonePath: args.phonePath,
+            mode: args.mode || "read",
+            question: args.question,
+          }, 95000);
+          return data.report;
+        },
+      }),
+
+      device_list_apks: tool({
+        description:
+          "List installed Android apps (.apk) on the user's connected phone with app names, package names, versions, and sizes.",
+        args: {
+          query: tool.schema.string().optional().describe("Optional filter by app label or packageName"),
+          includeSystem: tool.schema.boolean().optional().describe("Include system pre-installed apps (default false)"),
+        },
+        async execute(args) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/device-list-apks", args, 30000);
+          return data.report;
+        },
+      }),
+
+      device_pull_apk: tool({
+        description:
+          "Pull an installed Android app (.apk) from the user's phone into workspace phone-apks/, decode its binary AndroidManifest.xml, scan DEX classes/frameworks/API endpoints, and extract icons/assets/assets-www into a clone blueprint folder so you can clone the app cleanly and build a working web preview + APK clone.",
+        args: {
+          packageName: tool.schema.string().describe("Android package name (e.g. 'com.whatsapp', 'id.dana', 'com.example.app')"),
+          unpackForClone: tool.schema.boolean().optional().describe("Extract manifest blueprint, icons, and assets/www for cloning (default true)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/device-pull-apk", {
+            directory: context.directory,
+            packageName: args.packageName,
+            unpackForClone: args.unpackForClone !== false,
+          }, 110000);
           return data.report;
         },
       }),
@@ -4024,6 +4100,403 @@ async function bootstrap(): Promise<void> {
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to stop app preview' });
+    }
+  });
+
+  // ===========================================================================
+  // Live Phone Bridge (Full Phone File Access & Installed APK Inspection/Clone)
+  // ===========================================================================
+
+  app.get('/api/device/events', (req, res) => {
+    const clientId = sanitizeDeviceClientId(req.query.clientId);
+    if (!clientId) {
+      res.status(400).json({ error: 'Invalid clientId' });
+      return;
+    }
+    registerDeviceSse({
+      clientId,
+      res,
+      platform: typeof req.query.platform === 'string' ? req.query.platform : 'web',
+      storageGranted: req.query.storageGranted === '1' || req.query.storageGranted === 'true',
+      sdkInt: Number(req.query.sdkInt) || 0,
+      rootPath: typeof req.query.rootPath === 'string' ? req.query.rootPath : '/storage/emulated/0',
+      deviceLabel: typeof req.query.deviceLabel === 'string' ? req.query.deviceLabel : 'Android Phone',
+    });
+  });
+
+  app.get('/api/device/status', (req, res) => {
+    const clientId = sanitizeDeviceClientId(req.query.clientId) || undefined;
+    res.json(getDeviceBridgeSummary(clientId));
+  });
+
+  app.post('/api/device/heartbeat', agentJson, (req, res) => {
+    const clientId = sanitizeDeviceClientId(req.body?.clientId);
+    if (!clientId) {
+      res.status(400).json({ error: 'Invalid clientId' });
+      return;
+    }
+    updateDeviceHeartbeat({
+      clientId,
+      storageGranted: typeof req.body?.storageGranted === 'boolean' ? req.body.storageGranted : undefined,
+      sdkInt: typeof req.body?.sdkInt === 'number' ? req.body.sdkInt : undefined,
+      rootPath: typeof req.body?.rootPath === 'string' ? req.body.rootPath : undefined,
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/device/result', express.json({ limit: '6mb' }), (req, res) => {
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    if (!requestId) {
+      res.status(400).json({ error: 'Missing requestId' });
+      return;
+    }
+    const matched = resolveDeviceCommand({
+      requestId,
+      ok: Boolean(req.body?.ok),
+      data: req.body?.data,
+      error: typeof req.body?.error === 'string' ? req.body.error : undefined,
+    });
+    res.json({ ok: matched });
+  });
+
+  app.post('/api/device/sync-apks', express.json({ limit: '10mb' }), (req, res) => {
+    const clientId = sanitizeDeviceClientId(req.body?.clientId);
+    if (!clientId) {
+      res.status(400).json({ error: 'Invalid clientId' });
+      return;
+    }
+    const apks = Array.isArray(req.body?.apks) ? req.body.apks : [];
+    const saved = syncDeviceApks(clientId, apks);
+    res.json({ ok: true, count: saved.length });
+  });
+
+  app.get('/api/device/apks', (req, res) => {
+    const clientId = sanitizeDeviceClientId(req.query.clientId) || undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const includeSystem = req.query.includeSystem === '1' || req.query.includeSystem === 'true';
+    const synced = getSyncedDeviceApks(clientId);
+    const filtered = synced.apks.filter((a) => {
+      if (a.isSystem && !includeSystem) return false;
+      if (q && !a.name.toLowerCase().includes(q) && !a.packageName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    res.json({
+      updatedAt: synced.updatedAt,
+      clientId: synced.clientId,
+      total: synced.apks.length,
+      apks: filtered,
+    });
+  });
+
+  app.post('/api/workspace/extract-apk', agentJson, async (req, res) => {
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const apkPath = typeof req.body?.apkPath === 'string' ? req.body.apkPath.trim() : '';
+      if (!apkPath) {
+        res.status(400).json({ error: 'Missing apkPath' });
+        return;
+      }
+      const extracted = await extractApkForCloning({
+        baseDir,
+        apkPath,
+        extractDirName: typeof req.body?.extractDirName === 'string' ? req.body.extractDirName : undefined,
+      });
+      res.json({ ok: true, ...extracted });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengekstrak APK' });
+    }
+  });
+
+  app.post('/api/agent/device-list-files', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const dir = sanitizePhonePath(req.body?.dir);
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 120) : '';
+      const limit = Math.max(1, Math.min(200, Number(req.body?.limit) || 80));
+      const data = await dispatchDeviceCommand<{
+        permissionGranted?: boolean;
+        rootPath?: string;
+        currentDir?: string;
+        relativeDir?: string;
+        totalFound?: number;
+        items?: Array<{
+          name: string;
+          path: string;
+          relativePath: string;
+          isDirectory: boolean;
+          size: number;
+        }>;
+      }>('list_files', { dir, query, limit, recursive: Boolean(query) }, { timeoutMs: 25000 });
+
+      const items = data.items || [];
+      const lines = [
+        `=== PHONE STORAGE LISTING (${data.currentDir || data.rootPath || '/storage/emulated/0'}) ===`,
+        `All Files Access Permission: ${data.permissionGranted ? 'GRANTED' : 'LIMITED (ask user to tap Akses File HP in Horus)'}`,
+        `Entries Returned: ${items.length}${typeof data.totalFound === 'number' ? ` of ${data.totalFound}` : ''}`,
+        '',
+        ...items.map((it) =>
+          it.isDirectory
+            ? `[DIR]  ${it.relativePath || it.name}/`
+            : `[FILE] ${it.relativePath || it.name} (${it.size} bytes)`,
+        ),
+      ];
+      res.json({ ok: true, ...data, report: lines.join('\n') });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengakses file HP' });
+    }
+  });
+
+  app.post('/api/agent/device-read-file', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const phonePath = sanitizePhonePath(req.body?.phonePath);
+      if (!phonePath) {
+        res.status(400).json({ error: 'phonePath wajib diisi' });
+        return;
+      }
+      const mode = req.body?.mode === 'import' ? 'import' : 'read';
+      const question = typeof req.body?.question === 'string' ? req.body.question : undefined;
+      const ext = path.extname(phonePath).toLowerCase();
+      const alwaysImport =
+        mode === 'import' ||
+        /\.(pdf|docx?|xlsx?|pptx?|zip|apk|jar|png|jpe?g|webp|gif|mp3|wav|m4a|mp4|webm|db|sqlite3?)$/i.test(ext);
+
+      if (!alwaysImport) {
+        const fastRead = await dispatchDeviceCommand<{
+          name: string;
+          path: string;
+          relativePath: string;
+          size: number;
+          truncated: boolean;
+          isBinary: boolean;
+          mimeType: string;
+          content: string;
+        }>('read_file', { path: phonePath, maxBytes: 240000 }, { timeoutMs: 25000 });
+
+        if (!fastRead.isBinary) {
+          const report = [
+            `=== PHONE FILE: ${fastRead.path} ===`,
+            `Size: ${fastRead.size} bytes | MIME: ${fastRead.mimeType}${fastRead.truncated ? ' (truncated to 240KB)' : ''}`,
+            '',
+            fastRead.content,
+          ].join('\n');
+          res.json({ ok: true, report });
+          return;
+        }
+      }
+
+      const uploaded = await dispatchDeviceCommand<{
+        ok: boolean;
+        phonePath: string;
+        uploaded: {
+          name: string;
+          relativePath: string;
+          mime: string;
+          size: number;
+        };
+      }>(
+        'upload_file',
+        {
+          path: phonePath,
+          sessionDir: baseDir,
+          folder: 'phone-files',
+        },
+        { timeoutMs: 95000 },
+      );
+
+      const relPath = uploaded?.uploaded?.relativePath;
+      if (!relPath) {
+        throw new Error('File HP gagal disalin ke workspace.');
+      }
+
+      const ready = await ensureUpstreamReady(5000, 1);
+      const analysis = await analyzeWorkspaceFile({
+        baseDir,
+        filePath: relPath,
+        question,
+        maxChars: 14000,
+        opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${getOpencodePort(1)}` : undefined,
+        opencodeAuthHeader: getUpstreamAuthHeader(),
+      });
+
+      res.json({
+        ok: true,
+        workspacePath: relPath,
+        report: [
+          `Imported from Phone: ${uploaded.phonePath} -> Workspace: ${relPath}`,
+          '',
+          analysis.report,
+        ].join('\n'),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membaca file dari HP' });
+    }
+  });
+
+  app.post('/api/agent/device-list-apks', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+      const includeSystem = Boolean(req.body?.includeSystem);
+      const liveDev = pickActiveDevice();
+
+      let apks: Array<{
+        packageName: string;
+        name: string;
+        versionName?: string;
+        sizeBytes?: number;
+        isSystem?: boolean;
+        splitCount?: number;
+      }> = [];
+
+      if (liveDev && liveDev.platform === 'android') {
+        const resLive = await dispatchDeviceCommand<{ apks?: typeof apks }>(
+          'list_apks',
+          { query, includeSystem, includeIcons: false, limit: 220 },
+          { clientId: liveDev.clientId, timeoutMs: 25000 },
+        );
+        apks = resLive.apks || [];
+      } else {
+        const synced = getSyncedDeviceApks();
+        const q = query.toLowerCase();
+        apks = synced.apks.filter((a) => {
+          if (a.isSystem && !includeSystem) return false;
+          if (q && !a.name.toLowerCase().includes(q) && !a.packageName.toLowerCase().includes(q)) return false;
+          return true;
+        });
+      }
+
+      if (apks.length === 0) {
+        res.json({
+          ok: true,
+          apks: [],
+          report: liveDev
+            ? 'Tidak ada APK yang cocok dengan pencarian di HP.'
+            : 'Belum ada daftar APK HP yang tersinkron. Pastikan aplikasi Horus di Android aktif atau pilih APK via tombol # di kolom chat.',
+        });
+        return;
+      }
+
+      const lines = [
+        `=== INSTALLED APKS ON PHONE (${apks.length}) ===`,
+        ...apks.map((a) => {
+          const mb = a.sizeBytes ? `${(a.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : '?';
+          const sys = a.isSystem ? ' [SYSTEM]' : '';
+          const splits = a.splitCount ? ` (${a.splitCount} splits)` : '';
+          return `- ${a.name} | pkg=${a.packageName} | v${a.versionName || '?'} | ${mb}${splits}${sys}`;
+        }),
+      ];
+      res.json({ ok: true, apks, report: lines.join('\n') });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengambil daftar APK dari HP' });
+    }
+  });
+
+  app.post('/api/agent/device-pull-apk', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const packageName = typeof req.body?.packageName === 'string' ? req.body.packageName.trim() : '';
+      if (!SAFE_APK_PACKAGE_RE.test(packageName)) {
+        res.status(400).json({ error: 'packageName APK tidak valid' });
+        return;
+      }
+      const unpackForClone = req.body?.unpackForClone !== false;
+
+      let apkRel = `phone-apks/${packageName}.apk`;
+      const existingCandidate = resolveSafePath(baseDir, apkRel);
+      let iconRel = fs.existsSync(resolveSafePath(baseDir, `phone-apks/${packageName}-icon.png`) || '')
+        ? `phone-apks/${packageName}-icon.png`
+        : '';
+      let pullMeta: { appName?: string; versionName?: string; splitCount?: number } = {};
+
+      if (!existingCandidate || !fs.existsSync(existingCandidate)) {
+        const pulled = await dispatchDeviceCommand<{
+          ok: boolean;
+          packageName: string;
+          appName?: string;
+          versionName?: string;
+          splitCount?: number;
+          uploadedApk?: { relativePath: string };
+          uploadedIcon?: { relativePath: string };
+        }>(
+          'pull_apk',
+          { packageName, sessionDir: baseDir },
+          { timeoutMs: 110000 },
+        );
+        if (!pulled?.uploadedApk?.relativePath) {
+          throw new Error(`APK ${packageName} gagal diekspor dari HP.`);
+        }
+        apkRel = pulled.uploadedApk.relativePath;
+        iconRel = pulled.uploadedIcon?.relativePath || '';
+        pullMeta = {
+          appName: pulled.appName,
+          versionName: pulled.versionName,
+          splitCount: pulled.splitCount,
+        };
+      }
+
+      if (!unpackForClone) {
+        res.json({
+          ok: true,
+          apkPath: apkRel,
+          iconPath: iconRel || undefined,
+          report: `APK pulled to workspace: ${apkRel}${iconRel ? `\nLauncher icon: ${iconRel}` : ''}`,
+        });
+        return;
+      }
+
+      const extracted = await extractApkForCloning({
+        baseDir,
+        apkPath: apkRel,
+        extractDirName: packageName,
+      });
+
+      const finalIcon = iconRel || extracted.iconRel || '';
+      const reportLines = [
+        `=== PHONE APK PULLED & INSPECTED FOR CLONING ===`,
+        `Package: ${packageName}`,
+        pullMeta.appName ? `App Label (Android): ${pullMeta.appName}` : '',
+        pullMeta.versionName ? `Version (Android): ${pullMeta.versionName}` : '',
+        typeof pullMeta.splitCount === 'number' && pullMeta.splitCount > 0
+          ? `Split APKs Detected: ${pullMeta.splitCount} config splits (UI assets/ABI)`
+          : '',
+        `Workspace APK File: ${apkRel}`,
+        finalIcon ? `Extracted App Icon PNG: ${finalIcon}` : '',
+        '',
+        extracted.report,
+        '',
+        'CLONING WORKFLOW GUIDE FOR HORUS:',
+        extracted.hybridEntryRel
+          ? `1. App ini Hybrid HTML5! Baca dan salin/modifikasi folder sumber web di sekitar '${extracted.hybridEntryRel}' ke root workspace atau folder proyek.`
+          : '1. Inspect CLONE_BLUEPRINT.md, extracted res/ icons, DEX package names, activities, and discovered endpoints to faithfully reconstruct all screens, theme colors, typography, navigation flows, and interactive features in HTML/CSS/JS or React.',
+        '2. Keep all generated UI clean, authentic to the original app structure, and verifiable with run_app_preview + web_screenshot (or build_apk to compile the clone APK).',
+      ].filter(Boolean);
+
+      res.json({
+        ok: true,
+        apkPath: apkRel,
+        iconPath: finalIcon || undefined,
+        extractDirRel: extracted.extractDirRel,
+        blueprintRel: extracted.blueprintRel,
+        hybridEntryRel: extracted.hybridEntryRel,
+        report: reportLines.join('\n'),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menarik & menganalisis APK dari HP' });
     }
   });
 

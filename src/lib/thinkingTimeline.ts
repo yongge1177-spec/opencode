@@ -679,6 +679,66 @@ function describeToolNode(
     };
   }
 
+  if (name.includes('device_list_files')) {
+    const dirLabel = typeof input.dir === 'string' && input.dir ? input.dir : 'Penyimpanan HP';
+    return {
+      phase: isError ? 'Error' : running ? 'Phone' : 'File HP',
+      label: isError
+        ? `Gagal membaca folder ${dirLabel}`
+        : running
+          ? `Memindai file di ${dirLabel}`
+          : `Daftar file ${dirLabel} dibaca`,
+      detail: dirLabel,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('device_read_file')) {
+    const rawP = typeof input.phonePath === 'string' ? input.phonePath.split('/').pop() || input.phonePath : 'file HP';
+    return {
+      phase: isError ? 'Error' : running ? 'Phone' : 'Dibaca',
+      label: isError
+        ? `Gagal membaca ${rawP} dari HP`
+        : running
+          ? `Mengambil ${rawP} dari HP`
+          : `${rawP} diambil dari HP`,
+      detail: rawP,
+      fileName: rawP,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('device_list_apks')) {
+    return {
+      phase: isError ? 'Error' : running ? 'Phone' : 'APK HP',
+      label: isError
+        ? 'Gagal memeriksa daftar APK di HP'
+        : running
+          ? 'Memeriksa APK terpasang di HP'
+          : 'Daftar APK di HP dibaca',
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('device_pull_apk')) {
+    const pkg = typeof input.packageName === 'string' ? input.packageName : 'APK';
+    return {
+      phase: isError ? 'Error' : running ? 'Cloning' : 'APK Siap',
+      label: isError
+        ? `Gagal menarik ${pkg}`
+        : running
+          ? `Menarik & membongkar APK ${pkg}`
+          : `APK ${pkg} siap di-clone`,
+      detail: pkg,
+      fileName: `${pkg}.apk`,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
   if (kind === 'web') {
     if (name.includes('web_screenshot') || name.includes('web_record')) {
       const video = name.includes('web_record');

@@ -16,7 +16,6 @@ import {
   Smartphone,
   SquarePen,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import { formatRelativeTime, type Session } from '../lib/opencode';
 import { AnimatedThemeToggle } from './AnimatedThemeToggle';
@@ -87,7 +86,6 @@ export function WorkspaceSidebar({
   }[] = [
     { id: 'whatsapp', label: 'Tautan WhatsApp', icon: MessageCircle },
     { id: 'wa-admin', label: 'WhatsApp Admin', icon: Megaphone },
-    { id: 'wa-tools', label: 'WA Tools', icon: Wrench },
     { id: 'dashboard', label: 'Dashboard Proyek', icon: ClipboardList },
     { id: 'acode', label: 'Koneksi Acode', icon: Smartphone, isAcode: true },
     { id: 'opencode-pool', label: '10 Engine OpenCode', icon: Server, badge: `#${activeOpencodeSlot}`, isOpencodePool: true },

@@ -408,7 +408,7 @@ export function buildPhonePrompt(input: {
 }
 
 const AGENT_NAME = 'horus-phone';
-const DENIED_TOOLS = ['bash', 'edit', 'write', 'webfetch', 'websearch', 'task', 'skill', 'todowrite', 'question', 'apply_patch', 'external_directory', 'browse_search', 'build_apk', 'web_screenshot', 'web_record', 'browse_read', 'inspect_website', 'extract_web_assets', 'search_images', 'search_media', 'search_packages', 'fetch_asset', 'fetch_assets_batch', 'check_web_project', 'analyze_file', 'analyze_files_batch', 'blender_3d', 'generate_ai_3d', 'share_files', 'backend_plugins_list', 'github_api', 'supabase_api', 'firebase_api', 'capcut_video_edit'];
+const DENIED_TOOLS = ['bash', 'edit', 'write', 'webfetch', 'websearch', 'task', 'skill', 'todowrite', 'question', 'apply_patch', 'external_directory', 'browse_search', 'build_apk', 'web_screenshot', 'web_record', 'browse_read', 'inspect_website', 'extract_web_assets', 'search_images', 'search_media', 'search_packages', 'fetch_asset', 'fetch_assets_batch', 'check_web_project', 'analyze_file', 'analyze_files_batch', 'blender_3d', 'generate_ai_3d', 'share_files', 'backend_plugins_list', 'github_api', 'supabase_api', 'firebase_api', 'capcut_video_edit', 'device_list_files', 'device_read_file', 'device_list_apks', 'device_pull_apk'];
 const AGENT_FILE = `---
 description: Otak agent HP Horus. Hanya menjawab satu objek JSON.
 mode: primary

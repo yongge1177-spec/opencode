@@ -993,25 +993,24 @@ export async function analyzeWorkspaceFile(params: {
       const entries = Object.values(zip.files);
       const filesOnly = entries.filter((e) => !e.dir);
       sections.push(`Archive Entries: ${entries.length} total (${filesOnly.length} files)`);
+
+      if (ext === '.apk' || zip.file('AndroidManifest.xml')) {
+        const apkSummary = await inspectApkArchive(zip, filesOnly);
+        sections.push('', apkSummary.report);
+      }
+
       sections.push(
         '',
-        'Entry Tree (top 100):',
-        ...entries.slice(0, 100).map((e) => `- ${e.dir ? '[DIR] ' : ''}${e.name}`),
+        'Entry Tree (top 120):',
+        ...entries.slice(0, 120).map((e) => `- ${e.dir ? '[DIR] ' : ''}${e.name}`),
       );
 
-      for (const keyName of ['package.json', 'manifest.json', 'pubspec.yaml', 'README.md', 'readme.md']) {
+      for (const keyName of ['package.json', 'manifest.json', 'pubspec.yaml', 'README.md', 'readme.md', 'capacitor.config.json']) {
         const hit = zip.file(keyName) || entries.find((e) => !e.dir && e.name.endsWith(`/${keyName}`));
         if (hit) {
           const content = await hit.async('text');
           sections.push('', `--- ${hit.name} ---`, content.slice(0, 4000));
         }
-      }
-
-      const androidManifest = zip.file('AndroidManifest.xml');
-      if (androidManifest) {
-        const amBuf = await androidManifest.async('nodebuffer');
-        const amStrings = extractPrintableStrings(amBuf, 4, 80);
-        sections.push('', '--- AndroidManifest.xml (extracted strings) ---', amStrings.join('\n'));
       }
     } catch (err) {
       sections.push(`Archive extraction error: ${err instanceof Error ? err.message : String(err)}`);
@@ -1189,3 +1188,438 @@ print(json.dumps(out, indent=2, ensure_ascii=False))
   );
   return finalize('binary', sections.filter(Boolean).join('\n'));
 }
+
+export interface DecodedApkManifest {
+  packageName: string;
+  versionName: string;
+  versionCode: string;
+  minSdk: string;
+  targetSdk: string;
+  appName: string;
+  permissions: string[];
+  activities: string[];
+  services: string[];
+  receivers: string[];
+  providers: string[];
+  rawStrings: string[];
+}
+
+function readU8Len(buf: Buffer, offset: number): { len: number; bytes: number } {
+  const b0 = buf[offset] ?? 0;
+  if ((b0 & 0x80) !== 0) {
+    const b1 = buf[offset + 1] ?? 0;
+    return { len: ((b0 & 0x7f) << 8) | b1, bytes: 2 };
+  }
+  return { len: b0, bytes: 1 };
+}
+
+function readU16Len(buf: Buffer, offset: number): { len: number; bytes: number } {
+  const v0 = buf.readUInt16LE(offset);
+  if ((v0 & 0x8000) !== 0) {
+    const v1 = buf.readUInt16LE(offset + 2);
+    return { len: ((v0 & 0x7fff) << 16) | v1, bytes: 4 };
+  }
+  return { len: v0, bytes: 2 };
+}
+
+function decodeAndroidBinaryXml(buf: Buffer): DecodedApkManifest {
+  const result: DecodedApkManifest = {
+    packageName: '',
+    versionName: '',
+    versionCode: '',
+    minSdk: '',
+    targetSdk: '',
+    appName: '',
+    permissions: [],
+    activities: [],
+    services: [],
+    receivers: [],
+    providers: [],
+    rawStrings: [],
+  };
+
+  if (buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) {
+    result.rawStrings = extractPrintableStrings(buf, 4, 80);
+    return result;
+  }
+
+  const strings: string[] = [];
+  let pos = buf.readUInt16LE(2) || 8;
+
+  while (pos + 8 <= buf.length) {
+    const chunkType = buf.readUInt16LE(pos);
+    const headerSize = buf.readUInt16LE(pos + 2);
+    const chunkSize = buf.readUInt32LE(pos + 4);
+    if (chunkSize < 8 || pos + chunkSize > buf.length) break;
+
+    if (chunkType === 0x0001 && pos + 28 <= buf.length) {
+      // RES_STRING_POOL_TYPE
+      const stringCount = buf.readUInt32LE(pos + 8);
+      const flags = buf.readUInt32LE(pos + 16);
+      const stringsStart = buf.readUInt32LE(pos + 20);
+      const isUtf8 = (flags & 0x100) !== 0;
+      const offsetsBase = pos + (headerSize || 28);
+      const dataBase = pos + stringsStart;
+
+      for (let i = 0; i < stringCount && offsetsBase + i * 4 + 4 <= buf.length; i += 1) {
+        const strOff = buf.readUInt32LE(offsetsBase + i * 4);
+        const absStr = dataBase + strOff;
+        if (absStr >= pos + chunkSize) {
+          strings.push('');
+          continue;
+        }
+        try {
+          if (isUtf8) {
+            const c1 = readU8Len(buf, absStr);
+            const b1 = readU8Len(buf, absStr + c1.bytes);
+            const start = absStr + c1.bytes + b1.bytes;
+            const end = Math.min(start + b1.len, pos + chunkSize);
+            strings.push(buf.subarray(start, end).toString('utf8'));
+          } else {
+            const u16 = readU16Len(buf, absStr);
+            const start = absStr + u16.bytes;
+            const end = Math.min(start + u16.len * 2, pos + chunkSize);
+            strings.push(buf.subarray(start, end).toString('utf16le'));
+          }
+        } catch {
+          strings.push('');
+        }
+      }
+      result.rawStrings = strings.filter(Boolean).slice(0, 120);
+    } else if (chunkType === 0x0102 && pos + 36 <= buf.length) {
+      // RES_XML_START_ELEMENT_TYPE
+      const nameIdx = buf.readInt32LE(pos + 20);
+      const attrStart = buf.readUInt16LE(pos + 24);
+      const attrSize = buf.readUInt16LE(pos + 26) || 20;
+      const attrCount = buf.readUInt16LE(pos + 28);
+      const tagName = (nameIdx >= 0 && nameIdx < strings.length ? strings[nameIdx] : '') || '';
+      const attrs: Record<string, string> = {};
+      const attrBase = pos + 16 + attrStart;
+
+      for (let a = 0; a < attrCount; a += 1) {
+        const off = attrBase + a * attrSize;
+        if (off + 20 > pos + chunkSize) break;
+        const attrNameIdx = buf.readInt32LE(off + 4);
+        const rawValIdx = buf.readInt32LE(off + 8);
+        const valType = buf[off + 15] || 0;
+        const valData = buf.readInt32LE(off + 16);
+        const attrName = (attrNameIdx >= 0 && attrNameIdx < strings.length ? strings[attrNameIdx] : '') || '';
+        if (!attrName) continue;
+
+        let valStr = '';
+        if (rawValIdx >= 0 && rawValIdx < strings.length) {
+          valStr = strings[rawValIdx];
+        } else if (valType === 0x03 && valData >= 0 && valData < strings.length) {
+          valStr = strings[valData];
+        } else if (valType === 0x10) {
+          valStr = String(valData);
+        } else if (valType === 0x11) {
+          valStr = `0x${(valData >>> 0).toString(16)}`;
+        } else if (valType === 0x12) {
+          valStr = valData !== 0 ? 'true' : 'false';
+        } else if (valType === 0x01) {
+          valStr = `@res/0x${(valData >>> 0).toString(16)}`;
+        }
+        attrs[attrName] = valStr;
+      }
+
+      if (tagName === 'manifest') {
+        if (attrs.package) result.packageName = attrs.package;
+        if (attrs.versionName) result.versionName = attrs.versionName;
+        if (attrs.versionCode) result.versionCode = attrs.versionCode;
+      } else if (tagName === 'uses-sdk') {
+        if (attrs.minSdkVersion) result.minSdk = attrs.minSdkVersion;
+        if (attrs.targetSdkVersion) result.targetSdk = attrs.targetSdkVersion;
+      } else if (tagName === 'uses-permission' || tagName === 'uses-permission-sdk-23') {
+        if (attrs.name && !result.permissions.includes(attrs.name)) {
+          result.permissions.push(attrs.name);
+        }
+      } else if (tagName === 'application') {
+        if (attrs.label && !attrs.label.startsWith('@res/')) {
+          result.appName = attrs.label;
+        }
+      } else if (tagName === 'activity' || tagName === 'activity-alias') {
+        if (attrs.name && !result.activities.includes(attrs.name)) {
+          result.activities.push(attrs.name);
+        }
+      } else if (tagName === 'service') {
+        if (attrs.name && !result.services.includes(attrs.name)) {
+          result.services.push(attrs.name);
+        }
+      } else if (tagName === 'receiver') {
+        if (attrs.name && !result.receivers.includes(attrs.name)) {
+          result.receivers.push(attrs.name);
+        }
+      } else if (tagName === 'provider') {
+        if (attrs.name && !result.providers.includes(attrs.name)) {
+          result.providers.push(attrs.name);
+        }
+      }
+    }
+
+    pos += chunkSize;
+  }
+
+  return result;
+}
+
+interface DexInspectionSummary {
+  dexFiles: string[];
+  frameworks: string[];
+  nativeAbis: string[];
+  isHybridWeb: boolean;
+  hybridWebRoot: string;
+  apiUrls: string[];
+  appPackages: string[];
+}
+
+async function inspectApkArchive(
+  zip: JSZip,
+  filesOnly: JSZip.JSZipObject[],
+): Promise<{ manifest: DecodedApkManifest | null; dex: DexInspectionSummary; report: string }> {
+  let manifest: DecodedApkManifest | null = null;
+  const manifestFile = zip.file('AndroidManifest.xml');
+  if (manifestFile) {
+    try {
+      const amBuf = await manifestFile.async('nodebuffer');
+      manifest = decodeAndroidBinaryXml(amBuf);
+    } catch {
+      manifest = null;
+    }
+  }
+
+  const allPaths = filesOnly.map((e) => e.name);
+  const dexFiles = allPaths.filter((p) => /^classes\d*\.dex$/i.test(p)).sort();
+  const nativeAbis = Array.from(
+    new Set(
+      allPaths
+        .map((p) => /^lib\/([^/]+)\//i.exec(p)?.[1] || '')
+        .filter(Boolean),
+    ),
+  );
+  const webIndex = allPaths.find((p) => /^assets\/(?:www|public|web)\/index\.html$/i.test(p));
+  const flutterAssets = allPaths.some((p) => p.startsWith('assets/flutter_assets/'));
+  const reactNativeBundle = allPaths.some((p) => p === 'assets/index.android.bundle');
+  const unityData = allPaths.some((p) => p.startsWith('assets/bin/Data/'));
+
+  const frameworks = new Set<string>();
+  if (webIndex) frameworks.add('Hybrid WebView (Capacitor / Cordova / HTML5)');
+  if (flutterAssets) frameworks.add('Flutter');
+  if (reactNativeBundle) frameworks.add('React Native');
+  if (unityData) frameworks.add('Unity 3D');
+
+  const urlSet = new Set<string>();
+  const pkgSet = new Set<string>();
+  const urlRe = /https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/[^\s"'<>\\)]*)?/g;
+  const classRe = /L([a-zA-Z0-9_]+(?:\/[a-zA-Z0-9_]+){1,3})\/[A-Z][A-Za-z0-9_$]*;/g;
+  const ignoredPrefixes = [
+    'android/', 'androidx/', 'java/', 'javax/', 'kotlin/', 'kotlinx/',
+    'dalvik/', 'org/intellij/', 'org/jetbrains/', 'com/google/android/material',
+    'com/google/gson', 'okhttp3/', 'okio/', 'retrofit2/',
+  ];
+
+  for (const dexName of dexFiles.slice(0, 2)) {
+    const f = zip.file(dexName);
+    if (!f) continue;
+    try {
+      const dexBuf = await f.async('nodebuffer');
+      const slice = dexBuf.subarray(0, Math.min(dexBuf.length, 3 * 1024 * 1024)).toString('latin1');
+      if (slice.includes('com/getcapacitor')) frameworks.add('Capacitor');
+      if (slice.includes('org/apache/cordova')) frameworks.add('Cordova');
+      if (slice.includes('androidx/compose')) frameworks.add('Jetpack Compose');
+      if (slice.includes('com/google/firebase')) frameworks.add('Firebase');
+      if (slice.includes('com/google/android/gms/ads')) frameworks.add('Google AdMob');
+      if (slice.includes('okhttp3/') || slice.includes('retrofit2/')) frameworks.add('OkHttp / Retrofit API');
+
+      let m: RegExpExecArray | null;
+      urlRe.lastIndex = 0;
+      while ((m = urlRe.exec(slice)) !== null && urlSet.size < 40) {
+        const u = m[0].slice(0, 140);
+        if (!/schemas\.android\.com|w3\.org|apache\.org|xmlns/i.test(u)) {
+          urlSet.add(u);
+        }
+      }
+
+      classRe.lastIndex = 0;
+      while ((m = classRe.exec(slice)) !== null && pkgSet.size < 40) {
+        const rawPkg = m[1];
+        if (!ignoredPrefixes.some((p) => rawPkg.startsWith(p))) {
+          pkgSet.add(rawPkg.replace(/\//g, '.'));
+        }
+      }
+    } catch {
+      // ignore oversized dex slice error
+    }
+  }
+
+  if (frameworks.size === 0) frameworks.add('Native Android (Java / Kotlin)');
+
+  const hybridWebRoot = webIndex ? webIndex.replace(/\/index\.html$/i, '') : '';
+  const dexSummary: DexInspectionSummary = {
+    dexFiles,
+    frameworks: Array.from(frameworks),
+    nativeAbis,
+    isHybridWeb: Boolean(webIndex),
+    hybridWebRoot,
+    apiUrls: Array.from(urlSet),
+    appPackages: Array.from(pkgSet),
+  };
+
+  const lines: string[] = ['=== DEEP ANDROID APK INSPECTION ==='];
+  if (manifest) {
+    if (manifest.packageName) lines.push(`Package Name: ${manifest.packageName}`);
+    if (manifest.appName) lines.push(`App Label: ${manifest.appName}`);
+    if (manifest.versionName || manifest.versionCode) {
+      lines.push(`Version: ${manifest.versionName || '-'} (code ${manifest.versionCode || '-'})`);
+    }
+    if (manifest.minSdk || manifest.targetSdk) {
+      lines.push(`SDK Levels: minSdk=${manifest.minSdk || '?'} / targetSdk=${manifest.targetSdk || '?'}`);
+    }
+    if (manifest.permissions.length > 0) {
+      lines.push(`Permissions (${manifest.permissions.length}):`, ...manifest.permissions.slice(0, 35).map((p) => `- ${p}`));
+    }
+    if (manifest.activities.length > 0) {
+      lines.push(`Activities / Screens (${manifest.activities.length}):`, ...manifest.activities.slice(0, 35).map((a) => `- ${a}`));
+    }
+    if (manifest.services.length > 0) {
+      lines.push(`Services (${manifest.services.length}): ${manifest.services.slice(0, 12).join(', ')}`);
+    }
+  }
+  lines.push(`Detected Stack / Frameworks: ${dexSummary.frameworks.join(', ')}`);
+  if (dexSummary.dexFiles.length > 0) lines.push(`DEX Files: ${dexSummary.dexFiles.join(', ')}`);
+  if (dexSummary.nativeAbis.length > 0) lines.push(`Native ABIs: ${dexSummary.nativeAbis.join(', ')}`);
+  if (dexSummary.isHybridWeb) {
+    lines.push(`Hybrid Web Bundle Detected: ${dexSummary.hybridWebRoot}/index.html (can be extracted & cloned directly!)`);
+  }
+  if (dexSummary.appPackages.length > 0) {
+    lines.push(`Main Code Packages (top ${Math.min(20, dexSummary.appPackages.length)}):`, ...dexSummary.appPackages.slice(0, 20).map((p) => `- ${p}`));
+  }
+  if (dexSummary.apiUrls.length > 0) {
+    lines.push(`Discovered URLs / Endpoints (top ${Math.min(20, dexSummary.apiUrls.length)}):`, ...dexSummary.apiUrls.slice(0, 20).map((u) => `- ${u}`));
+  }
+
+  return { manifest, dex: dexSummary, report: lines.join('\n') };
+}
+
+export async function extractApkForCloning(params: {
+  baseDir: string;
+  apkPath: string;
+  extractDirName?: string;
+}): Promise<{
+  extractDirRel: string;
+  blueprintRel: string;
+  manifest: DecodedApkManifest | null;
+  dex: DexInspectionSummary;
+  extractedFiles: string[];
+  hybridEntryRel?: string;
+  iconRel?: string;
+  report: string;
+}> {
+  const { absPath } = resolveSafeWorkspaceFile(params.baseDir, params.apkPath);
+  const resolvedBase = path.resolve(params.baseDir);
+  const buf = fs.readFileSync(absPath);
+  const zip = await JSZip.loadAsync(buf);
+  const entries = Object.values(zip.files);
+  const filesOnly = entries.filter((e) => !e.dir);
+
+  const inspected = await inspectApkArchive(zip, filesOnly);
+  const rawPkg =
+    params.extractDirName?.trim() ||
+    inspected.manifest?.packageName ||
+    path.basename(absPath, path.extname(absPath));
+  const safePkgStem = rawPkg.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '') || 'apk-app';
+  const extractDirRel = `phone-apks/${safePkgStem}-extracted`;
+  const extractRoot = path.resolve(resolvedBase, extractDirRel);
+  if (!extractRoot.startsWith(`${resolvedBase}${path.sep}`)) {
+    throw new Error('Invalid APK extraction target path');
+  }
+  fs.mkdirSync(extractRoot, { recursive: true });
+
+  const extractedFiles: string[] = [];
+  let totalWrittenBytes = 0;
+  const MAX_TOTAL_BYTES = 55 * 1024 * 1024;
+  const MAX_EXTRACT_FILES = 220;
+
+  const isUsefulAsset = (entryName: string): boolean => {
+    if (inspected.dex.isHybridWeb && entryName.startsWith(`${inspected.dex.hybridWebRoot}/`)) return true;
+    if (entryName.startsWith('assets/')) return true;
+    if (/\.(png|webp|jpg|jpeg|svg|json|xml|txt|html|css|js)$/i.test(entryName)) {
+      if (entryName.startsWith('res/mipmap') || entryName.startsWith('res/drawable')) return true;
+    }
+    return false;
+  };
+
+  for (const entry of filesOnly) {
+    if (extractedFiles.length >= MAX_EXTRACT_FILES || totalWrittenBytes >= MAX_TOTAL_BYTES) break;
+    if (!isUsefulAsset(entry.name)) continue;
+
+    const cleanEntryRel = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanEntryRel || cleanEntryRel.split('/').some((seg) => seg === '..')) continue;
+    const dest = path.resolve(extractRoot, cleanEntryRel);
+    if (!dest.startsWith(`${extractRoot}${path.sep}`)) continue;
+
+    try {
+      const content = await entry.async('nodebuffer');
+      if (totalWrittenBytes + content.length > MAX_TOTAL_BYTES) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, content);
+      totalWrittenBytes += content.length;
+      extractedFiles.push(`${extractDirRel}/${cleanEntryRel}`);
+    } catch {
+      // skip corrupt zip entry
+    }
+  }
+
+  let hybridEntryRel: string | undefined;
+  if (inspected.dex.isHybridWeb) {
+    const candidate = `${extractDirRel}/${inspected.dex.hybridWebRoot}/index.html`;
+    if (extractedFiles.includes(candidate)) hybridEntryRel = candidate;
+  }
+
+  const iconCandidate =
+    extractedFiles.find((f) => /ic_launcher_round\.(png|webp)$/i.test(f)) ||
+    extractedFiles.find((f) => /ic_launcher\.(png|webp)$/i.test(f)) ||
+    extractedFiles.find((f) => /mipmap-xxxhdpi\/.*\.(png|webp)$/i.test(f));
+
+  const blueprintLines: string[] = [
+    `# APK Clone Blueprint: ${inspected.manifest?.appName || inspected.manifest?.packageName || safePkgStem}`,
+    '',
+    `- **Package Name**: ${inspected.manifest?.packageName || '-'}`,
+    `- **Version**: ${inspected.manifest?.versionName || '-'} (code ${inspected.manifest?.versionCode || '-'})`,
+    `- **Frameworks**: ${inspected.dex.frameworks.join(', ')}`,
+    `- **APK Path**: ${params.apkPath}`,
+    hybridEntryRel ? `- **Extracted Hybrid Web Entry**: ${hybridEntryRel}` : '',
+    iconCandidate ? `- **Extracted Launcher Icon**: ${iconCandidate}` : '',
+    '',
+    '## Summary Report',
+    inspected.report,
+    '',
+    `## Extracted Assets (${extractedFiles.length} files)`,
+    ...extractedFiles.slice(0, 80).map((f) => `- ${f}`),
+  ].filter((l) => l !== '');
+
+  const blueprintRel = `${extractDirRel}/CLONE_BLUEPRINT.md`;
+  fs.writeFileSync(path.resolve(resolvedBase, blueprintRel), blueprintLines.join('\n'), 'utf8');
+
+  return {
+    extractDirRel,
+    blueprintRel,
+    manifest: inspected.manifest,
+    dex: inspected.dex,
+    extractedFiles,
+    hybridEntryRel,
+    iconRel: iconCandidate,
+    report: [
+      inspected.report,
+      '',
+      `Blueprint & Assets extracted to: ${extractDirRel}/`,
+      `- Blueprint: ${blueprintRel}`,
+      hybridEntryRel ? `- Hybrid HTML5 entry ready: ${hybridEntryRel}` : '',
+      iconCandidate ? `- Icon asset: ${iconCandidate}` : '',
+      `Extracted files count: ${extractedFiles.length}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
+}
+

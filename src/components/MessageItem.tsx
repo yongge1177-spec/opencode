@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bot, ChevronRight, Clock3, Hammer, Paperclip, Sparkles } from 'lucide-react';
+import { Bot, ChevronRight, Clock3, Hammer, Paperclip, Smartphone, Sparkles } from 'lucide-react';
 import {
   downloadArtifactsAsZip,
   type CodeArtifact,
@@ -485,6 +485,7 @@ export function MessageItem({
     const pluginMap = new Map<string, { id: string; name: string }>();
     const agentSet = new Set<string>();
     const skillSet = new Set<string>();
+    const apkMap = new Map<string, { packageName: string; name: string; versionName?: string; icon?: string }>();
     const metaFiles: Array<{ name: string; size?: number }> = [];
     const legacyUploadNames: string[] = [];
 
@@ -506,6 +507,7 @@ export function MessageItem({
           horusPlugins?: Array<{ id?: string; name?: string }>;
           horusAgents?: string[];
           horusSkills?: string[];
+          horusApks?: Array<{ packageName?: string; name?: string; versionName?: string; icon?: string }>;
           horusFiles?: Array<{ name?: string; size?: number }>;
         };
         if (Array.isArray(meta.horusPlugins)) {
@@ -523,6 +525,18 @@ export function MessageItem({
         if (Array.isArray(meta.horusSkills)) {
           for (const sk of meta.horusSkills) {
             if (typeof sk === 'string' && sk) skillSet.add(sk);
+          }
+        }
+        if (Array.isArray(meta.horusApks)) {
+          for (const ak of meta.horusApks) {
+            if (ak?.packageName && ak?.name) {
+              apkMap.set(ak.packageName, {
+                packageName: ak.packageName,
+                name: ak.name,
+                versionName: ak.versionName,
+                icon: ak.icon,
+              });
+            }
           }
         }
         if (Array.isArray(meta.horusFiles)) {
@@ -619,6 +633,7 @@ export function MessageItem({
     const userPlugins = Array.from(pluginMap.values());
     const userAgents = Array.from(agentSet);
     const userSkills = Array.from(skillSet);
+    const userApks = Array.from(apkMap.values());
 
     return (
       <motion.div
@@ -627,8 +642,24 @@ export function MessageItem({
         transition={{ duration: 0.16 }}
         className="flex min-w-0 max-w-full flex-col items-end gap-1.5"
       >
-        {(userPlugins.length > 0 || userAgents.length > 0 || userSkills.length > 0) && (
+        {(userPlugins.length > 0 || userAgents.length > 0 || userSkills.length > 0 || userApks.length > 0) && (
           <div className="flex min-w-0 max-w-[85%] sm:max-w-[75%] flex-wrap justify-end gap-1.5">
+            {userApks.map((apk, idx) => (
+              <motion.span
+                key={`msg-apk-${apk.packageName}`}
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 0.16, delay: Math.min(idx * 0.03, 0.12) }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1 text-xs font-semibold text-indigo-800 dark:text-indigo-200 shadow-xs"
+              >
+                {apk.icon ? (
+                  <img src={apk.icon} alt={apk.name} className="h-3.5 w-3.5 rounded object-cover" />
+                ) : (
+                  <Smartphone className="h-3 w-3" />
+                )}
+                <span>#{apk.name}</span>
+              </motion.span>
+            ))}
             {userPlugins.map((pl, idx) => (
               <motion.span
                 key={`msg-pl-${pl.id}`}
