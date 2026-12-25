@@ -827,25 +827,25 @@ export async function askPhoneModel(
     : new Error('Jarvis belum bisa menghubungi model AI.');
 }
 
-// ---------- Neural Voice (APK & Web Reliable MP3 + Optional Gemini Stream) ----------
+// ---------- Natural Human Voice (Flagship Gemini 3.8 Flash TTS -> Flash Lite TTS -> Edge Neural) ----------
 const EMOTION_VOICE_STYLE: Record<FloatEmotion, string> = {
-  neutral: 'Calm, articulate, natural conversational Indonesian Jarvis assistant voice',
-  happy: 'Warm, cheerful, crisp natural Indonesian assistant voice',
-  excited: 'Energetic, bright, lively natural Indonesian voice',
-  surprised: 'Expressive, slightly surprised, natural Indonesian voice',
-  sad: 'Soft, calm, empathetic Indonesian voice',
-  curious: 'Engaging, curious natural Indonesian voice',
-  focused: 'Clear, calm, composed Indonesian Jarvis voice',
-  wink: 'Light, witty, friendly natural Indonesian voice',
-  love: 'Warm, gentle, friendly natural Indonesian voice',
-  trading: 'Sharp, calm, confident Indonesian market analyst voice',
+  neutral: 'Warm, relaxed, completely natural young Indonesian human speaking casually like a close friend, subtle breathing cadence, expressive intonation, zero robotic tone',
+  happy: 'Bright, warm, smiling natural Indonesian human voice with lively relaxed cadence, friendly and genuine',
+  excited: 'Energetic, genuine, expressive natural Indonesian human voice with enthusiastic rhythm',
+  surprised: 'Expressive, candid, natural Indonesian human voice with gentle surprise',
+  sad: 'Soft, gentle, empathetic natural Indonesian human voice, calm and comforting',
+  curious: 'Engaging, warm, curious natural Indonesian human voice with rising conversational inflection',
+  focused: 'Calm, confident, natural Indonesian human voice, clear and smooth like a real person helping you',
+  wink: 'Playful, witty, relaxed natural Indonesian human voice with subtle smiling tone',
+  love: 'Warm, affectionate, genuinely gentle natural Indonesian human voice',
+  trading: 'Sharp, calm, composed natural Indonesian human analyst voice, assured and conversational',
 };
 
 export interface FloatTtsResult {
   audioBase64: string;
   mimeType: string;
   voice: string;
-  engine?: 'edge' | 'gemini' | 'google-mp3';
+  engine?: 'gemini-flash' | 'gemini-lite' | 'edge';
 }
 
 const ttsPhraseCache = new Map<string, { result: FloatTtsResult; expiresAt: number }>();
@@ -858,7 +858,7 @@ function cleanTtsText(raw: string): string {
     .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 380);
+    .slice(0, 400);
 }
 
 function getCachedTts(key: string): FloatTtsResult | null {
@@ -872,8 +872,8 @@ function getCachedTts(key: string): FloatTtsResult | null {
 }
 
 function setCachedTts(key: string, result: FloatTtsResult): void {
-  ttsPhraseCache.set(key, { result, expiresAt: Date.now() + 10 * 60 * 1000 });
-  if (ttsPhraseCache.size > 36) {
+  ttsPhraseCache.set(key, { result, expiresAt: Date.now() + 15 * 60 * 1000 });
+  if (ttsPhraseCache.size > 48) {
     const oldest = ttsPhraseCache.keys().next().value;
     if (oldest) ttsPhraseCache.delete(oldest);
   }
@@ -938,33 +938,19 @@ export async function synthesizeEdgeTtsVoice(text: string, requestedVoice?: stri
   throw lastErr instanceof Error ? lastErr : new Error('Edge Neural TTS gagal.');
 }
 
-async function synthesizeGoogleTranslateMp3(text: string): Promise<FloatTtsResult> {
-  const cleaned = cleanTtsText(text).slice(0, 195);
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=id&client=tw-ob&q=${encodeURIComponent(cleaned)}`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) throw new Error(`Google MP3 HTTP ${res.status}`);
-  const arr = await res.arrayBuffer();
-  const buf = Buffer.from(arr);
-  if (buf.length < 128) throw new Error('Google MP3 audio kosong');
-  return {
-    audioBase64: buf.toString('base64'),
-    mimeType: 'audio/mpeg',
-    voice: 'id-ID-Standard',
-    engine: 'google-mp3',
-  };
-}
-
-function buildTtsRequest(cleaned: string, emotion?: string, requestedVoice?: string) {
+function buildTtsRequest(
+  cleaned: string,
+  emotion?: string,
+  requestedVoice?: string,
+  modelOverride?: string,
+) {
   const emo: FloatEmotion = VALID_EMOTIONS.has(emotion as FloatEmotion)
     ? (emotion as FloatEmotion)
-    : 'focused';
-  const candidateVoice = (requestedVoice || 'Charon').trim();
-  const voice = VALID_TTS_VOICES.has(candidateVoice) ? candidateVoice : 'Charon';
+    : 'neutral';
+  const candidateVoice = (requestedVoice || 'Puck').trim();
+  const voice = VALID_TTS_VOICES.has(candidateVoice) ? candidateVoice : 'Puck';
   return {
-    model: FLOAT_TTS_MODEL,
+    model: modelOverride || 'gemini-3.8-flash-tts',
     voice,
     input: [
       {
@@ -987,8 +973,11 @@ function buildTtsRequest(cleaned: string, emotion?: string, requestedVoice?: str
 }
 
 /**
- * Multi-tier Neural TTS guaranteed to play in both Web & Android APK (MP3 primary via Edge Neural
- * `id-ID-ArdiNeural` / `id-ID-GadisNeural` with zero API key required, Gemini TTS option, Google MP3 backup).
+ * Natural Human Indonesian Voice:
+ * 1) Flagship gemini-3.8-flash-tts (24kHz WAV, warm expressive human cadence & natural tone)
+ * 2) Fast gemini-3.8-flash-lite-tts (24kHz WAV backup)
+ * 3) Edge Neural TTS (id-ID-ArdiNeural / GadisNeural MP3 backup only if Gemini key unavailable)
+ * Never uses stiff/robotic Google Translate TTS.
  */
 export async function synthesizeFloatVoice(opts: {
   text: string;
@@ -998,51 +987,59 @@ export async function synthesizeFloatVoice(opts: {
   const cleaned = cleanTtsText(opts.text);
   if (!cleaned) throw new Error('Teks suara kosong.');
 
-  const cacheKey = `${(opts.voice || 'ardi').toLowerCase()}|${cleaned.toLowerCase()}`;
+  const resolvedVoice = VALID_TTS_VOICES.has((opts.voice || '').trim())
+    ? (opts.voice || '').trim()
+    : 'Puck';
+  const cacheKey = `${resolvedVoice.toLowerCase()}|${(opts.emotion || 'neutral').toLowerCase()}|${cleaned.toLowerCase()}`;
   const cached = getCachedTts(cacheKey);
   if (cached) return cached;
 
-  // Tier 1: Edge Neural TTS (id-ID-ArdiNeural / GadisNeural) -> crisp MP3, zero key/quota, plays natively in APK MediaPlayer & WebView
+  let lastErr: unknown = null;
+
+  // Tier 1 & 2: Natural Human Gemini 3.8 TTS (v1beta returns full RIFF audio/wav playable directly on web & Android MediaPlayer)
+  if ((process.env.GEMINI_API_KEY || '').trim()) {
+    const audioAi = getAudioGeminiClient();
+    const models: Array<{ id: string; engine: 'gemini-flash' | 'gemini-lite' }> = [
+      { id: 'gemini-3.8-flash-tts', engine: 'gemini-flash' },
+      { id: 'gemini-3.8-flash-lite-tts', engine: 'gemini-lite' },
+    ];
+    for (const m of models) {
+      try {
+        const req = buildTtsRequest(cleaned, opts.emotion, resolvedVoice, m.id);
+        const interaction = await audioAi.interactions.create({
+          model: req.model,
+          input: req.input,
+          response_format: req.response_format,
+          generation_config: req.generation_config,
+          store: req.store,
+        });
+        const audio = interaction.output_audio;
+        if (audio?.data) {
+          const result: FloatTtsResult = {
+            audioBase64: audio.data,
+            mimeType: audio.mime_type || 'audio/wav',
+            voice: req.voice,
+            engine: m.engine,
+          };
+          setCachedTts(cacheKey, result);
+          return result;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+
+  // Tier 3: Edge Neural MP3 fallback (only if Gemini TTS fails transiently or key absent)
   try {
     const edge = await synthesizeEdgeTtsVoice(cleaned, opts.voice);
     setCachedTts(cacheKey, edge);
     return edge;
-  } catch {
-    // Tier 2 below
+  } catch (err) {
+    lastErr = err;
   }
 
-  // Tier 2: Gemini TTS if GEMINI_API_KEY is available
-  if ((process.env.GEMINI_API_KEY || '').trim()) {
-    try {
-      const audioAi = getAudioGeminiClient();
-      const req = buildTtsRequest(cleaned, opts.emotion, opts.voice);
-      const interaction = await audioAi.interactions.create({
-        model: req.model,
-        input: req.input,
-        response_format: req.response_format,
-        generation_config: req.generation_config,
-        store: req.store,
-      });
-      const audio = interaction.output_audio;
-      if (audio?.data) {
-        const result: FloatTtsResult = {
-          audioBase64: audio.data,
-          mimeType: audio.mime_type || 'audio/wav',
-          voice: req.voice,
-          engine: 'gemini',
-        };
-        setCachedTts(cacheKey, result);
-        return result;
-      }
-    } catch {
-      // Tier 3 below
-    }
-  }
-
-  // Tier 3: Google Translate MP3 fallback so APK never goes silent
-  const gmp3 = await synthesizeGoogleTranslateMp3(cleaned);
-  setCachedTts(cacheKey, gmp3);
-  return gmp3;
+  throw lastErr instanceof Error ? lastErr : new Error('Suara natural gagal dibuat.');
 }
 
 export async function* streamFloatVoice(opts: {

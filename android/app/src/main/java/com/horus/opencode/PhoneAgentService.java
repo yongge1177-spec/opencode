@@ -95,7 +95,8 @@ public class PhoneAgentService extends AccessibilityService {
         appInForeground = foreground;
         PhoneAgentService svc = instance;
         if (svc != null && svc.overlay != null) {
-            svc.main.post(() -> svc.overlay.setHidden(foreground));
+            // Keep the native Dynamic Island persistently visible on the main screen too once Accessibility is enabled
+            svc.main.post(() -> svc.overlay.setHidden(false));
         }
     }
 
@@ -105,9 +106,7 @@ public class PhoneAgentService extends AccessibilityService {
         if (overlay != null) overlay.destroy();
         overlay = new AgentOverlay(this);
         overlay.showBubble();
-        if (appInForeground) {
-            overlay.setHidden(true);
-        }
+        overlay.setHidden(false);
     }
 
     @Override
@@ -1900,7 +1899,7 @@ public class PhoneAgentService extends AccessibilityService {
         main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
-                if (!appInForeground && overlay != null) overlay.setHidden(false);
+                if (overlay != null) overlay.setHidden(false);
                 boolean saved = false;
                 try {
                     Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
@@ -1923,7 +1922,7 @@ public class PhoneAgentService extends AccessibilityService {
 
             @Override
             public void onFailure(int errorCode) {
-                if (!appInForeground && overlay != null) overlay.setHidden(false);
+                if (overlay != null) overlay.setHidden(false);
                 if (overlay != null) overlay.flash("Screenshot gagal (kode " + errorCode + ")");
             }
         }), 300);
@@ -2037,7 +2036,7 @@ public class PhoneAgentService extends AccessibilityService {
         final byte[][] outBytes = {null};
         final int[] outDims = {0, 0};
         final String[] outErr = {null};
-        final boolean wasOverlayHidden = overlay != null && appInForeground;
+        // Native Dynamic Island stays visible in foreground too; always restore after screenshot.
 
         main.post(() -> {
             if (overlay != null) overlay.setHidden(true);
@@ -2072,7 +2071,7 @@ public class PhoneAgentService extends AccessibilityService {
                                     result.getHardwareBuffer().close();
                                 } catch (Exception ignored) {
                                 }
-                                if (!wasOverlayHidden && !appInForeground && overlay != null) overlay.setHidden(false);
+                                if (overlay != null) overlay.setHidden(false);
                                 latch.countDown();
                             }
                         }
@@ -2080,12 +2079,13 @@ public class PhoneAgentService extends AccessibilityService {
                         @Override
                         public void onFailure(int errorCode) {
                             outErr[0] = "Screenshot gagal (kode " + errorCode + ")";
-                            if (!wasOverlayHidden && !appInForeground && overlay != null) overlay.setHidden(false);
+                            if (overlay != null) overlay.setHidden(false);
                             latch.countDown();
                         }
                     });
                 } catch (Exception e) {
                     outErr[0] = e.getMessage();
+                    if (overlay != null) overlay.setHidden(false);
                     latch.countDown();
                 }
             }, 120L);

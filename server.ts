@@ -3540,7 +3540,7 @@ async function bootstrap(): Promise<void> {
           : prewarmFloatVoice({
               text: result.reply,
               emotion: result.emotion,
-              voice: 'Charon',
+              voice: 'Puck',
             });
 
       res.json({
