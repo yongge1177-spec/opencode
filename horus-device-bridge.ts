@@ -179,7 +179,7 @@ export function pickActiveDevice(preferredClientId?: string): DeviceBridgeSessio
 }
 
 export async function dispatchDeviceCommand<T = unknown>(
-  action: 'list_files' | 'read_file' | 'upload_file' | 'list_apks' | 'pull_apk',
+  action: 'list_files' | 'read_file' | 'upload_file' | 'list_apks' | 'pull_apk' | 'inspect_app_ui',
   params: Record<string, unknown>,
   options?: { clientId?: string; timeoutMs?: number },
 ): Promise<T> {

@@ -30,6 +30,7 @@
     "firebase-admin": "^14.7.0",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
+    "msedge-tts": "^2.1.1",
     "opencode-antigravity-auth": "^2.1.2",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

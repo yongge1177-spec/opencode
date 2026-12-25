@@ -5,6 +5,7 @@ import type { Part } from '../lib/opencode';
 export interface WebCapture {
   type: 'image' | 'video' | 'apk' | 'apk-form';
   folder?: string;
+  iconPath?: string;
   dir: string;
   path: string;
   title: string;
@@ -86,7 +87,7 @@ export function WebCaptureCards({ items }: { items: WebCapture[] }) {
   );
 }
 
-// Potong tengah jadi persegi 192px supaya pas untuk ikon dan ekspor ke JPEG
+// Potong tengah jadi persegi 192px supaya pas untuk ikon APK dan ekspor ke PNG
 async function toIconDataUrl(file: File): Promise<string> {
   const image = await createImageBitmap(file);
   const side = Math.min(image.width, image.height);
@@ -94,24 +95,29 @@ async function toIconDataUrl(file: File): Promise<string> {
   canvas.width = canvas.height = 192;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('canvas');
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, 192, 192);
   context.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 192, 192);
-  return canvas.toDataURL('image/jpeg', 0.9);
+  return canvas.toDataURL('image/png');
 }
 
 function ApkFormCard({ item }: { item: WebCapture }) {
   const storageKey = `horus-${item.path}`;
   const [name, setName] = useState(item.title || 'App Saya');
   const [icon, setIcon] = useState('');
+  const [usePresetIcon, setUsePresetIcon] = useState(Boolean(item.iconPath));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [built, setBuilt] = useState(() => localStorage.getItem(storageKey) || '');
+
+  const presetIconUrl =
+    usePresetIcon && item.iconPath
+      ? `/api/workspace/file?dir=${encodeURIComponent(item.dir)}&path=${encodeURIComponent(item.iconPath)}`
+      : '';
 
   const pickIcon = async (file?: File) => {
     if (!file) return;
     try {
       setError('');
+      setUsePresetIcon(false);
       setIcon(await toIconDataUrl(file));
     } catch {
       setError('Gambar itu tidak bisa dibaca, coba gambar lain.');
@@ -130,7 +136,8 @@ function ApkFormCard({ item }: { item: WebCapture }) {
           folder: item.folder,
           url: item.url,
           name: name.trim(),
-          icon: icon.split(',')[1],
+          icon: icon ? icon.split(',')[1] : undefined,
+          iconPath: !icon && usePresetIcon ? item.iconPath : undefined,
         }),
       });
       const data = (await res.json()) as { path?: string; error?: string };
@@ -145,12 +152,13 @@ function ApkFormCard({ item }: { item: WebCapture }) {
   };
 
   const fileName = built.split('/').pop() || '';
+  const shownIcon = icon || presetIconUrl;
   return (
     <div className="w-full max-w-sm space-y-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-3.5">
       <p className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">Buat APK</p>
       <div className="flex items-center gap-3">
         <label className="flex h-16 w-16 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-500">
-          {icon ? <img src={icon} alt="Ikon aplikasi" className="h-full w-full object-cover" /> : <ImagePlus className="h-5 w-5" />}
+          {shownIcon ? <img src={shownIcon} alt="Ikon aplikasi" className="h-full w-full object-cover" /> : <ImagePlus className="h-5 w-5" />}
           <input type="file" accept="image/*" className="sr-only" onChange={(e) => void pickIcon(e.target.files?.[0])} />
         </label>
         <label className="min-w-0 flex-1 text-[11px] text-zinc-500">
@@ -163,7 +171,11 @@ function ApkFormCard({ item }: { item: WebCapture }) {
           />
         </label>
       </div>
-      <p className="text-[11px] text-zinc-500">Ketuk kotak ikon untuk memilih gambar dari galeri.</p>
+      <p className="text-[11px] text-zinc-500">
+        {presetIconUrl && !icon
+          ? 'Ikon asli APK terisi otomatis. Ketuk kotak ikon bila ingin ganti dari galeri.'
+          : 'Ketuk kotak ikon untuk memilih gambar dari galeri.'}
+      </p>
       {error && <p className="text-[12px] text-red-500">{error}</p>}
       <button
         type="button"

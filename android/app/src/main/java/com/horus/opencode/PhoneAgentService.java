@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -14,15 +15,24 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -650,6 +660,40 @@ public class PhoneAgentService extends AccessibilityService {
             case "wait": return "Menunggu layar";
             case "get_otp": return "Mengambil kode OTP dari email";
             case "type_otp": return "Mengisi kode OTP";
+            case "pinch_zoom": return "Zoom " + action.optString("mode", "in");
+            case "double_tap_xy": return "Ketuk dua kali";
+            case "long_press_xy": return "Tahan layar";
+            case "drag_drop": return "Seret dan lepas";
+            case "multi_swipe": return "Geser beruntun";
+            case "clear_text": return "Menghapus teks";
+            case "copy_text": return "Menyalin teks";
+            case "paste_text": return "Menempel teks";
+            case "get_clipboard": return "Membaca clipboard";
+            case "set_clipboard": return "Mengisi clipboard";
+            case "press_enter": return "Menekan Enter";
+            case "volume_control": return "Mengatur volume";
+            case "media_control": return "Mengontrol media";
+            case "flashlight": return "Mengatur senter";
+            case "open_settings": return "Membuka pengaturan";
+            case "quick_settings": return "Membuka panel cepat";
+            case "split_screen": return "Mode layar belah";
+            case "lock_screen": return "Mengunci layar";
+            case "take_screenshot": return "Mengambil screenshot";
+            case "device_info": return "Membaca info perangkat";
+            case "read_notifications": return "Membaca notifikasi";
+            case "dismiss_notifications": return "Membersihkan notifikasi";
+            case "set_alarm": return "Memasang alarm";
+            case "set_timer": return "Memasang timer";
+            case "send_sms_draft": return "Menyiapkan draf SMS";
+            case "dial_number": return "Membuka papan telepon";
+            case "share_text": return "Membagikan teks";
+            case "open_maps": return "Membuka Maps";
+            case "open_calendar_event": return "Menyiapkan jadwal kalender";
+            case "open_email_draft": return "Menyiapkan draf email";
+            case "find_and_tap": return "Mencari & mengetuk";
+            case "battery_status": return "Cek status baterai";
+            case "brightness_settings": return "Pengaturan kecerahan";
+            case "close_app_switcher": return "Membuka daftar app";
             default: return "Bekerja…";
         }
     }
@@ -875,15 +919,78 @@ public class PhoneAgentService extends AccessibilityService {
                 return openUrl(action.optString("url"));
             case "get_otp":
                 return getOtp(action, mine);
+            case "quick_settings":
+                return performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) ? "ok" : "gagal";
+            case "split_screen":
+                return performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) ? "ok" : "tidak didukung";
+            case "lock_screen":
+                return Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) ? "ok" : "butuh Android 9+";
+            case "take_screenshot":
+                captureScreen();
+                return "ok: screenshot diambil";
+            case "volume_control":
+                return performVolumeControl(action.optString("mode", "up"));
+            case "media_control":
+                return performMediaControl(action.optString("command", "play_pause"));
+            case "flashlight":
+                return performFlashlight(action.optBoolean("enabled", true));
+            case "open_settings":
+                return performOpenSettings(action.optString("section", "main"));
+            case "brightness_settings":
+                return performOpenSettings("display");
+            case "battery_status":
+                return getBatteryStatus();
+            case "device_info":
+                return getDeviceInfo();
+            case "set_alarm":
+                return performSetAlarm(action.optInt("hour", 7), action.optInt("minute", 0), action.optString("label", "Jarvis Alarm"));
+            case "set_timer":
+                return performSetTimer(action.optInt("seconds", 60), action.optString("label", "Jarvis Timer"));
+            case "send_sms_draft":
+                return performSmsDraft(action.optString("phone", ""), action.optString("text", ""));
+            case "dial_number":
+                return performDialNumber(action.optString("phone", ""));
+            case "share_text":
+                return performShareText(action.optString("text", ""));
+            case "open_maps":
+                return performOpenMaps(action.optString("query", ""));
+            case "open_calendar_event":
+                return performOpenCalendarEvent(action.optString("title", ""), action.optString("location", ""));
+            case "open_email_draft":
+                return performOpenEmailDraft(action.optString("to", ""), action.optString("subject", ""), action.optString("body", ""));
+            case "get_clipboard":
+                return getClipboardText();
+            case "set_clipboard":
+                return setClipboardText(action.optString("text", ""));
+            case "read_notifications":
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                sleep(650L);
+                return "ok: " + readScreen().replace('\n', ' ');
+            case "dismiss_notifications":
+                return Build.VERSION.SDK_INT >= 31 && performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                        ? "ok"
+                        : (performGlobalAction(GLOBAL_ACTION_BACK) ? "ok" : "gagal");
+            case "close_app_switcher":
+                return performGlobalAction(GLOBAL_ACTION_RECENTS) ? "ok: pilih app untuk ditutup" : "gagal";
             default:
                 break;
         }
         if (blockedNow(appRoot())) return "ditolak: app sensitif";
         if (name.equals("scroll")) return scroll(action.optString("direction", "down"));
         if (name.equals("tap_xy")) return performTapXy(action, mine);
+        if (name.equals("double_tap_xy")) return performDoubleTapXy(action, mine);
+        if (name.equals("long_press_xy")) return performLongPressXy(action, mine);
         if (name.equals("hold_xy")) return performHoldXy(action, mine);
         if (name.equals("swipe_xy")) return performSwipeXy(action, mine);
+        if (name.equals("drag_drop")) return performDragDrop(action, mine);
+        if (name.equals("multi_swipe")) return performMultiSwipe(action, mine);
+        if (name.equals("pinch_zoom")) return performPinchZoom(action, mine);
+        if (name.equals("find_and_tap")) return performFindAndTap(action.optString("query", ""), mine);
         if (name.equals("combo")) return performCombo(action, mine);
+        if (name.equals("clear_text")) return performClearText(action.optInt("id", 0));
+        if (name.equals("copy_text")) return performCopyText(action.optInt("id", 0));
+        if (name.equals("paste_text")) return performPasteText(action.optInt("id", 0));
+        if (name.equals("press_enter")) return performPressEnter(action.optInt("id", 0));
 
         AccessibilityNodeInfo node;
         synchronized (nodes) {
@@ -1365,7 +1472,13 @@ public class PhoneAgentService extends AccessibilityService {
     }
 
     private boolean swipe(float x1, float y1, float x2, float y2, long ms) {
-        if (overlay != null) overlay.showTouch((int) x1, (int) y1);
+        if (overlay != null) {
+            if (Math.hypot(x2 - x1, y2 - y1) > 25f) {
+                overlay.animateCursorSwipe((int) x1, (int) y1, (int) x2, (int) y2, ms, "Geser");
+            } else {
+                overlay.moveCursor((int) x1, (int) y1, ms >= 350L ? "Tahan" : "Ketuk");
+            }
+        }
         Path path = new Path();
         path.moveTo(x1, y1);
         path.lineTo(x2, y2);
@@ -1393,6 +1506,388 @@ public class PhoneAgentService extends AccessibilityService {
             return false;
         }
         return ok[0];
+    }
+
+    // ---------- 34+ Jarvis Extended No-Root Capabilities ----------
+
+    private String performDoubleTapXy(JSONObject action, int mine) throws InterruptedException {
+        if (mine != run) return "dihentikan";
+        float px = normX(action.optDouble("x", 500));
+        float py = normY(action.optDouble("y", 500));
+        if (overlay != null) overlay.moveCursor((int) px, (int) py, "Ketuk 2x");
+        boolean ok = swipe(px, py, px, py, 50L);
+        sleep(95L);
+        if (mine == run) ok = swipe(px, py, px, py, 50L) || ok;
+        return ok ? "ok" : "gagal";
+    }
+
+    private String performLongPressXy(JSONObject action, int mine) {
+        if (mine != run) return "dihentikan";
+        float px = normX(action.optDouble("x", 500));
+        float py = normY(action.optDouble("y", 500));
+        long ms = Math.max(550L, Math.min(2500L, action.optLong("ms", 850L)));
+        if (overlay != null) overlay.moveCursor((int) px, (int) py, "Tahan");
+        return swipe(px, py, px, py, ms) ? "ok" : "gagal";
+    }
+
+    private String performDragDrop(JSONObject action, int mine) {
+        if (mine != run) return "dihentikan";
+        float x1 = normX(action.optDouble("x1", 500));
+        float y1 = normY(action.optDouble("y1", 500));
+        float x2 = normX(action.optDouble("x2", 500));
+        float y2 = normY(action.optDouble("y2", 300));
+        long ms = Math.max(400L, Math.min(2000L, action.optLong("ms", 750L)));
+        if (overlay != null) overlay.animateCursorSwipe((int) x1, (int) y1, (int) x2, (int) y2, ms, "Seret");
+        return swipe(x1, y1, x2, y2, ms) ? "ok" : "gagal";
+    }
+
+    private String performMultiSwipe(JSONObject action, int mine) throws InterruptedException {
+        String dir = action.optString("direction", "down");
+        int count = Math.max(1, Math.min(5, action.optInt("count", 2)));
+        int okCount = 0;
+        for (int i = 0; i < count && mine == run; i++) {
+            if ("ok".equals(scroll(dir))) okCount++;
+            if (i + 1 < count) sleep(260L);
+        }
+        return okCount > 0 ? "ok (" + okCount + "/" + count + ")" : "gagal";
+    }
+
+    private String performPinchZoom(JSONObject action, int mine) {
+        if (mine != run) return "dihentikan";
+        if (Build.VERSION.SDK_INT < 24) return "butuh Android 7+";
+        boolean zoomIn = !"out".equalsIgnoreCase(action.optString("mode", "in"));
+        float cx = normX(action.optDouble("x", 500));
+        float cy = normY(action.optDouble("y", 500));
+        float offset = Math.min(cx, cy) * 0.45f;
+        if (offset < 80f) offset = 140f;
+        Path p1 = new Path();
+        Path p2 = new Path();
+        if (zoomIn) {
+            p1.moveTo(cx - 40f, cy);
+            p1.lineTo(cx - offset, cy);
+            p2.moveTo(cx + 40f, cy);
+            p2.lineTo(cx + offset, cy);
+        } else {
+            p1.moveTo(cx - offset, cy);
+            p1.lineTo(cx - 40f, cy);
+            p2.moveTo(cx + offset, cy);
+            p2.lineTo(cx + 40f, cy);
+        }
+        if (overlay != null) overlay.moveCursor((int) cx, (int) cy, zoomIn ? "Zoom +" : "Zoom -");
+        CountDownLatch done = new CountDownLatch(1);
+        final boolean[] ok = {false};
+        boolean sent = dispatchGesture(
+                new GestureDescription.Builder()
+                        .addStroke(new GestureDescription.StrokeDescription(p1, 0, 320L))
+                        .addStroke(new GestureDescription.StrokeDescription(p2, 0, 320L))
+                        .build(),
+                new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription d) { ok[0] = true; done.countDown(); }
+                    @Override public void onCancelled(GestureDescription d) { done.countDown(); }
+                }, main);
+        if (!sent) return "gagal";
+        try { done.await(1800L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok[0] ? "ok" : "gagal";
+    }
+
+    private String performFindAndTap(String query, int mine) throws InterruptedException {
+        if (query == null || query.trim().isEmpty()) return "teks pencarian kosong";
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        AccessibilityNodeInfo match = null;
+        synchronized (nodes) {
+            for (AccessibilityNodeInfo n : nodes) {
+                if (!n.refresh()) continue;
+                String t = n.getText() != null ? n.getText().toString().toLowerCase(Locale.ROOT) : "";
+                String d = n.getContentDescription() != null ? n.getContentDescription().toString().toLowerCase(Locale.ROOT) : "";
+                if (t.contains(q) || d.contains(q)) {
+                    match = n;
+                    break;
+                }
+            }
+        }
+        if (match == null) return "elemen \"" + query + "\" tidak ditemukan";
+        if (SafetyRules.isRisky(match) && !confirm(mine, "Jarvis mau menekan \"" + query + "\".\n\nLanjutkan?")) {
+            return "DITOLAK pemilik HP";
+        }
+        Rect box = new Rect();
+        match.getBoundsInScreen(box);
+        if (overlay != null) overlay.moveCursor(box.centerX(), box.centerY(), "Ketuk");
+        sleep(220L);
+        AccessibilityNodeInfo cur = match;
+        while (cur != null && !cur.isClickable()) cur = cur.getParent();
+        if (cur != null && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ok";
+        return swipe(box.centerX(), box.centerY(), box.centerX(), box.centerY(), 60L) ? "ok" : "gagal";
+    }
+
+    private AccessibilityNodeInfo nodeById(int id) {
+        synchronized (nodes) {
+            if (id >= 1 && id <= nodes.size()) {
+                AccessibilityNodeInfo n = nodes.get(id - 1);
+                if (n != null && n.refresh()) return n;
+            }
+        }
+        return null;
+    }
+
+    private String performClearText(int id) {
+        AccessibilityNodeInfo node = id > 0 ? nodeById(id) : null;
+        if (node == null) return "kolom tidak ditemukan";
+        if (node.isPassword()) return "ditolak: kolom sandi";
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) ? "ok" : "gagal";
+    }
+
+    private String performCopyText(int id) {
+        AccessibilityNodeInfo node = id > 0 ? nodeById(id) : null;
+        if (node == null || node.isPassword()) return "tidak bisa menyalin";
+        CharSequence t = node.getText() != null ? node.getText() : node.getContentDescription();
+        if (t == null || t.length() == 0) return "teks kosong";
+        return setClipboardText(t.toString());
+    }
+
+    private String performPasteText(int id) {
+        AccessibilityNodeInfo node = id > 0 ? nodeById(id) : null;
+        if (node == null) {
+            AccessibilityNodeInfo root = appRoot();
+            if (root != null) node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        }
+        if (node == null || node.isPassword()) return "tidak ada kolom tujuan";
+        return node.performAction(AccessibilityNodeInfo.ACTION_PASTE) ? "ok" : "gagal";
+    }
+
+    private String performPressEnter(int id) {
+        if (Build.VERSION.SDK_INT < 30) return "butuh Android 11+";
+        AccessibilityNodeInfo node = id > 0 ? nodeById(id) : null;
+        if (node == null) {
+            AccessibilityNodeInfo root = appRoot();
+            if (root != null) node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        }
+        if (node == null) return "kolom tidak ditemukan";
+        return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()) ? "ok" : "gagal";
+    }
+
+    private String getClipboardText() {
+        final String[] out = {""};
+        CountDownLatch latch = new CountDownLatch(1);
+        main.post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence c = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                    if (c != null) out[0] = clip(c.toString());
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(1500L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return out[0].isEmpty() ? "clipboard kosong" : "ok: " + out[0];
+    }
+
+    private String setClipboardText(String value) {
+        if (value == null || value.isEmpty()) return "teks kosong";
+        main.post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("jarvis", value));
+            } catch (Exception ignored) {}
+        });
+        return "ok";
+    }
+
+    private String performVolumeControl(String mode) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return "gagal";
+            String m = mode.toLowerCase(Locale.ROOT);
+            if ("mute".equals(m)) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI);
+            } else if ("max".equals(m)) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), AudioManager.FLAG_SHOW_UI);
+            } else if ("down".equals(m)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+            } else {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+            }
+            return "ok";
+        } catch (Exception e) {
+            return "gagal: " + e.getMessage();
+        }
+    }
+
+    private String performMediaControl(String cmd) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return "gagal";
+            int code = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            if ("next".equalsIgnoreCase(cmd)) code = KeyEvent.KEYCODE_MEDIA_NEXT;
+            else if ("previous".equalsIgnoreCase(cmd) || "prev".equalsIgnoreCase(cmd)) code = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+            else if ("stop".equalsIgnoreCase(cmd)) code = KeyEvent.KEYCODE_MEDIA_STOP;
+            long now = SystemClock.uptimeMillis();
+            am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0));
+            am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0));
+            return "ok";
+        } catch (Exception e) {
+            return "gagal";
+        }
+    }
+
+    private String performFlashlight(boolean enabled) {
+        if (Build.VERSION.SDK_INT < 23) return "butuh Android 6+";
+        try {
+            CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            if (cm == null) return "gagal";
+            for (String id : cm.getCameraIdList()) {
+                Boolean hasFlash = cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (Boolean.TRUE.equals(hasFlash)) {
+                    cm.setTorchMode(id, enabled);
+                    return enabled ? "ok: senter nyala" : "ok: senter mati";
+                }
+            }
+            return "senter tidak tersedia";
+        } catch (Exception e) {
+            return "gagal: " + e.getMessage();
+        }
+    }
+
+    private String performOpenSettings(String section) {
+        String action = Settings.ACTION_SETTINGS;
+        switch (section.toLowerCase(Locale.ROOT)) {
+            case "wifi": action = Settings.ACTION_WIFI_SETTINGS; break;
+            case "bluetooth": action = Settings.ACTION_BLUETOOTH_SETTINGS; break;
+            case "display": case "brightness": action = Settings.ACTION_DISPLAY_SETTINGS; break;
+            case "sound": case "audio": action = Settings.ACTION_SOUND_SETTINGS; break;
+            case "apps": action = Settings.ACTION_APPLICATION_SETTINGS; break;
+            case "battery": action = Settings.ACTION_BATTERY_SAVER_SETTINGS; break;
+            case "location": action = Settings.ACTION_LOCATION_SOURCE_SETTINGS; break;
+        }
+        try {
+            startActivity(new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "ok";
+        } catch (Exception e) {
+            return "gagal membuka pengaturan";
+        }
+    }
+
+    private String getBatteryStatus() {
+        Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (bat == null) return "tidak terbaca";
+        int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+        int pct = scale > 0 ? Math.round(level * 100f / scale) : level;
+        return "ok: baterai " + pct + "%" + (charging ? " (mengisi)" : "");
+    }
+
+    private String getDeviceInfo() {
+        return "ok: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), " + getBatteryStatus().replace("ok: ", "");
+    }
+
+    private String performSetAlarm(int hour, int minute, String label) {
+        try {
+            Intent i = new Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, Math.max(0, Math.min(23, hour)))
+                    .putExtra(AlarmClock.EXTRA_MINUTES, Math.max(0, Math.min(59, minute)))
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: alarm " + String.format(Locale.ROOT, "%02d:%02d", hour, minute);
+        } catch (Exception e) {
+            return "gagal pasang alarm";
+        }
+    }
+
+    private String performSetTimer(int seconds, String label) {
+        try {
+            Intent i = new Intent(AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(AlarmClock.EXTRA_LENGTH, Math.max(1, Math.min(86400, seconds)))
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: timer " + seconds + " detik";
+        } catch (Exception e) {
+            return "gagal pasang timer";
+        }
+    }
+
+    private String performSmsDraft(String phone, String text) {
+        try {
+            String clean = phone.replaceAll("[^0-9+]", "");
+            Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + clean))
+                    .putExtra("sms_body", text)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: draf SMS siap";
+        } catch (Exception e) {
+            return "gagal membuka SMS";
+        }
+    }
+
+    private String performDialNumber(String phone) {
+        try {
+            String clean = phone.replaceAll("[^0-9+*#]", "");
+            Intent i = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + clean))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: papan telepon terbuka";
+        } catch (Exception e) {
+            return "gagal membuka telepon";
+        }
+    }
+
+    private String performShareText(String text) {
+        if (text == null || text.trim().isEmpty()) return "teks kosong";
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            Intent chooser = Intent.createChooser(i, "Bagikan via Jarvis").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(chooser);
+            return "ok";
+        } catch (Exception e) {
+            return "gagal membagikan";
+        }
+    }
+
+    private String performOpenMaps(String query) {
+        try {
+            Uri uri = Uri.parse("geo:0,0?q=" + Uri.encode(query == null ? "" : query));
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "ok";
+        } catch (Exception e) {
+            return "gagal membuka Maps";
+        }
+    }
+
+    private String performOpenCalendarEvent(String title, String location) {
+        try {
+            Intent i = new Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.Events.TITLE, title)
+                    .putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: formulir jadwal terbuka";
+        } catch (Exception e) {
+            return "gagal membuka kalender";
+        }
+    }
+
+    private String performOpenEmailDraft(String to, String subject, String body) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(to == null ? "" : to)))
+                    .putExtra(Intent.EXTRA_SUBJECT, subject)
+                    .putExtra(Intent.EXTRA_TEXT, body)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok: draf email siap";
+        } catch (Exception e) {
+            return "gagal membuka email";
+        }
     }
 
     // ---------- screenshot ----------
@@ -1446,6 +1941,162 @@ public class PhoneAgentService extends AccessibilityService {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    static final class UiInspectionResult {
+        final byte[] pngBytes;
+        final int width;
+        final int height;
+        final String activePackage;
+        final String uiTree;
+        final String error;
+
+        UiInspectionResult(byte[] pngBytes, int width, int height, String activePackage, String uiTree, String error) {
+            this.pngBytes = pngBytes;
+            this.width = width;
+            this.height = height;
+            this.activePackage = activePackage;
+            this.uiTree = uiTree;
+            this.error = error;
+        }
+    }
+
+    private void collectUiBoundsTree(AccessibilityNodeInfo node, StringBuilder out, int depth, int[] count) {
+        if (node == null || depth > 24 || count[0] >= 110 || out.length() >= 7500) return;
+        try {
+            if (node.isVisibleToUser()) {
+                Rect r = new Rect();
+                node.getBoundsInScreen(r);
+                String text = node.isPassword() ? "(password)" : (node.getText() != null ? node.getText().toString().replace('\n', ' ').trim() : "");
+                String desc = node.getContentDescription() != null ? node.getContentDescription().toString().replace('\n', ' ').trim() : "";
+                String id = node.getViewIdResourceName();
+                String shortId = id != null ? (id.indexOf('/') >= 0 ? id.substring(id.indexOf('/') + 1) : id) : "";
+                String cls = String.valueOf(node.getClassName());
+                int dot = cls.lastIndexOf('.');
+                String shortCls = dot >= 0 ? cls.substring(dot + 1) : cls;
+                boolean interesting = !text.isEmpty() || !desc.isEmpty() || !shortId.isEmpty() || node.isClickable() || node.isScrollable() || node.isEditable();
+                if (interesting && r.width() > 0 && r.height() > 0) {
+                    count[0]++;
+                    out.append("  ".repeat(Math.min(depth, 6)))
+                            .append(shortCls)
+                            .append(" [").append(r.left).append(',').append(r.top).append(' ').append(r.width()).append('x').append(r.height()).append(']');
+                    if (!shortId.isEmpty()) out.append(" id=").append(shortId);
+                    if (!text.isEmpty()) out.append(" text=\"").append(text.length() > 64 ? text.substring(0, 64) + "…" : text).append('"');
+                    if (!desc.isEmpty() && !desc.equals(text)) out.append(" desc=\"").append(desc.length() > 64 ? desc.substring(0, 64) + "…" : desc).append('"');
+                    if (node.isClickable()) out.append(" [click]");
+                    if (node.isScrollable()) out.append(" [scroll]");
+                    out.append('\n');
+                }
+            }
+            int childCount = node.getChildCount();
+            for (int i = 0; i < childCount && count[0] < 110 && out.length() < 7500; i++) {
+                collectUiBoundsTree(node.getChild(i), out, depth + 1, count);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    UiInspectionResult inspectAppUiSync(String targetPackage) {
+        try {
+            if (targetPackage != null && !targetPackage.trim().isEmpty()) {
+                String cleanPkg = targetPackage.trim();
+                AccessibilityNodeInfo curRoot = appRoot();
+                String curPkg = curRoot != null && curRoot.getPackageName() != null ? curRoot.getPackageName().toString() : "";
+                if (!cleanPkg.equals(curPkg)) {
+                    Intent launch = getPackageManager().getLaunchIntentForPackage(cleanPkg);
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        startActivity(launch);
+                        sleep(1800L);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        AccessibilityNodeInfo root = appRoot();
+        String pkg = root != null && root.getPackageName() != null ? root.getPackageName().toString() : activePackage;
+        if (root != null && blockedNow(root)) {
+            return new UiInspectionResult(null, 0, 0, pkg, "", "Aplikasi sensitif dilindungi dan tidak dapat diambil screenshot otomatis.");
+        }
+
+        StringBuilder tree = new StringBuilder();
+        if (root != null) {
+            Rect screenBounds = new Rect();
+            root.getBoundsInScreen(screenBounds);
+            tree.append("ACTIVE_APP: ").append(appLabel(pkg)).append(" (").append(pkg).append(") ")
+                .append(screenBounds.width()).append("x").append(screenBounds.height()).append('\n');
+            collectUiBoundsTree(root, tree, 0, new int[]{0});
+        }
+
+        if (Build.VERSION.SDK_INT < 30) {
+            return new UiInspectionResult(null, 0, 0, pkg, tree.toString(), "Screenshot butuh Android 11+");
+        }
+
+        CountDownLatch latch = new CountDownLatch(1);
+        final byte[][] outBytes = {null};
+        final int[] outDims = {0, 0};
+        final String[] outErr = {null};
+        final boolean wasOverlayHidden = overlay != null && appInForeground;
+
+        main.post(() -> {
+            if (overlay != null) overlay.setHidden(true);
+            main.postDelayed(() -> {
+                try {
+                    takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(ScreenshotResult result) {
+                            try {
+                                Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
+                                Bitmap soft = hardware == null ? null : hardware.copy(Bitmap.Config.ARGB_8888, false);
+                                if (soft != null) {
+                                    int w = soft.getWidth();
+                                    int h = soft.getHeight();
+                                    int maxDim = Math.max(w, h);
+                                    float scale = maxDim > 1080 ? 1080f / maxDim : 1f;
+                                    int tw = Math.max(120, Math.round(w * scale));
+                                    int th = Math.max(120, Math.round(h * scale));
+                                    Bitmap scaled = Bitmap.createScaledBitmap(soft, tw, th, true);
+                                    soft.recycle();
+                                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                    scaled.compress(Bitmap.CompressFormat.PNG, 92, baos);
+                                    scaled.recycle();
+                                    outBytes[0] = baos.toByteArray();
+                                    outDims[0] = tw;
+                                    outDims[1] = th;
+                                }
+                            } catch (Exception e) {
+                                outErr[0] = e.getMessage();
+                            } finally {
+                                try {
+                                    result.getHardwareBuffer().close();
+                                } catch (Exception ignored) {
+                                }
+                                if (!wasOverlayHidden && !appInForeground && overlay != null) overlay.setHidden(false);
+                                latch.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(int errorCode) {
+                            outErr[0] = "Screenshot gagal (kode " + errorCode + ")";
+                            if (!wasOverlayHidden && !appInForeground && overlay != null) overlay.setHidden(false);
+                            latch.countDown();
+                        }
+                    });
+                } catch (Exception e) {
+                    outErr[0] = e.getMessage();
+                    latch.countDown();
+                }
+            }, 120L);
+        });
+
+        try {
+            latch.await(4500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+
+        return new UiInspectionResult(outBytes[0], outDims[0], outDims[1], pkg, tree.toString(), outErr[0]);
     }
 
     // ---------- jaringan ----------

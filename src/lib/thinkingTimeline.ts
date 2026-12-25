@@ -730,10 +730,25 @@ function describeToolNode(
       label: isError
         ? `Gagal menarik ${pkg}`
         : running
-          ? `Menarik & membongkar APK ${pkg}`
-          : `APK ${pkg} siap di-clone`,
+          ? `Menarik & membongkar UI APK ${pkg}`
+          : `UI & aset APK ${pkg} siap di-clone`,
       detail: pkg,
       fileName: `${pkg}.apk`,
+      outputPreview,
+      expandable: Boolean(outputPreview),
+    };
+  }
+
+  if (name.includes('device_inspect_app_ui')) {
+    const pkg = typeof input.packageName === 'string' && input.packageName ? input.packageName : 'aplikasi';
+    return {
+      phase: isError ? 'Error' : running ? 'Inspect UI' : 'Layar Dibaca',
+      label: isError
+        ? `Gagal menangkap layar ${pkg}`
+        : running
+          ? `Menangkap tampilan & layout ${pkg} di HP`
+          : `Tampilan layar ${pkg} siap ditiru`,
+      detail: pkg,
       outputPreview,
       expandable: Boolean(outputPreview),
     };

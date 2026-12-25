@@ -1204,6 +1204,27 @@ export interface DecodedApkManifest {
   rawStrings: string[];
 }
 
+export interface AndroidResourceEntry {
+  id: number;
+  idHex: string;
+  type: string;
+  name: string;
+  value?: string;
+  colorHex?: string;
+  dimen?: string;
+  styleParent?: string;
+  styleAttrs?: Record<string, string>;
+}
+
+export interface AndroidResourceIndex {
+  packageName: string;
+  byId: Map<number, AndroidResourceEntry>;
+  colors: Array<{ name: string; hex: string }>;
+  strings: Array<{ name: string; value: string }>;
+  dimens: Array<{ name: string; value: string }>;
+  styles: Array<{ name: string; attrs: Record<string, string> }>;
+}
+
 function readU8Len(buf: Buffer, offset: number): { len: number; bytes: number } {
   const b0 = buf[offset] ?? 0;
   if ((b0 & 0x80) !== 0) {
@@ -1222,8 +1243,370 @@ function readU16Len(buf: Buffer, offset: number): { len: number; bytes: number }
   return { len: v0, bytes: 2 };
 }
 
-function decodeAndroidBinaryXml(buf: Buffer): DecodedApkManifest {
-  const result: DecodedApkManifest = {
+function readStringPoolChunk(buf: Buffer, pos: number, limitEnd?: number): string[] {
+  const strings: string[] = [];
+  if (pos + 28 > buf.length) return strings;
+  const chunkType = buf.readUInt16LE(pos);
+  if (chunkType !== 0x0001) return strings;
+  const headerSize = buf.readUInt16LE(pos + 2);
+  const chunkSize = buf.readUInt32LE(pos + 4);
+  const chunkEnd = Math.min(pos + chunkSize, limitEnd ?? buf.length, buf.length);
+  const stringCount = buf.readUInt32LE(pos + 8);
+  const flags = buf.readUInt32LE(pos + 16);
+  const stringsStart = buf.readUInt32LE(pos + 20);
+  const isUtf8 = (flags & 0x100) !== 0;
+  const offsetsBase = pos + (headerSize || 28);
+  const dataBase = pos + stringsStart;
+
+  for (let i = 0; i < stringCount && offsetsBase + i * 4 + 4 <= chunkEnd; i += 1) {
+    const strOff = buf.readUInt32LE(offsetsBase + i * 4);
+    const absStr = dataBase + strOff;
+    if (absStr >= chunkEnd) {
+      strings.push('');
+      continue;
+    }
+    try {
+      if (isUtf8) {
+        const c1 = readU8Len(buf, absStr);
+        const b1 = readU8Len(buf, absStr + c1.bytes);
+        const start = absStr + c1.bytes + b1.bytes;
+        const end = Math.min(start + b1.len, chunkEnd);
+        strings.push(buf.subarray(start, end).toString('utf8'));
+      } else {
+        const u16 = readU16Len(buf, absStr);
+        const start = absStr + u16.bytes;
+        const end = Math.min(start + u16.len * 2, chunkEnd);
+        strings.push(buf.subarray(start, end).toString('utf16le'));
+      }
+    } catch {
+      strings.push('');
+    }
+  }
+  return strings;
+}
+
+function decodeComplexFloat(raw: number): number {
+  const mantissa = raw >> 8;
+  const radix = (raw >> 4) & 0x3;
+  const shifts = [1, 1 / 128, 1 / 32768, 1 / 8388608];
+  return mantissa * (shifts[radix] || 1);
+}
+
+function formatAndroidDimension(raw: number): string {
+  const units = ['px', 'dp', 'sp', 'pt', 'in', 'mm'];
+  const unit = units[raw & 0xf] || 'dp';
+  const val = decodeComplexFloat(raw);
+  const rounded = Math.abs(val - Math.round(val)) < 0.01 ? String(Math.round(val)) : val.toFixed(1);
+  return `${rounded}${unit}`;
+}
+
+function formatAndroidFraction(raw: number): string {
+  const unit = (raw & 0xf) === 1 ? '%p' : '%';
+  const val = decodeComplexFloat(raw) * 100;
+  return `${val.toFixed(1).replace(/\.0$/, '')}${unit}`;
+}
+
+function formatAndroidColor(valType: number, rawUint: number): string {
+  let a = 255;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (valType === 0x1e || valType === 0x1f) {
+    a = valType === 0x1f ? 255 : ((rawUint >> 12) & 0xf) * 17;
+    r = ((rawUint >> 8) & 0xf) * 17;
+    g = ((rawUint >> 4) & 0xf) * 17;
+    b = (rawUint & 0xf) * 17;
+  } else {
+    a = valType === 0x1d ? 255 : (rawUint >>> 24) & 0xff;
+    r = (rawUint >>> 16) & 0xff;
+    g = (rawUint >>> 8) & 0xff;
+    b = rawUint & 0xff;
+  }
+  const hexRgb = `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  if (a === 255) return hexRgb;
+  const alphaHex = a.toString(16).padStart(2, '0').toUpperCase();
+  return `#${alphaHex}${hexRgb.slice(1)}`;
+}
+
+function decodeResourceValue(
+  valType: number,
+  valDataSigned: number,
+  globalStrings: string[],
+  resIndex?: AndroidResourceIndex,
+  depth = 0,
+): { text: string; colorHex?: string; dimen?: string } {
+  const rawUint = valDataSigned >>> 0;
+  if (valType === 0x03) {
+    const str = rawUint < globalStrings.length ? globalStrings[rawUint] : '';
+    return { text: str };
+  }
+  if (valType >= 0x1c && valType <= 0x1f) {
+    const hex = formatAndroidColor(valType, rawUint);
+    return { text: hex, colorHex: hex };
+  }
+  if (valType === 0x05) {
+    const d = formatAndroidDimension(valDataSigned);
+    return { text: d, dimen: d };
+  }
+  if (valType === 0x06) {
+    return { text: formatAndroidFraction(valDataSigned) };
+  }
+  if (valType === 0x10) {
+    return { text: String(valDataSigned) };
+  }
+  if (valType === 0x11) {
+    return { text: `0x${rawUint.toString(16)}` };
+  }
+  if (valType === 0x12) {
+    return { text: valDataSigned !== 0 ? 'true' : 'false' };
+  }
+  if (valType === 0x01 || valType === 0x02) {
+    const prefix = valType === 0x02 ? '?' : '@';
+    if (resIndex && depth < 3) {
+      const hit = resIndex.byId.get(rawUint);
+      if (hit) {
+        const refName = `${prefix}${hit.type}/${hit.name}`;
+        if (hit.colorHex) return { text: `${refName} (${hit.colorHex})`, colorHex: hit.colorHex };
+        if (hit.dimen) return { text: `${refName} (${hit.dimen})`, dimen: hit.dimen };
+        if (hit.value && !hit.value.startsWith('@res/')) {
+          return { text: `${refName} (${hit.value.slice(0, 80)})` };
+        }
+        return { text: refName };
+      }
+    }
+    return { text: `${prefix}res/0x${rawUint.toString(16)}` };
+  }
+  if (valType === 0x04) {
+    const fbuf = Buffer.allocUnsafe(4);
+    fbuf.writeInt32LE(valDataSigned, 0);
+    return { text: String(Number(fbuf.readFloatLE(0).toFixed(3))) };
+  }
+  return { text: rawUint ? `0x${rawUint.toString(16)}` : '' };
+}
+
+function parseAndroidResourceTable(buf: Buffer): AndroidResourceIndex | undefined {
+  if (buf.length < 16 || buf.readUInt16LE(0) !== 0x0002) return undefined;
+
+  const index: AndroidResourceIndex = {
+    packageName: '',
+    byId: new Map(),
+    colors: [],
+    strings: [],
+    dimens: [],
+    styles: [],
+  };
+
+  let globalStrings: string[] = [];
+  const headerSize = buf.readUInt16LE(2) || 12;
+  let pos = headerSize;
+
+  while (pos + 8 <= buf.length) {
+    const chunkType = buf.readUInt16LE(pos);
+    const subHeaderSize = buf.readUInt16LE(pos + 2);
+    const chunkSize = buf.readUInt32LE(pos + 4);
+    if (chunkSize < 8 || pos + chunkSize > buf.length) break;
+
+    if (chunkType === 0x0001) {
+      globalStrings = readStringPoolChunk(buf, pos, pos + chunkSize);
+    } else if (chunkType === 0x0200 && pos + 284 <= buf.length) {
+      const pkgId = buf.readUInt32LE(pos + 8) & 0xff;
+      const pkgNameRaw = buf.subarray(pos + 12, pos + 268).toString('utf16le').replace(/\0.*$/, '');
+      if (pkgNameRaw && !index.packageName) index.packageName = pkgNameRaw;
+
+      const typeStringsOff = buf.readUInt32LE(pos + 268);
+      const keyStringsOff = buf.readUInt32LE(pos + 276);
+      const typeStrings = typeStringsOff > 0 ? readStringPoolChunk(buf, pos + typeStringsOff, pos + chunkSize) : [];
+      const keyStrings = keyStringsOff > 0 ? readStringPoolChunk(buf, pos + keyStringsOff, pos + chunkSize) : [];
+
+      let subPos = pos + (subHeaderSize || 284);
+      const pkgEnd = pos + chunkSize;
+
+      while (subPos + 8 <= pkgEnd) {
+        const sType = buf.readUInt16LE(subPos);
+        const sHeaderSize = buf.readUInt16LE(subPos + 2);
+        const sSize = buf.readUInt32LE(subPos + 4);
+        if (sSize < 8 || subPos + sSize > pkgEnd) break;
+
+        if (sType === 0x0201 && subPos + 20 <= pkgEnd) {
+          const typeId = buf[subPos + 8];
+          const entryCount = buf.readUInt32LE(subPos + 12);
+          const entriesStart = buf.readUInt32LE(subPos + 16);
+          const typeName = typeStrings[typeId - 1] || `type${typeId}`;
+          const offsetsBase = subPos + sHeaderSize;
+          const entriesBase = subPos + entriesStart;
+          const typeEnd = subPos + sSize;
+
+          for (let i = 0; i < entryCount && offsetsBase + i * 4 + 4 <= typeEnd; i += 1) {
+            const entryOff = buf.readUInt32LE(offsetsBase + i * 4);
+            if (entryOff === 0xffffffff) continue;
+            const entryAbs = entriesBase + entryOff;
+            if (entryAbs + 8 > typeEnd) continue;
+
+            const entryFlags = buf.readUInt16LE(entryAbs + 2);
+            const keyIdx = buf.readInt32LE(entryAbs + 4);
+            const resName = (keyIdx >= 0 && keyIdx < keyStrings.length ? keyStrings[keyIdx] : '') || `res_${i}`;
+            const resId = (((pkgId & 0xff) << 24) | ((typeId & 0xff) << 16) | (i & 0xffff)) >>> 0;
+
+            if ((entryFlags & 0x0001) === 0) {
+              if (entryAbs + 16 > typeEnd) continue;
+              const valType = buf[entryAbs + 11];
+              const valData = buf.readInt32LE(entryAbs + 12);
+              const decoded = decodeResourceValue(valType, valData, globalStrings);
+
+              const existing = index.byId.get(resId);
+              if (!existing || (!existing.value && decoded.text) || (!existing.colorHex && decoded.colorHex)) {
+                index.byId.set(resId, {
+                  id: resId,
+                  idHex: `0x${resId.toString(16)}`,
+                  type: typeName,
+                  name: resName,
+                  value: decoded.text,
+                  colorHex: decoded.colorHex,
+                  dimen: decoded.dimen,
+                });
+              }
+            } else {
+              // Complex / Style / Array bag entry
+              if (entryAbs + 16 > typeEnd) continue;
+              const parentIdent = buf.readUInt32LE(entryAbs + 8);
+              const mapCount = Math.min(buf.readUInt32LE(entryAbs + 12), 40);
+              const attrs: Record<string, string> = {};
+              for (let m = 0; m < mapCount; m += 1) {
+                const mapAbs = entryAbs + 16 + m * 12;
+                if (mapAbs + 12 > typeEnd) break;
+                const attrIdent = buf.readUInt32LE(mapAbs);
+                const mValType = buf[mapAbs + 7];
+                const mValData = buf.readInt32LE(mapAbs + 8);
+                const decoded = decodeResourceValue(mValType, mValData, globalStrings);
+                if (decoded.text) {
+                  attrs[`0x${attrIdent.toString(16)}`] = decoded.text;
+                }
+              }
+              if (!index.byId.has(resId)) {
+                index.byId.set(resId, {
+                  id: resId,
+                  idHex: `0x${resId.toString(16)}`,
+                  type: typeName,
+                  name: resName,
+                  styleParent: parentIdent ? `0x${parentIdent.toString(16)}` : undefined,
+                  styleAttrs: attrs,
+                });
+              }
+            }
+          }
+        }
+
+        subPos += sSize;
+      }
+    }
+
+    pos += chunkSize;
+  }
+
+  // Resolve references across color/dimen/style maps & build curated lists
+  const colorSeen = new Set<string>();
+  const stringSeen = new Set<string>();
+  const dimenSeen = new Set<string>();
+
+  for (const entry of index.byId.values()) {
+    if (entry.colorHex && !colorSeen.has(entry.name)) {
+      colorSeen.add(entry.name);
+      index.colors.push({ name: entry.name, hex: entry.colorHex });
+    } else if (entry.type === 'string' && entry.value && !entry.value.startsWith('@res/') && !stringSeen.has(entry.name)) {
+      stringSeen.add(entry.name);
+      index.strings.push({ name: entry.name, value: entry.value });
+    } else if (entry.type === 'dimen' && entry.dimen && !dimenSeen.has(entry.name)) {
+      dimenSeen.add(entry.name);
+      index.dimens.push({ name: entry.name, value: entry.dimen });
+    } else if (entry.type === 'style' && entry.styleAttrs && Object.keys(entry.styleAttrs).length > 0) {
+      const resolvedAttrs: Record<string, string> = {};
+      for (const [k, v] of Object.entries(entry.styleAttrs)) {
+        const attrNum = Number.parseInt(k, 16);
+        const attrEntry = Number.isFinite(attrNum) ? index.byId.get(attrNum) : undefined;
+        const attrLabel = attrEntry ? attrEntry.name : WELL_KNOWN_ANDROID_ATTRS.get(attrNum) || k;
+        let resolvedVal = v;
+        if (v.startsWith('@res/0x')) {
+          const refNum = Number.parseInt(v.slice(5), 16);
+          const refEntry = Number.isFinite(refNum) ? index.byId.get(refNum) : undefined;
+          if (refEntry) {
+            resolvedVal = refEntry.colorHex
+              ? `@${refEntry.type}/${refEntry.name} (${refEntry.colorHex})`
+              : refEntry.value
+                ? `@${refEntry.type}/${refEntry.name} (${refEntry.value.slice(0, 60)})`
+                : `@${refEntry.type}/${refEntry.name}`;
+          }
+        }
+        resolvedAttrs[attrLabel] = resolvedVal;
+      }
+      if (index.styles.length < 40) {
+        index.styles.push({ name: entry.name, attrs: resolvedAttrs });
+      }
+    }
+  }
+
+  return index;
+}
+
+const WELL_KNOWN_ANDROID_ATTRS = new Map<number, string>([
+  [0x01010002, 'icon'],
+  [0x01010003, 'name'],
+  [0x0101000e, 'enabled'],
+  [0x01010030, 'colorForeground'],
+  [0x01010031, 'colorBackground'],
+  [0x01010036, 'textColorPrimary'],
+  [0x01010038, 'textColorSecondary'],
+  [0x01010054, 'windowBackground'],
+  [0x01010095, 'textSize'],
+  [0x01010096, 'typeface'],
+  [0x01010097, 'textStyle'],
+  [0x01010098, 'textColor'],
+  [0x010100af, 'gravity'],
+  [0x010100c4, 'orientation'],
+  [0x010100d0, 'id'],
+  [0x010100d4, 'background'],
+  [0x010100d5, 'padding'],
+  [0x010100d6, 'paddingLeft'],
+  [0x010100d7, 'paddingTop'],
+  [0x010100d8, 'paddingRight'],
+  [0x010100d9, 'paddingBottom'],
+  [0x010100f4, 'layout_width'],
+  [0x010100f5, 'layout_height'],
+  [0x010100f6, 'layout_margin'],
+  [0x01010119, 'src'],
+  [0x0101014f, 'text'],
+  [0x01010150, 'hint'],
+  [0x01010155, 'width'],
+  [0x01010159, 'height'],
+  [0x010101a5, 'color'],
+  [0x010101a8, 'radius'],
+  [0x0101031e, 'windowLightStatusBar'],
+  [0x01010405, 'pathData'],
+  [0x01010406, 'strokeColor'],
+  [0x01010407, 'strokeWidth'],
+  [0x01010408, 'fillColor'],
+  [0x01010409, 'fillAlpha'],
+  [0x01010433, 'colorPrimary'],
+  [0x01010434, 'colorPrimaryDark'],
+  [0x01010435, 'colorAccent'],
+  [0x01010451, 'statusBarColor'],
+  [0x01010452, 'navigationBarColor'],
+  [0x010104e0, 'viewportWidth'],
+  [0x010104e1, 'viewportHeight'],
+]);
+
+function escapeXmlAttr(v: string): string {
+  return v
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function decompileAndroidBinaryXml(
+  buf: Buffer,
+  resIndex?: AndroidResourceIndex,
+): { xmlText: string; manifest: DecodedApkManifest; hexColors: string[] } {
+  const manifest: DecodedApkManifest = {
     packageName: '',
     versionName: '',
     versionCode: '',
@@ -1237,14 +1620,21 @@ function decodeAndroidBinaryXml(buf: Buffer): DecodedApkManifest {
     providers: [],
     rawStrings: [],
   };
+  const hexColors = new Set<string>();
 
   if (buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) {
-    result.rawStrings = extractPrintableStrings(buf, 4, 80);
-    return result;
+    const fallbackText = looksLikeUtf8Text(buf) ? buf.toString('utf8') : '';
+    manifest.rawStrings = extractPrintableStrings(buf, 4, 80);
+    return { xmlText: fallbackText, manifest, hexColors: [] };
   }
 
-  const strings: string[] = [];
+  let strings: string[] = [];
+  let resourceIds: number[] = [];
+  const nsPrefixMap = new Map<string, string>();
+  const xmlLines: string[] = ['<?xml version="1.0" encoding="utf-8"?>'];
+  const openTags: string[] = [];
   let pos = buf.readUInt16LE(2) || 8;
+  let declaredRootNs = false;
 
   while (pos + 8 <= buf.length) {
     const chunkType = buf.readUInt16LE(pos);
@@ -1253,114 +1643,223 @@ function decodeAndroidBinaryXml(buf: Buffer): DecodedApkManifest {
     if (chunkSize < 8 || pos + chunkSize > buf.length) break;
 
     if (chunkType === 0x0001 && pos + 28 <= buf.length) {
-      // RES_STRING_POOL_TYPE
-      const stringCount = buf.readUInt32LE(pos + 8);
-      const flags = buf.readUInt32LE(pos + 16);
-      const stringsStart = buf.readUInt32LE(pos + 20);
-      const isUtf8 = (flags & 0x100) !== 0;
-      const offsetsBase = pos + (headerSize || 28);
-      const dataBase = pos + stringsStart;
-
-      for (let i = 0; i < stringCount && offsetsBase + i * 4 + 4 <= buf.length; i += 1) {
-        const strOff = buf.readUInt32LE(offsetsBase + i * 4);
-        const absStr = dataBase + strOff;
-        if (absStr >= pos + chunkSize) {
-          strings.push('');
-          continue;
-        }
-        try {
-          if (isUtf8) {
-            const c1 = readU8Len(buf, absStr);
-            const b1 = readU8Len(buf, absStr + c1.bytes);
-            const start = absStr + c1.bytes + b1.bytes;
-            const end = Math.min(start + b1.len, pos + chunkSize);
-            strings.push(buf.subarray(start, end).toString('utf8'));
-          } else {
-            const u16 = readU16Len(buf, absStr);
-            const start = absStr + u16.bytes;
-            const end = Math.min(start + u16.len * 2, pos + chunkSize);
-            strings.push(buf.subarray(start, end).toString('utf16le'));
-          }
-        } catch {
-          strings.push('');
-        }
+      strings = readStringPoolChunk(buf, pos, pos + chunkSize);
+      manifest.rawStrings = strings.filter(Boolean).slice(0, 120);
+    } else if (chunkType === 0x0180) {
+      // RES_XML_RESOURCE_MAP_TYPE
+      const count = Math.floor((chunkSize - (headerSize || 8)) / 4);
+      resourceIds = [];
+      for (let i = 0; i < count; i += 1) {
+        resourceIds.push(buf.readUInt32LE(pos + (headerSize || 8) + i * 4));
       }
-      result.rawStrings = strings.filter(Boolean).slice(0, 120);
+    } else if (chunkType === 0x0100 && pos + 24 <= buf.length) {
+      // RES_XML_START_NAMESPACE_TYPE
+      const prefixIdx = buf.readInt32LE(pos + 16);
+      const uriIdx = buf.readInt32LE(pos + 20);
+      const prefix = prefixIdx >= 0 && prefixIdx < strings.length ? strings[prefixIdx] : 'android';
+      const uri = uriIdx >= 0 && uriIdx < strings.length ? strings[uriIdx] : '';
+      if (uri) nsPrefixMap.set(uri, prefix || 'android');
     } else if (chunkType === 0x0102 && pos + 36 <= buf.length) {
       // RES_XML_START_ELEMENT_TYPE
+      const nsIdx = buf.readInt32LE(pos + 16);
       const nameIdx = buf.readInt32LE(pos + 20);
       const attrStart = buf.readUInt16LE(pos + 24);
       const attrSize = buf.readUInt16LE(pos + 26) || 20;
       const attrCount = buf.readUInt16LE(pos + 28);
-      const tagName = (nameIdx >= 0 && nameIdx < strings.length ? strings[nameIdx] : '') || '';
-      const attrs: Record<string, string> = {};
-      const attrBase = pos + 16 + attrStart;
+      const rawTag = (nameIdx >= 0 && nameIdx < strings.length ? strings[nameIdx] : '') || 'node';
+      const tagNs = nsIdx >= 0 && nsIdx < strings.length ? nsPrefixMap.get(strings[nsIdx]) : '';
+      const tagName = tagNs ? `${tagNs}:${rawTag}` : rawTag;
 
+      const attrs: Record<string, string> = {};
+      const attrStrings: string[] = [];
+      if (!declaredRootNs && nsPrefixMap.size > 0) {
+        declaredRootNs = true;
+        for (const [uri, pfx] of nsPrefixMap.entries()) {
+          attrStrings.push(`xmlns:${pfx}="${escapeXmlAttr(uri)}"`);
+        }
+      }
+
+      const attrBase = pos + 16 + attrStart;
       for (let a = 0; a < attrCount; a += 1) {
         const off = attrBase + a * attrSize;
         if (off + 20 > pos + chunkSize) break;
+        const attrNsIdx = buf.readInt32LE(off);
         const attrNameIdx = buf.readInt32LE(off + 4);
         const rawValIdx = buf.readInt32LE(off + 8);
         const valType = buf[off + 15] || 0;
         const valData = buf.readInt32LE(off + 16);
-        const attrName = (attrNameIdx >= 0 && attrNameIdx < strings.length ? strings[attrNameIdx] : '') || '';
+
+        let attrName = (attrNameIdx >= 0 && attrNameIdx < strings.length ? strings[attrNameIdx] : '') || '';
+        if (!attrName && attrNameIdx >= 0 && attrNameIdx < resourceIds.length) {
+          const rid = resourceIds[attrNameIdx];
+          attrName = WELL_KNOWN_ANDROID_ATTRS.get(rid) || resIndex?.byId.get(rid)?.name || `attr_${rid.toString(16)}`;
+        }
         if (!attrName) continue;
 
-        let valStr = '';
-        if (rawValIdx >= 0 && rawValIdx < strings.length) {
-          valStr = strings[rawValIdx];
-        } else if (valType === 0x03 && valData >= 0 && valData < strings.length) {
-          valStr = strings[valData];
-        } else if (valType === 0x10) {
-          valStr = String(valData);
-        } else if (valType === 0x11) {
-          valStr = `0x${(valData >>> 0).toString(16)}`;
-        } else if (valType === 0x12) {
-          valStr = valData !== 0 ? 'true' : 'false';
-        } else if (valType === 0x01) {
-          valStr = `@res/0x${(valData >>> 0).toString(16)}`;
+        let prefix = '';
+        if (attrNsIdx >= 0 && attrNsIdx < strings.length) {
+          const nsUri = strings[attrNsIdx];
+          prefix = nsPrefixMap.get(nsUri) || (nsUri.includes('schemas.android.com/apk/res/android') ? 'android' : 'app');
         }
+
+        let valStr = '';
+        if (rawValIdx >= 0 && rawValIdx < strings.length && valType === 0x03) {
+          valStr = strings[rawValIdx];
+        } else {
+          const decoded = decodeResourceValue(valType, valData, strings, resIndex);
+          valStr = decoded.text;
+          if (decoded.colorHex) hexColors.add(decoded.colorHex);
+        }
+
+        // Special friendly enums for layout_width / layout_height / orientation
+        if ((attrName === 'layout_width' || attrName === 'layout_height') && (valStr === '-1' || valStr === '-2')) {
+          valStr = valStr === '-1' ? 'match_parent' : 'wrap_content';
+        } else if (attrName === 'orientation' && (valStr === '0' || valStr === '1')) {
+          valStr = valStr === '1' ? 'vertical' : 'horizontal';
+        }
+
         attrs[attrName] = valStr;
+        const fullAttr = prefix ? `${prefix}:${attrName}` : attrName;
+        attrStrings.push(`${fullAttr}="${escapeXmlAttr(valStr)}"`);
       }
 
-      if (tagName === 'manifest') {
-        if (attrs.package) result.packageName = attrs.package;
-        if (attrs.versionName) result.versionName = attrs.versionName;
-        if (attrs.versionCode) result.versionCode = attrs.versionCode;
-      } else if (tagName === 'uses-sdk') {
-        if (attrs.minSdkVersion) result.minSdk = attrs.minSdkVersion;
-        if (attrs.targetSdkVersion) result.targetSdk = attrs.targetSdkVersion;
-      } else if (tagName === 'uses-permission' || tagName === 'uses-permission-sdk-23') {
-        if (attrs.name && !result.permissions.includes(attrs.name)) {
-          result.permissions.push(attrs.name);
+      const indent = '  '.repeat(openTags.length);
+      if (attrStrings.length <= 2) {
+        xmlLines.push(`${indent}<${tagName}${attrStrings.length ? ` ${attrStrings.join(' ')}` : ''}>`);
+      } else {
+        xmlLines.push(`${indent}<${tagName}`);
+        attrStrings.forEach((as, idx) => {
+          const endBracket = idx === attrStrings.length - 1 ? '>' : '';
+          xmlLines.push(`${indent}    ${as}${endBracket}`);
+        });
+      }
+      openTags.push(tagName);
+
+      if (rawTag === 'manifest') {
+        if (attrs.package) manifest.packageName = attrs.package;
+        if (attrs.versionName) manifest.versionName = attrs.versionName;
+        if (attrs.versionCode) manifest.versionCode = attrs.versionCode;
+      } else if (rawTag === 'uses-sdk') {
+        if (attrs.minSdkVersion) manifest.minSdk = attrs.minSdkVersion;
+        if (attrs.targetSdkVersion) manifest.targetSdk = attrs.targetSdkVersion;
+      } else if (rawTag === 'uses-permission' || rawTag === 'uses-permission-sdk-23') {
+        if (attrs.name && !manifest.permissions.includes(attrs.name)) manifest.permissions.push(attrs.name);
+      } else if (rawTag === 'application') {
+        if (attrs.label) {
+          const cleanLabel = attrs.label.replace(/^@string\/[^()]+ \((.+)\)$/, '$1');
+          if (!cleanLabel.startsWith('@res/')) manifest.appName = cleanLabel;
         }
-      } else if (tagName === 'application') {
-        if (attrs.label && !attrs.label.startsWith('@res/')) {
-          result.appName = attrs.label;
+      } else if (rawTag === 'activity' || rawTag === 'activity-alias') {
+        if (attrs.name && !manifest.activities.includes(attrs.name)) manifest.activities.push(attrs.name);
+      } else if (rawTag === 'service') {
+        if (attrs.name && !manifest.services.includes(attrs.name)) manifest.services.push(attrs.name);
+      } else if (rawTag === 'receiver') {
+        if (attrs.name && !manifest.receivers.includes(attrs.name)) manifest.receivers.push(attrs.name);
+      } else if (rawTag === 'provider') {
+        if (attrs.name && !manifest.providers.includes(attrs.name)) manifest.providers.push(attrs.name);
+      }
+    } else if (chunkType === 0x0103) {
+      // RES_XML_END_ELEMENT_TYPE
+      const closing = openTags.pop();
+      if (closing) {
+        const indent = '  '.repeat(openTags.length);
+        const lastIdx = xmlLines.length - 1;
+        if (lastIdx >= 0 && xmlLines[lastIdx].endsWith('>') && !xmlLines[lastIdx].includes(`</`)) {
+          // Compact empty leaf elements to />
+          const trimmedTag = xmlLines[lastIdx].trimStart();
+          if (trimmedTag.startsWith(`<${closing}`)) {
+            xmlLines[lastIdx] = xmlLines[lastIdx].slice(0, -1) + ' />';
+            pos += chunkSize;
+            continue;
+          }
         }
-      } else if (tagName === 'activity' || tagName === 'activity-alias') {
-        if (attrs.name && !result.activities.includes(attrs.name)) {
-          result.activities.push(attrs.name);
-        }
-      } else if (tagName === 'service') {
-        if (attrs.name && !result.services.includes(attrs.name)) {
-          result.services.push(attrs.name);
-        }
-      } else if (tagName === 'receiver') {
-        if (attrs.name && !result.receivers.includes(attrs.name)) {
-          result.receivers.push(attrs.name);
-        }
-      } else if (tagName === 'provider') {
-        if (attrs.name && !result.providers.includes(attrs.name)) {
-          result.providers.push(attrs.name);
-        }
+        xmlLines.push(`${indent}</${closing}>`);
+      }
+    } else if (chunkType === 0x0104 && pos + 24 <= buf.length) {
+      const dataIdx = buf.readInt32LE(pos + 16);
+      const cdata = dataIdx >= 0 && dataIdx < strings.length ? strings[dataIdx] : '';
+      if (cdata.trim()) {
+        xmlLines.push(`${'  '.repeat(openTags.length)}${cdata.trim()}`);
       }
     }
 
     pos += chunkSize;
   }
 
-  return result;
+  return {
+    xmlText: xmlLines.join('\n'),
+    manifest,
+    hexColors: Array.from(hexColors),
+  };
+}
+
+function decodeAndroidBinaryXml(buf: Buffer, resIndex?: AndroidResourceIndex): DecodedApkManifest {
+  return decompileAndroidBinaryXml(buf, resIndex).manifest;
+}
+
+function extractColorToken(val: string | undefined): string {
+  if (!val) return '';
+  const m = val.match(/#[0-9a-fA-F]{6,8}/);
+  if (!m) return '';
+  const raw = m[0].toUpperCase();
+  if (raw.length === 9) {
+    const a = parseInt(raw.slice(1, 3), 16);
+    if (a === 255) return `#${raw.slice(3)}`;
+    if (a === 0) return 'none';
+    const r = parseInt(raw.slice(3, 5), 16);
+    const g = parseInt(raw.slice(5, 7), 16);
+    const b = parseInt(raw.slice(7, 9), 16);
+    return `rgba(${r},${g},${b},${(a / 255).toFixed(2)})`;
+  }
+  return raw;
+}
+
+function androidVectorXmlToSvg(xmlText: string): string | null {
+  if (!/<vector\b/i.test(xmlText)) return null;
+  const $ = cheerio.load(xmlText, { xmlMode: true });
+  const vec = $('vector').first();
+  if (!vec.length) return null;
+
+  const numOnly = (v: string | undefined, fallback: number): number => {
+    if (!v) return fallback;
+    const n = Number.parseFloat(v.replace(/[a-zA-Z%]+$/, ''));
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+
+  const w = numOnly(vec.attr('android:width') || vec.attr('width'), 24);
+  const h = numOnly(vec.attr('android:height') || vec.attr('height'), 24);
+  const vw = numOnly(vec.attr('android:viewportWidth') || vec.attr('viewportWidth'), w);
+  const vh = numOnly(vec.attr('android:viewportHeight') || vec.attr('viewportHeight'), h);
+
+  const pathNodes = $('path');
+  if (pathNodes.length === 0) return null;
+
+  const svgPaths: string[] = [];
+  pathNodes.each((_, el) => {
+    const $p = $(el);
+    const d = $p.attr('android:pathData') || $p.attr('pathData') || '';
+    if (!d) return;
+    const fillRaw = extractColorToken($p.attr('android:fillColor') || $p.attr('fillColor'));
+    const strokeRaw = extractColorToken($p.attr('android:strokeColor') || $p.attr('strokeColor'));
+    const strokeW = $p.attr('android:strokeWidth') || $p.attr('strokeWidth');
+    const fillAlpha = $p.attr('android:fillAlpha') || $p.attr('fillAlpha');
+    const fillRule = ($p.attr('android:fillType') || $p.attr('fillType') || '').toLowerCase();
+
+    const attrs = [`d="${escapeXmlAttr(d)}"`];
+    attrs.push(`fill="${fillRaw || (strokeRaw ? 'none' : 'currentColor')}"`);
+    if (strokeRaw) attrs.push(`stroke="${strokeRaw}"`);
+    if (strokeW) attrs.push(`stroke-width="${escapeXmlAttr(strokeW)}"`);
+    if (fillAlpha) attrs.push(`fill-opacity="${escapeXmlAttr(fillAlpha)}"`);
+    if (fillRule === 'evenodd') attrs.push(`fill-rule="evenodd"`);
+    svgPaths.push(`  <path ${attrs.join(' ')} />`);
+  });
+
+  if (svgPaths.length === 0) return null;
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${vw} ${vh}">`,
+    ...svgPaths,
+    '</svg>',
+  ].join('\n');
 }
 
 interface DexInspectionSummary {
@@ -1371,18 +1870,22 @@ interface DexInspectionSummary {
   hybridWebRoot: string;
   apiUrls: string[];
   appPackages: string[];
+  uiScreens: string[];
+  uiRoutes: string[];
+  dexHexColors: string[];
 }
 
 async function inspectApkArchive(
   zip: JSZip,
   filesOnly: JSZip.JSZipObject[],
+  resIndex?: AndroidResourceIndex,
 ): Promise<{ manifest: DecodedApkManifest | null; dex: DexInspectionSummary; report: string }> {
   let manifest: DecodedApkManifest | null = null;
   const manifestFile = zip.file('AndroidManifest.xml');
   if (manifestFile) {
     try {
       const amBuf = await manifestFile.async('nodebuffer');
-      manifest = decodeAndroidBinaryXml(amBuf);
+      manifest = decodeAndroidBinaryXml(amBuf, resIndex);
     } catch {
       manifest = null;
     }
@@ -1410,20 +1913,26 @@ async function inspectApkArchive(
 
   const urlSet = new Set<string>();
   const pkgSet = new Set<string>();
+  const screenSet = new Set<string>();
+  const routeSet = new Set<string>();
+  const hexSet = new Set<string>();
+
   const urlRe = /https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/[^\s"'<>\\)]*)?/g;
-  const classRe = /L([a-zA-Z0-9_]+(?:\/[a-zA-Z0-9_]+){1,3})\/[A-Z][A-Za-z0-9_$]*;/g;
+  const classRe = /L([a-zA-Z0-9_]+(?:\/[a-zA-Z0-9_]+){1,4})\/([A-Z][A-Za-z0-9_$]*);/g;
+  const hexRe = /#[0-9a-fA-F]{6}\b/g;
   const ignoredPrefixes = [
     'android/', 'androidx/', 'java/', 'javax/', 'kotlin/', 'kotlinx/',
     'dalvik/', 'org/intellij/', 'org/jetbrains/', 'com/google/android/material',
-    'com/google/gson', 'okhttp3/', 'okio/', 'retrofit2/',
+    'com/google/gson', 'okhttp3/', 'okio/', 'retrofit2/', 'com/google/firebase/',
+    'com/google/android/gms/',
   ];
 
-  for (const dexName of dexFiles.slice(0, 2)) {
+  for (const dexName of dexFiles.slice(0, 4)) {
     const f = zip.file(dexName);
     if (!f) continue;
     try {
       const dexBuf = await f.async('nodebuffer');
-      const slice = dexBuf.subarray(0, Math.min(dexBuf.length, 3 * 1024 * 1024)).toString('latin1');
+      const slice = dexBuf.subarray(0, Math.min(dexBuf.length, 4 * 1024 * 1024)).toString('latin1');
       if (slice.includes('com/getcapacitor')) frameworks.add('Capacitor');
       if (slice.includes('org/apache/cordova')) frameworks.add('Cordova');
       if (slice.includes('androidx/compose')) frameworks.add('Jetpack Compose');
@@ -1435,20 +1944,77 @@ async function inspectApkArchive(
       urlRe.lastIndex = 0;
       while ((m = urlRe.exec(slice)) !== null && urlSet.size < 40) {
         const u = m[0].slice(0, 140);
-        if (!/schemas\.android\.com|w3\.org|apache\.org|xmlns/i.test(u)) {
+        if (!/schemas\.android\.com|w3\.org|apache\.org|xmlns|ns\.adobe\.com/i.test(u)) {
           urlSet.add(u);
         }
       }
 
       classRe.lastIndex = 0;
-      while ((m = classRe.exec(slice)) !== null && pkgSet.size < 40) {
+      while ((m = classRe.exec(slice)) !== null && (pkgSet.size < 40 || screenSet.size < 60)) {
         const rawPkg = m[1];
+        const clsName = m[2];
         if (!ignoredPrefixes.some((p) => rawPkg.startsWith(p))) {
-          pkgSet.add(rawPkg.replace(/\//g, '.'));
+          if (pkgSet.size < 40) pkgSet.add(rawPkg.replace(/\//g, '.'));
+          if (
+            screenSet.size < 60 &&
+            /(?:Activity|Fragment|Screen|Page|Dialog|BottomSheet|Tab|ViewModel|NavGraph|Home|Profile|Dashboard|Login|Wallet|Checkout|Detail)s?$/i.test(clsName)
+          ) {
+            screenSet.add(`${rawPkg.replace(/\//g, '.')}.${clsName}`);
+          }
         }
+      }
+
+      hexRe.lastIndex = 0;
+      while ((m = hexRe.exec(slice)) !== null && hexSet.size < 30) {
+        const hex = m[0].toUpperCase();
+        if (hex !== '#000000' && hex !== '#FFFFFF') hexSet.add(hex);
       }
     } catch {
       // ignore oversized dex slice error
+    }
+  }
+
+  // Scan React Native JS/Hermes bundle or Flutter libapp.so for UI screens, routes, hex colors
+  if (reactNativeBundle) {
+    const rnObj = zip.file('assets/index.android.bundle');
+    if (rnObj) {
+      try {
+        const rnBuf = await rnObj.async('nodebuffer');
+        const rnTxt = rnBuf.subarray(0, Math.min(rnBuf.length, 3 * 1024 * 1024)).toString('latin1');
+        let m: RegExpExecArray | null;
+        hexRe.lastIndex = 0;
+        while ((m = hexRe.exec(rnTxt)) !== null && hexSet.size < 40) {
+          hexSet.add(m[0].toUpperCase());
+        }
+        const rnScreenRe = /\b([A-Z][A-Za-z0-9]{2,32}(?:Screen|Page|Tab|Modal|Stack|Navigator))\b/g;
+        while ((m = rnScreenRe.exec(rnTxt)) !== null && screenSet.size < 50) {
+          screenSet.add(m[1]);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const libAppEntry = filesOnly.find((e) => /^lib\/[^/]+\/libapp\.so$/i.test(e.name));
+  if (libAppEntry) {
+    try {
+      const appSoBuf = await libAppEntry.async('nodebuffer');
+      const soTxt = appSoBuf.subarray(0, Math.min(appSoBuf.length, 4 * 1024 * 1024)).toString('latin1');
+      let m: RegExpExecArray | null;
+      const flRouteRe = /\/[a-z][a-z0-9_-]{2,28}(?:\/[a-z0-9_-]{1,24}){0,2}/g;
+      while ((m = flRouteRe.exec(soTxt)) !== null && routeSet.size < 35) {
+        const r = m[0];
+        if (!/^\/(dev|proc|sys|etc|data|system|usr|tmp|lib|asset|package)\b/i.test(r)) {
+          routeSet.add(r);
+        }
+      }
+      const flScreenRe = /\b([A-Z][A-Za-z0-9]{2,32}(?:Screen|Page|View|Widget|Dialog|Sheet|Tab))\b/g;
+      while ((m = flScreenRe.exec(soTxt)) !== null && screenSet.size < 50) {
+        screenSet.add(m[1]);
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -1463,6 +2029,9 @@ async function inspectApkArchive(
     hybridWebRoot,
     apiUrls: Array.from(urlSet),
     appPackages: Array.from(pkgSet),
+    uiScreens: Array.from(screenSet),
+    uiRoutes: Array.from(routeSet),
+    dexHexColors: Array.from(hexSet),
   };
 
   const lines: string[] = ['=== DEEP ANDROID APK INSPECTION ==='];
@@ -1491,6 +2060,12 @@ async function inspectApkArchive(
   if (dexSummary.isHybridWeb) {
     lines.push(`Hybrid Web Bundle Detected: ${dexSummary.hybridWebRoot}/index.html (can be extracted & cloned directly!)`);
   }
+  if (dexSummary.uiScreens.length > 0) {
+    lines.push(`Detected UI Screens / Components (${dexSummary.uiScreens.length}):`, ...dexSummary.uiScreens.slice(0, 25).map((s) => `- ${s}`));
+  }
+  if (dexSummary.uiRoutes.length > 0) {
+    lines.push(`Detected Navigation Routes:`, ...dexSummary.uiRoutes.slice(0, 20).map((r) => `- ${r}`));
+  }
   if (dexSummary.appPackages.length > 0) {
     lines.push(`Main Code Packages (top ${Math.min(20, dexSummary.appPackages.length)}):`, ...dexSummary.appPackages.slice(0, 20).map((p) => `- ${p}`));
   }
@@ -1508,9 +2083,13 @@ export async function extractApkForCloning(params: {
 }): Promise<{
   extractDirRel: string;
   blueprintRel: string;
+  uiGuideRel: string;
+  tokensRel: string;
   manifest: DecodedApkManifest | null;
   dex: DexInspectionSummary;
   extractedFiles: string[];
+  decompiledLayouts: string[];
+  convertedSvgs: string[];
   hybridEntryRel?: string;
   iconRel?: string;
   report: string;
@@ -1522,10 +2101,23 @@ export async function extractApkForCloning(params: {
   const entries = Object.values(zip.files);
   const filesOnly = entries.filter((e) => !e.dir);
 
-  const inspected = await inspectApkArchive(zip, filesOnly);
+  // Parse resources.arsc first so manifest + layouts + vector XMLs resolve @color/@string/@dimen/@drawable!
+  let resIndex: AndroidResourceIndex | undefined;
+  const arscFile = zip.file('resources.arsc');
+  if (arscFile) {
+    try {
+      const arscBuf = await arscFile.async('nodebuffer');
+      resIndex = parseAndroidResourceTable(arscBuf);
+    } catch {
+      resIndex = undefined;
+    }
+  }
+
+  const inspected = await inspectApkArchive(zip, filesOnly, resIndex);
   const rawPkg =
     params.extractDirName?.trim() ||
     inspected.manifest?.packageName ||
+    resIndex?.packageName ||
     path.basename(absPath, path.extname(absPath));
   const safePkgStem = rawPkg.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '') || 'apk-app';
   const extractDirRel = `phone-apks/${safePkgStem}-extracted`;
@@ -1535,38 +2127,184 @@ export async function extractApkForCloning(params: {
   }
   fs.mkdirSync(extractRoot, { recursive: true });
 
+  // Also load sibling split_config.*.apk files in phone-apks/ (Android App Bundles store xxhdpi drawables, fonts, or libapp.so in splits!)
+  const splitZips: Array<{ name: string; zip: JSZip; files: JSZip.JSZipObject[] }> = [];
+  const phoneApksDir = path.dirname(absPath);
+  if (fs.existsSync(phoneApksDir)) {
+    const baseStem = path.basename(absPath, '.apk');
+    const siblings = fs.readdirSync(phoneApksDir).filter((f) => f.endsWith('.apk') && f !== path.basename(absPath) && (f.startsWith(`${baseStem}-`) || f.startsWith(`${safePkgStem}-`)));
+    for (const sib of siblings.slice(0, 4)) {
+      try {
+        const sBuf = fs.readFileSync(path.join(phoneApksDir, sib));
+        const sZip = await JSZip.loadAsync(sBuf);
+        splitZips.push({
+          name: sib,
+          zip: sZip,
+          files: Object.values(sZip.files).filter((e) => !e.dir),
+        });
+      } catch {
+        // skip unreadable split
+      }
+    }
+  }
+
+  // If resources.arsc was missing in base or we got Flutter/RN assets in splits, try split resources.arsc too
+  if (!resIndex) {
+    for (const sz of splitZips) {
+      const sArsc = sz.zip.file('resources.arsc');
+      if (sArsc) {
+        try {
+          resIndex = parseAndroidResourceTable(await sArsc.async('nodebuffer'));
+          break;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   const extractedFiles: string[] = [];
+  const decompiledLayouts: string[] = [];
+  const decompiledMenus: string[] = [];
+  const convertedSvgs: string[] = [];
+  const fontFiles: string[] = [];
+  const layoutSummaries: Array<{ file: string; rootTag: string; texts: string[]; colors: string[]; widgets: string[] }> = [];
+  const extraHexColors = new Set<string>(inspected.dex.dexHexColors);
+
   let totalWrittenBytes = 0;
-  const MAX_TOTAL_BYTES = 55 * 1024 * 1024;
-  const MAX_EXTRACT_FILES = 220;
+  const MAX_TOTAL_BYTES = 70 * 1024 * 1024;
+  const MAX_EXTRACT_FILES = 360;
 
   const isUsefulAsset = (entryName: string): boolean => {
     if (inspected.dex.isHybridWeb && entryName.startsWith(`${inspected.dex.hybridWebRoot}/`)) return true;
-    if (entryName.startsWith('assets/')) return true;
-    if (/\.(png|webp|jpg|jpeg|svg|json|xml|txt|html|css|js)$/i.test(entryName)) {
-      if (entryName.startsWith('res/mipmap') || entryName.startsWith('res/drawable')) return true;
+    if (entryName.startsWith('assets/') && /\.(png|webp|jpg|jpeg|svg|json|ttf|otf|woff2?|html|css|js|txt|md)$/i.test(entryName)) return true;
+    if (entryName === 'AndroidManifest.xml') return true;
+    if (/^res\/(?:layout|menu|navigation|font|mipmap|drawable|color|values)[^/]*\/.+\.(png|webp|jpg|jpeg|svg|json|xml|ttf|otf)$/i.test(entryName)) {
+      return true;
     }
     return false;
   };
 
-  for (const entry of filesOnly) {
+  const allSourceEntries: JSZip.JSZipObject[] = [
+    ...filesOnly,
+    ...splitZips.flatMap((s) => s.files),
+  ];
+
+  // Prioritize manifests, layouts, menus, icons, fonts, hybrid web before generic drawables
+  allSourceEntries.sort((a, b) => {
+    const score = (n: string) => {
+      if (n === 'AndroidManifest.xml') return 0;
+      if (n.startsWith('res/layout') || n.startsWith('res/menu') || n.startsWith('res/navigation')) return 1;
+      if (inspected.dex.isHybridWeb && n.startsWith(`${inspected.dex.hybridWebRoot}/`)) return 1;
+      if (n.startsWith('res/font') || /\.(ttf|otf|woff2?)$/i.test(n)) return 2;
+      if (/ic_launcher|logo|brand|splash|banner|avatar/i.test(n)) return 3;
+      if (n.startsWith('assets/')) return 4;
+      if (n.startsWith('res/drawable') && n.endsWith('.xml')) return 5;
+      return 6;
+    };
+    return score(a.name) - score(b.name);
+  });
+
+  const writtenSet = new Set<string>();
+
+  for (const entry of allSourceEntries) {
     if (extractedFiles.length >= MAX_EXTRACT_FILES || totalWrittenBytes >= MAX_TOTAL_BYTES) break;
     if (!isUsefulAsset(entry.name)) continue;
 
     const cleanEntryRel = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
     if (!cleanEntryRel || cleanEntryRel.split('/').some((seg) => seg === '..')) continue;
+    if (writtenSet.has(cleanEntryRel)) continue;
+
     const dest = path.resolve(extractRoot, cleanEntryRel);
     if (!dest.startsWith(`${extractRoot}${path.sep}`)) continue;
 
     try {
       const content = await entry.async('nodebuffer');
       if (totalWrittenBytes + content.length > MAX_TOTAL_BYTES) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, content);
-      totalWrittenBytes += content.length;
-      extractedFiles.push(`${extractDirRel}/${cleanEntryRel}`);
+
+      const isBinaryXml =
+        cleanEntryRel.endsWith('.xml') &&
+        content.length >= 16 &&
+        content.readUInt16LE(0) === 0x0003;
+
+      if (isBinaryXml) {
+        const decompiled = decompileAndroidBinaryXml(content, resIndex);
+        decompiled.hexColors.forEach((c) => extraHexColors.add(c));
+
+        const decompRel = `${extractDirRel}/decompiled/${cleanEntryRel}`;
+        const decompAbs = path.resolve(resolvedBase, decompRel);
+        fs.mkdirSync(path.dirname(decompAbs), { recursive: true });
+        fs.writeFileSync(decompAbs, decompiled.xmlText, 'utf8');
+        totalWrittenBytes += Buffer.byteLength(decompiled.xmlText, 'utf8');
+        extractedFiles.push(decompRel);
+        writtenSet.add(cleanEntryRel);
+
+        if (cleanEntryRel.startsWith('res/layout')) {
+          decompiledLayouts.push(decompRel);
+          const $l = cheerio.load(decompiled.xmlText, { xmlMode: true });
+          const rootEl = $l('*').first();
+          const rootTag = (rootEl[0] && 'tagName' in rootEl[0] ? rootEl[0].tagName : '') || 'View';
+          const texts = Array.from(
+            new Set(
+              decompiled.xmlText
+                .match(/android:text="([^"]+)"/g)
+                ?.map((m) => m.slice(14, -1).replace(/^@string\/[^()]+ \((.+)\)$/, '$1'))
+                .filter((t) => t && !t.startsWith('@res/')) || [],
+            ),
+          ).slice(0, 12);
+          const widgets = Array.from(
+            new Set(
+              $l('*')
+                .map((_, el) => ('tagName' in el ? el.tagName.split('.').pop() || el.tagName : ''))
+                .get()
+                .filter(Boolean),
+            ),
+          ).slice(0, 14);
+          layoutSummaries.push({
+            file: decompRel,
+            rootTag,
+            texts,
+            colors: decompiled.hexColors.slice(0, 8),
+            widgets,
+          });
+        } else if (cleanEntryRel.startsWith('res/menu') || cleanEntryRel.startsWith('res/navigation')) {
+          decompiledMenus.push(decompRel);
+        } else if (cleanEntryRel.startsWith('res/drawable')) {
+          const svg = androidVectorXmlToSvg(decompiled.xmlText);
+          if (svg && convertedSvgs.length < 90) {
+            const svgName = `${path.basename(cleanEntryRel, '.xml')}.svg`;
+            const svgRel = `${extractDirRel}/decompiled/svg/${svgName}`;
+            const svgAbs = path.resolve(resolvedBase, svgRel);
+            fs.mkdirSync(path.dirname(svgAbs), { recursive: true });
+            fs.writeFileSync(svgAbs, svg, 'utf8');
+            convertedSvgs.push(svgRel);
+            extractedFiles.push(svgRel);
+          }
+        }
+      } else {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content);
+        totalWrittenBytes += content.length;
+        extractedFiles.push(`${extractDirRel}/${cleanEntryRel}`);
+        writtenSet.add(cleanEntryRel);
+        if (/\.(ttf|otf|woff2?)$/i.test(cleanEntryRel)) {
+          fontFiles.push(`${extractDirRel}/${cleanEntryRel}`);
+        }
+      }
     } catch {
       // skip corrupt zip entry
+    }
+  }
+
+  // Try Flutter AssetManifest / FontManifest
+  let flutterManifestNote = '';
+  const fontManifestRel = extractedFiles.find((f) => f.endsWith('flutter_assets/FontManifest.json'));
+  if (fontManifestRel) {
+    try {
+      const fm = fs.readFileSync(path.resolve(resolvedBase, fontManifestRel), 'utf8');
+      flutterManifestNote = `Flutter FontManifest.json:\n${fm.slice(0, 2000)}`;
+    } catch {
+      // ignore
     }
   }
 
@@ -1577,25 +2315,128 @@ export async function extractApkForCloning(params: {
   }
 
   const iconCandidate =
+    extractedFiles.find((f) => /mipmap-xxxhdpi\/ic_launcher_round\.(png|webp)$/i.test(f)) ||
+    extractedFiles.find((f) => /mipmap-xxxhdpi\/ic_launcher\.(png|webp)$/i.test(f)) ||
     extractedFiles.find((f) => /ic_launcher_round\.(png|webp)$/i.test(f)) ||
     extractedFiles.find((f) => /ic_launcher\.(png|webp)$/i.test(f)) ||
-    extractedFiles.find((f) => /mipmap-xxxhdpi\/.*\.(png|webp)$/i.test(f));
+    extractedFiles.find((f) => /mipmap-[^/]*xxxhdpi\/.*\.(png|webp)$/i.test(f));
+
+  const mergedColors: Array<{ name: string; hex: string }> = [
+    ...(resIndex?.colors || []),
+  ];
+  const colorHexSeen = new Set(mergedColors.map((c) => c.hex.toUpperCase()));
+  for (const hx of extraHexColors) {
+    if (!colorHexSeen.has(hx.toUpperCase()) && mergedColors.length < 120) {
+      colorHexSeen.add(hx.toUpperCase());
+      mergedColors.push({ name: `extracted_${mergedColors.length + 1}`, hex: hx });
+    }
+  }
+
+  // Pick important brand/theme colors first
+  const priorityColors = [
+    ...mergedColors.filter((c) => /primary|accent|brand|bg|background|surface|card|text|button|tab|nav|status|theme|green|blue|purple|orange|red/i.test(c.name)),
+    ...mergedColors.filter((c) => !/primary|accent|brand|bg|background|surface|card|text|button|tab|nav|status|theme|green|blue|purple|orange|red/i.test(c.name)),
+  ].slice(0, 65);
+
+  const meaningfulStrings = (resIndex?.strings || [])
+    .filter((s) => {
+      const val = s.value.trim();
+      return val.length >= 2 && val.length <= 120 && !/^https?:\/\//i.test(val) && !/%[0-9]*\$?[sd]/.test(s.name);
+    })
+    .slice(0, 180);
+
+  const designTokens = {
+    appName: inspected.manifest?.appName || resIndex?.strings.find((s) => s.name === 'app_name')?.value || safePkgStem,
+    packageName: inspected.manifest?.packageName || resIndex?.packageName || safePkgStem,
+    versionName: inspected.manifest?.versionName || '',
+    frameworks: inspected.dex.frameworks,
+    iconRel: iconCandidate || null,
+    fonts: fontFiles.slice(0, 30),
+    colors: priorityColors,
+    themeStyles: (resIndex?.styles || []).filter((s) => /Theme|AppTheme/i.test(s.name)).slice(0, 15),
+    dimens: (resIndex?.dimens || []).slice(0, 60),
+    strings: meaningfulStrings,
+    decompiledLayouts: decompiledLayouts.slice(0, 80),
+    decompiledMenus: decompiledMenus.slice(0, 30),
+    convertedSvgs: convertedSvgs.slice(0, 90),
+    uiScreens: inspected.dex.uiScreens.slice(0, 40),
+    uiRoutes: inspected.dex.uiRoutes.slice(0, 30),
+  };
+
+  const tokensRel = `${extractDirRel}/decompiled/design-tokens.json`;
+  fs.mkdirSync(path.dirname(path.resolve(resolvedBase, tokensRel)), { recursive: true });
+  fs.writeFileSync(path.resolve(resolvedBase, tokensRel), JSON.stringify(designTokens, null, 2), 'utf8');
+
+  const uiGuideLines: string[] = [
+    `# UI Design System, Colors & Copy: ${designTokens.appName}`,
+    '',
+    '## 1. Exact Color Palette (from resources.arsc & layouts)',
+    ...(priorityColors.length > 0
+      ? priorityColors.map((c) => `- \`${c.name}\`: **${c.hex}**`)
+      : ['- (No named color tokens extracted; inspect screenshots/layouts)']),
+    '',
+    '## 2. App Themes & Surface Attributes',
+    ...(designTokens.themeStyles.length > 0
+      ? designTokens.themeStyles.slice(0, 8).flatMap((st) => [
+          `### ${st.name}`,
+          ...Object.entries(st.attrs).slice(0, 14).map(([k, v]) => `- \`${k}\`: ${v}`),
+        ])
+      : ['- (No explicit AppTheme style bag parsed)']),
+    '',
+    '## 3. Dimensions, Radii & Typography Sizes',
+    ...(designTokens.dimens.length > 0
+      ? designTokens.dimens.slice(0, 40).map((d) => `- \`${d.name}\`: ${d.value}`)
+      : ['- (Use mobile standard 14–16px padding, 12–16px card corners, or read decompiled layouts)']),
+    '',
+    ...(fontFiles.length > 0 ? ['## 4. Extracted Font Files', ...fontFiles.map((f) => `- ${f}`), ''] : []),
+    ...(flutterManifestNote ? ['## Flutter Manifest', flutterManifestNote, ''] : []),
+    '## 5. Decompiled Screen Layouts (`decompiled/res/layout/*.xml`)',
+    ...(layoutSummaries.length > 0
+      ? layoutSummaries.slice(0, 45).map((ls) =>
+          `- **${ls.file}** (root \`<${ls.rootTag}>\`)\n  - Widgets: ${ls.widgets.join(', ') || '-'}${ls.texts.length ? `\n  - Labels: "${ls.texts.join('", "')}"` : ''}${ls.colors.length ? `\n  - Colors: ${ls.colors.join(', ')}` : ''}`,
+        )
+      : ['- (No binary XML layouts found — likely Jetpack Compose / Flutter / React Native / Hybrid; inspect `uiScreens`, `assets/`, or call `device_inspect_app_ui` for live screenshot!)']),
+    '',
+    '## 6. Decompiled Menus & Navigation (`decompiled/res/menu`, `navigation`)',
+    ...(decompiledMenus.length > 0 ? decompiledMenus.map((m) => `- ${m}`) : ['- (None found)']),
+    '',
+    `## 7. Ready-to-Use Vector SVG Icons (${convertedSvgs.length})`,
+    ...(convertedSvgs.length > 0 ? convertedSvgs.slice(0, 60).map((s) => `- ${s}`) : ['- (Check PNG/WebP icons under `res/drawable*` and `res/mipmap*`)']),
+    '',
+    `## 8. App Copy & UI Labels (${meaningfulStrings.length} shown)`,
+    ...meaningfulStrings.map((s) => `- \`${s.name}\`: "${s.value.replace(/\r?\n/g, ' ')}"`),
+  ];
+
+  const uiGuideRel = `${extractDirRel}/decompiled/UI_COPY_AND_COLORS.md`;
+  fs.writeFileSync(path.resolve(resolvedBase, uiGuideRel), uiGuideLines.join('\n'), 'utf8');
 
   const blueprintLines: string[] = [
-    `# APK Clone Blueprint: ${inspected.manifest?.appName || inspected.manifest?.packageName || safePkgStem}`,
+    `# APK Clone Blueprint: ${designTokens.appName}`,
     '',
-    `- **Package Name**: ${inspected.manifest?.packageName || '-'}`,
+    `- **Package Name**: ${designTokens.packageName}`,
     `- **Version**: ${inspected.manifest?.versionName || '-'} (code ${inspected.manifest?.versionCode || '-'})`,
     `- **Frameworks**: ${inspected.dex.frameworks.join(', ')}`,
     `- **APK Path**: ${params.apkPath}`,
+    `- **Design System & Strings**: ${uiGuideRel}`,
+    `- **Structured Tokens JSON**: ${tokensRel}`,
     hybridEntryRel ? `- **Extracted Hybrid Web Entry**: ${hybridEntryRel}` : '',
     iconCandidate ? `- **Extracted Launcher Icon**: ${iconCandidate}` : '',
+    splitZips.length > 0 ? `- **Merged Split APKs**: ${splitZips.map((s) => s.name).join(', ')}` : '',
+    '',
+    '## 100% Visual Replica Instructions (Mandatory)',
+    '1. Read `decompiled/UI_COPY_AND_COLORS.md` and `decompiled/design-tokens.json` FIRST to get exact brand hex colors, theme backgrounds, strings, tab labels, and typography.',
+    decompiledLayouts.length > 0
+      ? `2. Read the decompiled layout XMLs (e.g. \`${decompiledLayouts.slice(0, 5).join('`, `')}\`) and menus (\`${decompiledMenus.slice(0, 3).join('`, `') || 'none'}\`) to mirror the exact component hierarchy, card layout, top app bar, bottom navigation tabs, and spacing.`
+      : '2. For Flutter / Jetpack Compose / React Native apps without XML layouts, inspect extracted `assets/`, `decompiled/svg/*.svg`, `uiScreens`, AND call `device_inspect_app_ui` (if phone connected) to capture the real running app screenshot + UI view bounds!',
+    '3. Copy and reuse the real extracted icons (`decompiled/svg/*.svg`, `res/drawable*/`, `res/mipmap*/`), logos, and fonts into your cloned app project instead of substituting generic icons.',
+    '4. Verify the clone visually using `run_app_preview` + `web_screenshot` (mobile viewport), inspect the captured screenshot, and refine until the UI looks 100% identical to the cloned APK.',
+    '5. When ready to install on Android, call `build_apk` with `iconPath` set to the extracted icon PNG.',
     '',
     '## Summary Report',
     inspected.report,
     '',
-    `## Extracted Assets (${extractedFiles.length} files)`,
-    ...extractedFiles.slice(0, 80).map((f) => `- ${f}`),
+    `## Extracted & Decompiled Assets (${extractedFiles.length} files)`,
+    ...extractedFiles.slice(0, 120).map((f) => `- ${f}`),
   ].filter((l) => l !== '');
 
   const blueprintRel = `${extractDirRel}/CLONE_BLUEPRINT.md`;
@@ -1604,22 +2445,30 @@ export async function extractApkForCloning(params: {
   return {
     extractDirRel,
     blueprintRel,
+    uiGuideRel,
+    tokensRel,
     manifest: inspected.manifest,
     dex: inspected.dex,
     extractedFiles,
+    decompiledLayouts,
+    convertedSvgs,
     hybridEntryRel,
     iconRel: iconCandidate,
     report: [
       inspected.report,
       '',
-      `Blueprint & Assets extracted to: ${extractDirRel}/`,
+      `Blueprint & Decompiled UI extracted to: ${extractDirRel}/`,
       `- Blueprint: ${blueprintRel}`,
+      `- Colors, Theme, Layouts & Copy: ${uiGuideRel}`,
+      `- Design Tokens JSON: ${tokensRel}`,
+      `- Decompiled XML Layouts: ${decompiledLayouts.length} | Converted SVG Icons: ${convertedSvgs.length} | Fonts: ${fontFiles.length}`,
       hybridEntryRel ? `- Hybrid HTML5 entry ready: ${hybridEntryRel}` : '',
       iconCandidate ? `- Icon asset: ${iconCandidate}` : '',
-      `Extracted files count: ${extractedFiles.length}`,
+      `Total extracted/decompiled files: ${extractedFiles.length}`,
     ]
       .filter(Boolean)
       .join('\n'),
   };
 }
+
 

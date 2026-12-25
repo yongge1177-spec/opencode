@@ -154,6 +154,122 @@ let latestSessionId = '';
 const accessTokenCache = new Map<string, { access: string; expires: number; projectId: string }>();
 let discoveredModelsCache: string[] = [];
 
+// Instant auto-rotation state: per-(accountKey::model) cooldown timestamp (ms)
+const rateLimitCooldowns = new Map<string, number>();
+let rotationCount = 0;
+let lastRotationAt = 0;
+let lastRotationEmail = '';
+
+function accountKeyOf(account: AntigravityStoredAccount): string {
+  return (account.id || account.email || account.refreshToken.slice(-16) || 'default').toLowerCase();
+}
+
+function cooldownKey(account: AntigravityStoredAccount, model: string): string {
+  return `${accountKeyOf(account)}::${model.toLowerCase()}`;
+}
+
+function isPairCooling(account: AntigravityStoredAccount, model: string, now = Date.now()): boolean {
+  const memUntil = rateLimitCooldowns.get(cooldownKey(account, model)) || 0;
+  if (memUntil > now) return true;
+  if (memUntil > 0 && memUntil <= now) rateLimitCooldowns.delete(cooldownKey(account, model));
+  const diskUntil = account.rateLimitResetTimes?.[model] || account.rateLimitResetTimes?.['*'] || 0;
+  return diskUntil > now;
+}
+
+function parseRetryDelayMs(status: number, errBody: string, retryAfterHeader: string | null): number {
+  if (retryAfterHeader) {
+    const asSec = Number(retryAfterHeader.trim());
+    if (Number.isFinite(asSec) && asSec > 0) return Math.min(Math.max(asSec * 1000, 15_000), 60 * 60 * 1000);
+    const asDate = Date.parse(retryAfterHeader);
+    if (Number.isFinite(asDate) && asDate > Date.now()) {
+      return Math.min(Math.max(asDate - Date.now(), 15_000), 60 * 60 * 1000);
+    }
+  }
+  const delayMatch = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(errBody);
+  if (delayMatch) {
+    const sec = Number(delayMatch[1]);
+    if (Number.isFinite(sec) && sec > 0) return Math.min(Math.max(sec * 1000, 15_000), 60 * 60 * 1000);
+  }
+  if (/quota|daily|per\s*day|billing|exceeded.*day/i.test(errBody)) return 15 * 60 * 1000;
+  if (status === 429) return 60 * 1000;
+  if (status === 503) return 40 * 1000;
+  if (status >= 500) return 15 * 1000;
+  return 0;
+}
+
+function markPairCooldown(account: AntigravityStoredAccount, model: string, ms: number): void {
+  if (ms <= 0) return;
+  const until = Date.now() + ms;
+  rateLimitCooldowns.set(cooldownKey(account, model), until);
+  // Keep disk record lightweight (fire-and-forget)
+  void (async () => {
+    try {
+      const internals = await getInternals();
+      const loaded = await internals.storage.loadAccounts();
+      if (!loaded || !Array.isArray(loaded.accounts)) return;
+      const target = loaded.accounts.find((a) => accountKeyOf(a) === accountKeyOf(account));
+      if (!target) return;
+      target.rateLimitResetTimes = { ...(target.rateLimitResetTimes || {}), [model]: until };
+      await internals.storage.saveAccounts(loaded);
+    } catch {
+      // non-fatal
+    }
+  })();
+}
+
+function clearPairCooldown(account: AntigravityStoredAccount, model: string): void {
+  rateLimitCooldowns.delete(cooldownKey(account, model));
+}
+
+function persistActiveRotation(newEmail: string | undefined, newRefreshToken: string): void {
+  void (async () => {
+    try {
+      const internals = await getInternals();
+      const loaded = await internals.storage.loadAccounts();
+      if (!loaded || !Array.isArray(loaded.accounts) || loaded.accounts.length === 0) return;
+      const idx = loaded.accounts.findIndex(
+        (a) => a.refreshToken === newRefreshToken || (newEmail && a.email === newEmail),
+      );
+      if (idx >= 0 && idx !== loaded.activeIndex) {
+        loaded.activeIndex = idx;
+        loaded.accounts[idx].lastUsed = Date.now();
+        await internals.storage.saveAccounts(loaded);
+      }
+    } catch {
+      // non-fatal
+    }
+  })();
+}
+
+export interface AntigravityRotationStats {
+  coolingPairs: number;
+  rotations: number;
+  lastRotationAt: number;
+  lastRotationEmail: string;
+  nextResetAt: number | null;
+}
+
+export function getAntigravityRotationStats(): AntigravityRotationStats {
+  const now = Date.now();
+  let coolingPairs = 0;
+  let nextResetAt: number | null = null;
+  for (const [k, until] of rateLimitCooldowns.entries()) {
+    if (until <= now) {
+      rateLimitCooldowns.delete(k);
+    } else {
+      coolingPairs++;
+      if (nextResetAt === null || until < nextResetAt) nextResetAt = until;
+    }
+  }
+  return {
+    coolingPairs,
+    rotations: rotationCount,
+    lastRotationAt,
+    lastRotationEmail,
+    nextResetAt,
+  };
+}
+
 const PENDING_OAUTH_TTL_MS = 20 * 60 * 1000;
 
 async function getPendingFilePath(): Promise<string> {
@@ -798,37 +914,65 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
   thoughts: string[];
   model: string;
   email: string;
+  rotated?: boolean;
 }> {
   const internals = await getInternals();
   const { accounts, activeIndex } = await readAccountsSafe();
   const enabled = accounts.filter((a) => a && a.enabled !== false && a.refreshToken);
   if (enabled.length === 0) {
-    throw new Error('Akun Google Antigravity belum terhubung. Masuk dulu lewat kode otorisasi.');
+    const err = new Error('Akun Google Antigravity belum terhubung. Masuk dulu lewat kode otorisasi.') as Error & {
+      code?: string;
+    };
+    err.code = 'ANTIGRAVITY_NOT_CONNECTED';
+    throw err;
   }
 
+  const startIdx = activeIndex % enabled.length;
   // Rotate starting at activeIndex
   const orderedAccounts = [
-    ...enabled.slice(activeIndex % enabled.length),
-    ...enabled.slice(0, activeIndex % enabled.length),
+    ...enabled.slice(startIdx),
+    ...enabled.slice(0, startIdx),
   ];
 
   const defaultOrder = input.disableThinking
-    ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash']
-    : ['gemini-3-flash', 'gemini-2.5-flash', 'gemini-3.1-pro', 'gemini-3-pro'];
-  const requestedModels = input.preferredModels?.length ? input.preferredModels : defaultOrder;
+    ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash', 'gemini-3.1-pro', 'gemini-3-pro']
+    : ['gemini-3-flash', 'gemini-2.5-flash', 'gemini-3.1-pro', 'gemini-3-pro', 'gemini-2.5-flash-lite'];
+  const requestedModels = input.preferredModels?.length
+    ? [...input.preferredModels, ...defaultOrder]
+    : defaultOrder;
   const modelList = Array.from(
     new Set(
       requestedModels.filter((m) =>
-        discoveredModelsCache.length > 0 ? discoveredModelsCache.includes(m) || m === 'gemini-2.5-flash' : true,
+        discoveredModelsCache.length > 0
+          ? discoveredModelsCache.includes(m) || m === 'gemini-2.5-flash' || m === 'gemini-3-flash'
+          : true,
       ),
     ),
   );
-  if (modelList.length === 0) modelList.push('gemini-2.5-flash', 'gemini-3-flash');
+  if (modelList.length === 0) {
+    modelList.push('gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash', 'gemini-3.1-pro');
+  }
 
+  const now = Date.now();
   let lastError = 'Permintaan ke Antigravity gagal.';
+  let skippedCooling = 0;
+  let totalAttempts = 0;
+  let sawLimit = false;
+  const startAccountEmail = orderedAccounts[0]?.email || '';
   const sessionId = `horus-ag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
+  // Pass 0 skips cooling (account, model) pairs immediately in 0ms.
+  // If every single pair is cooling down, don't stall waiting for tens of minutes: throw ALL_ANTIGRAVITY_LIMITED
+  // so caller can spill over straight to 9Router / GEMINI_API_KEY.
   for (const account of orderedAccounts) {
+    // Check quickly if this account has at least one healthy model before refreshing OAuth token
+    const healthyModels = modelList.filter((m) => !isPairCooling(account, m, now));
+    if (healthyModels.length === 0) {
+      skippedCooling += modelList.length;
+      sawLimit = true;
+      continue;
+    }
+
     let auth: { accessToken: string; projectId: string };
     try {
       auth = await resolveAccountAuth(account);
@@ -837,7 +981,7 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
       continue;
     }
 
-    for (const model of modelList) {
+    for (const model of healthyModels) {
       const endpoints: Array<{ url: string; style: 'antigravity' | 'gemini-cli' }> = [
         { url: `${internals.constants.ANTIGRAVITY_ENDPOINT}/v1internal:generateContent`, style: 'antigravity' },
       ];
@@ -848,7 +992,9 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
         });
       }
 
+      let modelRateLimited = false;
       for (const ep of endpoints) {
+        if (modelRateLimited) break;
         const isGeminiThinkingModel = /gemini-(?:2\.5|3)/i.test(model);
         const thinkingModes = input.disableThinking
           ? (isGeminiThinkingModel ? ['off', 'plain'] : ['plain'])
@@ -857,6 +1003,7 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
             : ['plain'];
 
         for (const tMode of thinkingModes) {
+          totalAttempts++;
           const generationConfig: Record<string, unknown> = {
             temperature: input.temperature ?? 0.65,
           };
@@ -913,7 +1060,7 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify(wrappedBody),
-              signal: AbortSignal.timeout(input.timeoutMs ?? 45000),
+              signal: AbortSignal.timeout(input.timeoutMs ?? 25000),
             });
 
             if (!res.ok) {
@@ -921,6 +1068,21 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
               lastError = `Antigravity HTTP ${res.status}: ${errBody.slice(0, 220)}`;
               if (res.status === 401 || res.status === 403) {
                 accessTokenCache.delete(account.refreshToken);
+                markPairCooldown(account, model, 5 * 60 * 1000);
+                modelRateLimited = true;
+                break;
+              }
+              if (res.status === 429 || /RESOURCE_EXHAUSTED|rate.?limit|quota/i.test(errBody)) {
+                sawLimit = true;
+                const delayMs = parseRetryDelayMs(res.status, errBody, res.headers.get('retry-after'));
+                markPairCooldown(account, model, delayMs);
+                modelRateLimited = true;
+                break;
+              }
+              if (res.status === 503 || res.status >= 500) {
+                const delayMs = parseRetryDelayMs(res.status, errBody, res.headers.get('retry-after'));
+                markPairCooldown(account, model, delayMs);
+                break; // try next endpoint immediately
               }
               if (res.status === 400 && tMode !== 'plain') {
                 continue;
@@ -931,11 +1093,21 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
             const payload = (await res.json()) as Record<string, unknown>;
             const extracted = extractCandidateParts(payload);
             if (extracted.text) {
+              clearPairCooldown(account, model);
+              const rotated =
+                (account.email || '') !== startAccountEmail || skippedCooling > 0 || totalAttempts > 1;
+              if (rotated) {
+                rotationCount++;
+                lastRotationAt = Date.now();
+                lastRotationEmail = account.email || 'Antigravity';
+                persistActiveRotation(account.email, account.refreshToken);
+              }
               return {
                 text: extracted.text,
                 thoughts: extracted.thoughts,
                 model,
                 email: account.email || 'Antigravity',
+                rotated,
               };
             }
             lastError = 'Antigravity mengembalikan respons kosong.';
@@ -949,5 +1121,13 @@ export async function generateWithAntigravityQuota(input: AntigravityGenerateInp
     }
   }
 
-  throw new Error(lastError);
+  const finalErr = new Error(
+    sawLimit
+      ? 'Semua akun & model Antigravity sedang kena limit sementara. Otomatis alih ke fallback…'
+      : lastError,
+  ) as Error & { code?: string };
+  if (sawLimit || skippedCooling > 0) {
+    finalErr.code = 'ALL_ANTIGRAVITY_LIMITED';
+  }
+  throw finalErr;
 }

@@ -19,6 +19,7 @@ export type BrandId =
   | 'gitlab'
   | 'digitalocean'
   | 'snowflake'
+  | '9router'
   | 'opencode';
 
 export interface BrandMeta {
@@ -45,6 +46,7 @@ const BRAND_META: Record<BrandId, BrandMeta> = {
   gitlab: { id: 'gitlab', label: 'GitLab Duo' },
   digitalocean: { id: 'digitalocean', label: 'DigitalOcean' },
   snowflake: { id: 'snowflake', label: 'Snowflake Cortex' },
+  '9router': { id: '9router', label: '9Router' },
   opencode: { id: 'opencode', label: 'OpenCode' },
 };
 
@@ -72,6 +74,7 @@ export function detectProviderBrand(providerID: string): BrandId {
   if (p.includes('gitlab')) return 'gitlab';
   if (p.includes('digitalocean')) return 'digitalocean';
   if (p.includes('snowflake')) return 'snowflake';
+  if (p.includes('9router') || p.includes('nine-router') || p.includes('ninerouter')) return '9router';
   return 'opencode';
 }
 
@@ -353,6 +356,17 @@ export function BrandLogo({ brand, className = 'h-5 w-5' }: BrandLogoProps) {
             d="M11 2h2v4.17l1.88-1.88 1.41 1.42L13 9v2h2l3.29-3.29 1.42 1.41L17.83 11H22v2h-4.17l1.88 1.88-1.42 1.41L15 13h-2v2l3.29 3.29-1.41 1.42L13 17.83V22h-2v-4.17l-1.88 1.88-1.41-1.42L11 15v-2H9l-3.29 3.29-1.42-1.41L6.17 13H2v-2h4.17L4.29 9.12l1.42-1.41L9 11h2V9L7.71 5.71l1.41-1.42L11 6.17V2z"
             fill="#29B5E8"
           />
+        </svg>
+      );
+
+    case '9router':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="none">
+          <rect x="2" y="2" width="20" height="20" rx="5.5" fill="#18181B" stroke="#3F3F46" strokeWidth="1.2" />
+          <circle cx="11.5" cy="9.5" r="3.4" stroke="#10B981" strokeWidth="2.1" />
+          <path d="M14.9 9.5v2.2c0 3.2-2.2 5.3-5.8 5.3" stroke="#10B981" strokeWidth="2.1" strokeLinecap="round" />
+          <circle cx="17.2" cy="7.2" r="1.4" fill="#34D399" />
+          <circle cx="17.2" cy="16.8" r="1.4" fill="#34D399" />
         </svg>
       );
 

@@ -1,5 +1,5 @@
 import { normalizeThoughtParts, splitActivityBlocks } from '../lib/activityBlocks';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, X } from 'lucide-react';
 import type { ChatMessageEntry } from '../lib/opencode';
@@ -10,7 +10,6 @@ import {
 } from '../lib/thinkingTimeline';
 import { buildWorkspaceFileUrl } from './ChatFileDownloads';
 import { DiffPreviewCard } from './DiffPreviewCard';
-import { Office3DView } from './Office3DView';
 import { TimelineNodeGlyph } from './TimelineIcons';
 
 interface ThoughtsSheetProps {
@@ -267,14 +266,6 @@ export function ThoughtsSheet({
   sessionDirectory,
   onClose,
 }: ThoughtsSheetProps) {
-  const [viewTab, setViewTab] = useState<'office' | 'timeline'>('office');
-  const entryId = entry?.info?.id || '';
-
-  useEffect(() => {
-    if (entryId) {
-      setViewTab('office');
-    }
-  }, [entryId, blockIndex]);
 
   const nodes = useMemo(() => {
     if (!entry || !Array.isArray(entry.parts)) return [];
@@ -348,59 +339,19 @@ export function ThoughtsSheet({
               <span className="w-11 shrink-0" aria-hidden="true" />
             </div>
 
-            {/* Clean Segmented Switcher: Kantor AI vs Log Langkah */}
-            <div className="px-4 pb-3">
-              <div
-                className="grid grid-cols-2 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900/70 p-1"
-                role="tablist"
-                aria-label="Tampilan proses berpikir"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewTab === 'office'}
-                  onClick={() => setViewTab('office')}
-                  className={`min-h-[38px] rounded-[10px] text-xs font-semibold transition-colors ${
-                    viewTab === 'office'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  Kantor AI
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewTab === 'timeline'}
-                  onClick={() => setViewTab('timeline')}
-                  className={`min-h-[38px] rounded-[10px] text-xs font-semibold transition-colors ${
-                    viewTab === 'timeline'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  Log Langkah ({displayNodes.length})
-                </button>
+            {/* Timeline Content Area */}
+            <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-5 pb-8 pt-2">
+              <div className="flex flex-col">
+                {displayNodes.map((node, idx) => (
+                  <TimelineRow
+                    key={node.id}
+                    node={node}
+                    idx={idx}
+                    isLast={idx === displayNodes.length - 1}
+                    sessionDirectory={sessionDirectory}
+                  />
+                ))}
               </div>
-            </div>
-
-            {/* Content Area */}
-            <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-5 pb-8 pt-1">
-              {viewTab === 'office' ? (
-                <Office3DView nodes={displayNodes} isStreaming={isStreaming} />
-              ) : (
-                <div className="flex flex-col">
-                  {displayNodes.map((node, idx) => (
-                    <TimelineRow
-                      key={node.id}
-                      node={node}
-                      idx={idx}
-                      isLast={idx === displayNodes.length - 1}
-                      sessionDirectory={sessionDirectory}
-                    />
-                  ))}
-                </div>
-              )}
             </div>
           </motion.div>
         </div>

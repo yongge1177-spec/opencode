@@ -8,7 +8,10 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { opencode, type ProviderListResponse } from '../lib/opencode';
@@ -190,6 +193,39 @@ export function ProvidersTab({
   const [savingKey, setSavingKey] = useState(false);
   const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
 
+  // 9Router custom OpenAI-compatible proxy state
+  const [nineRouterConfigured, setNineRouterConfigured] = useState(false);
+  const [nineRouterBaseUrl, setNineRouterBaseUrl] = useState('http://127.0.0.1:20128/v1');
+  const [nineRouterApiKey, setNineRouterApiKey] = useState('');
+  const [nineRouterHasKey, setNineRouterHasKey] = useState(false);
+  const [nineRouterKeyMasked, setNineRouterKeyMasked] = useState<string | undefined>(undefined);
+  const [nineRouterManualModels, setNineRouterManualModels] = useState('');
+  const [nineRouterModels, setNineRouterModels] = useState<string[]>([]);
+  const [nineRouterBusy, setNineRouterBusy] = useState(false);
+  const [nineRouterMessage, setNineRouterMessage] = useState<string | null>(null);
+  const [nineRouterError, setNineRouterError] = useState<string | null>(null);
+  const [nineRouterShowRemote, setNineRouterShowRemote] = useState(false);
+  const [nineRouterLocal, setNineRouterLocal] = useState<{
+    installed: boolean;
+    running: boolean;
+    starting: boolean;
+    installing: boolean;
+    version: string | null;
+    port: number;
+    baseURL: string;
+    connectionCount: number;
+    comboCount: number;
+    catalogCount: number;
+    connections: Array<{ id: string; provider: string; name: string; isActive: boolean }>;
+    combos: Array<{ id: string; name: string; models: string[] }>;
+    activeModelIds: string[];
+    error?: string;
+  } | null>(null);
+  const [nrAddProvider, setNrAddProvider] = useState('groq');
+  const [nrAddKey, setNrAddKey] = useState('');
+  const [nrComboName, setNrComboName] = useState('');
+  const [nrComboModels, setNrComboModels] = useState('');
+
   const pollTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -249,6 +285,32 @@ export function ProvidersTab({
           const iJson = (await intRes.json()) as { data?: IntegrationItem };
           const conns = iJson.data?.connections || [];
           setOpencodeConnected(conns.length > 0);
+        }
+      } catch {
+        // ignore transient error
+      }
+    })();
+
+    void (async () => {
+      try {
+        const nrRes = await fetch('/api/providers/9router', {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (nrRes.ok) {
+          const nr = (await nrRes.json()) as {
+            configured?: boolean;
+            baseURL?: string;
+            hasApiKey?: boolean;
+            apiKeyMasked?: string;
+            models?: string[];
+            local?: typeof nineRouterLocal;
+          };
+          setNineRouterConfigured(Boolean(nr.configured));
+          if (nr.baseURL) setNineRouterBaseUrl(nr.baseURL);
+          setNineRouterHasKey(Boolean(nr.hasApiKey));
+          setNineRouterKeyMasked(nr.apiKeyMasked);
+          setNineRouterModels(Array.isArray(nr.models) ? nr.models : []);
+          if (nr.local) setNineRouterLocal(nr.local);
         }
       } catch {
         // ignore transient error
@@ -654,12 +716,250 @@ export function ProvidersTab({
         setOauthMessage('Sesi Google Antigravity berhasil diputuskan.');
         return;
       }
+      if (providerId === '9router') {
+        await fetch('/api/providers/9router', { method: 'DELETE' });
+        setNineRouterConfigured(false);
+        setNineRouterHasKey(false);
+        setNineRouterKeyMasked(undefined);
+        setNineRouterModels([]);
+        setNineRouterApiKey('');
+        setNineRouterMessage('9Router berhasil diputuskan.');
+        setNineRouterError(null);
+        onProvidersUpdated();
+        void loadLoginStatus(false);
+        return;
+      }
       await fetch(`/api/opencode/auth/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
       onProvidersUpdated();
       void loadLoginStatus();
       setOauthMessage(`Sesi ${providerId} berhasil diputuskan.`);
     } catch {
       setOauthError(`Gagal memutuskan ${providerId}.`);
+    }
+  };
+
+  const handleSaveNineRouter = async (e?: React.FormEvent, syncOnly = false) => {
+    if (e) e.preventDefault();
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch('/api/providers/9router', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseURL: nineRouterBaseUrl.trim(),
+          apiKey: nineRouterApiKey.trim() || undefined,
+          keepExistingKey: true,
+          manualModels: nineRouterManualModels.trim() || undefined,
+          syncOnly,
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        warning?: string;
+        configured?: boolean;
+        baseURL?: string;
+        hasApiKey?: boolean;
+        apiKeyMasked?: string;
+        models?: string[];
+        modelCount?: number;
+        syncedFromServer?: boolean;
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal menghubungkan ke 9Router.');
+        return;
+      }
+      setNineRouterConfigured(Boolean(data.configured));
+      if (data.baseURL) setNineRouterBaseUrl(data.baseURL);
+      setNineRouterHasKey(Boolean(data.hasApiKey));
+      setNineRouterKeyMasked(data.apiKeyMasked);
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      setNineRouterApiKey('');
+      if (data.warning) {
+        setNineRouterError(data.warning);
+      } else {
+        setNineRouterMessage(
+          `9Router terhubung! ${data.modelCount ?? data.models?.length ?? 0} model siap dipilih.`,
+        );
+      }
+      onProvidersUpdated();
+    } catch (err) {
+      setNineRouterError(
+        err instanceof Error ? err.message : 'Gagal menghubungi server untuk menyimpan 9Router.',
+      );
+    } finally {
+      setNineRouterBusy(false);
+    }
+  };
+
+  const handleStartLocalNineRouter = async () => {
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch('/api/providers/9router/local/start', {
+        method: 'POST',
+        signal: AbortSignal.timeout(130000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        configured?: boolean;
+        baseURL?: string;
+        hasApiKey?: boolean;
+        apiKeyMasked?: string;
+        models?: string[];
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal menjalankan 9Router bawaan.');
+        return;
+      }
+      setNineRouterConfigured(Boolean(data.configured));
+      if (data.baseURL) setNineRouterBaseUrl(data.baseURL);
+      setNineRouterHasKey(Boolean(data.hasApiKey));
+      setNineRouterKeyMasked(data.apiKeyMasked);
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      setNineRouterMessage('9Router bawaan sudah aktif dan terhubung ke Horus!');
+      onProvidersUpdated();
+    } catch (err) {
+      setNineRouterError(err instanceof Error ? err.message : 'Gagal mengaktifkan 9Router bawaan.');
+    } finally {
+      setNineRouterBusy(false);
+    }
+  };
+
+  const handleAddNineRouterProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nrAddKey.trim()) return;
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch('/api/providers/9router/local/providers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: nrAddProvider, apiKey: nrAddKey.trim() }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        configured?: boolean;
+        models?: string[];
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal menambah provider ke 9Router.');
+        return;
+      }
+      setNrAddKey('');
+      setNineRouterConfigured(Boolean(data.configured));
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      setNineRouterMessage(`Provider ${nrAddProvider.toUpperCase()} ditambahkan ke 9Router!`);
+      onProvidersUpdated();
+    } catch (err) {
+      setNineRouterError(err instanceof Error ? err.message : 'Gagal menambah provider.');
+    } finally {
+      setNineRouterBusy(false);
+    }
+  };
+
+  const handleDeleteNineRouterProvider = async (id: string) => {
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch(`/api/providers/9router/local/providers/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(20000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        models?: string[];
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal menghapus provider.');
+        return;
+      }
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      onProvidersUpdated();
+    } catch {
+      setNineRouterError('Gagal menghapus provider dari 9Router.');
+    } finally {
+      setNineRouterBusy(false);
+    }
+  };
+
+  const handleAddNineRouterCombo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nrComboName.trim() || !nrComboModels.trim()) return;
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch('/api/providers/9router/local/combos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nrComboName.trim(), models: nrComboModels.trim() }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        configured?: boolean;
+        models?: string[];
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal membuat combo 9Router.');
+        return;
+      }
+      setNrComboName('');
+      setNrComboModels('');
+      setNineRouterConfigured(Boolean(data.configured));
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      setNineRouterMessage('Combo fallback 9Router siap dipakai di pemilih model!');
+      onProvidersUpdated();
+    } catch (err) {
+      setNineRouterError(err instanceof Error ? err.message : 'Gagal membuat combo.');
+    } finally {
+      setNineRouterBusy(false);
+    }
+  };
+
+  const handleDeleteNineRouterCombo = async (id: string) => {
+    setNineRouterBusy(true);
+    setNineRouterMessage(null);
+    setNineRouterError(null);
+    try {
+      const res = await fetch(`/api/providers/9router/local/combos/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(20000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        models?: string[];
+        local?: typeof nineRouterLocal;
+      };
+      if (!res.ok || data.error) {
+        setNineRouterError(data.error || 'Gagal menghapus combo.');
+        return;
+      }
+      setNineRouterModels(Array.isArray(data.models) ? data.models : []);
+      if (data.local) setNineRouterLocal(data.local);
+      onProvidersUpdated();
+    } catch {
+      setNineRouterError('Gagal menghapus combo dari 9Router.');
+    } finally {
+      setNineRouterBusy(false);
     }
   };
 
@@ -728,6 +1028,7 @@ export function ProvidersTab({
       if (aConn !== bConn) return aConn - bConn;
       const priority = [
         'pollinations',
+        '9router',
         'opencode',
         'openai',
         'github-copilot',
@@ -1151,6 +1452,306 @@ export function ProvidersTab({
         })}
       </div>
 
+      {/* 9Router Built-in AI Router Card */}
+      <div className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-[#F9F9FA] dark:bg-zinc-900/60 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <BrandLogo brand="9router" className="mt-0.5 h-5 w-5 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                9Router
+              </h3>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {nineRouterLocal?.running
+                  ? `Aktif otomatis di Horus${nineRouterLocal.version ? ` (v${nineRouterLocal.version})` : ''} — tidak perlu instal manual.`
+                  : 'Router AI multi-provider bawaan siap dinyalakan otomatis di server Horus.'}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+              nineRouterLocal?.running
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : nineRouterConfigured
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'bg-zinc-200/70 dark:bg-zinc-800 text-zinc-500'
+            }`}
+          >
+            {nineRouterLocal?.running
+              ? nineRouterModels.length > 0
+                ? `Aktif · ${nineRouterModels.length} Model`
+                : 'Aktif · Siap'
+              : nineRouterLocal?.starting || nineRouterLocal?.installing
+                ? 'Menyalakan...'
+                : 'Nonaktif'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!nineRouterLocal?.running && (
+            <button
+              type="button"
+              disabled={nineRouterBusy}
+              onClick={() => void handleStartLocalNineRouter()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40 active:scale-95 transition-transform"
+            >
+              {nineRouterBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              <span>Aktifkan 9Router Bawaan</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={nineRouterBusy}
+            onClick={() => void handleSaveNineRouter(undefined, true)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 disabled:opacity-40 transition-colors"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${nineRouterBusy ? 'animate-spin' : ''}`} />
+            <span>Sinkron Model</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setNineRouterShowRemote((v) => !v)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
+          >
+            <span>{nineRouterShowRemote ? 'Tutup URL Eksternal' : 'Pakai URL Eksternal'}</span>
+          </button>
+        </div>
+
+        {/* Add upstream provider key straight into embedded 9Router */}
+        {nineRouterLocal?.running && (
+          <div className="space-y-3 border-t border-zinc-200/70 dark:border-zinc-800 pt-3">
+            <form onSubmit={(e) => void handleAddNineRouterProvider(e)} className="space-y-2">
+              <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                Hubungkan Provider ke 9Router (API Key)
+              </label>
+              <div className="grid gap-2 sm:grid-cols-[140px_1fr_auto]">
+                <select
+                  value={nrAddProvider}
+                  onChange={(e) => setNrAddProvider(e.target.value)}
+                  className="h-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 text-xs"
+                >
+                  <option value="groq">Groq</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="mistral">Mistral</option>
+                  <option value="xai">xAI Grok</option>
+                  <option value="nvidia">NVIDIA</option>
+                  <option value="cerebras">Cerebras</option>
+                  <option value="together">Together</option>
+                  <option value="fireworks">Fireworks</option>
+                </select>
+                <input
+                  type="password"
+                  value={nrAddKey}
+                  onChange={(e) => setNrAddKey(e.target.value)}
+                  placeholder="Tempel API key provider..."
+                  className="h-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={nineRouterBusy || !nrAddKey.trim()}
+                  className="inline-flex h-10 items-center justify-center gap-1 rounded-xl bg-zinc-900 dark:bg-white px-3.5 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Tambah</span>
+                </button>
+              </div>
+            </form>
+
+            {(nineRouterLocal.connections || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {nineRouterLocal.connections.map((conn) => (
+                  <span
+                    key={conn.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-300"
+                  >
+                    <span>{conn.name}</span>
+                    <button
+                      type="button"
+                      disabled={nineRouterBusy}
+                      onClick={() => void handleDeleteNineRouterProvider(conn.id)}
+                      className="text-emerald-700/70 hover:text-red-600 dark:text-emerald-300/70 dark:hover:text-red-400"
+                      aria-label={`Hapus ${conn.name}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleAddNineRouterCombo(e)} className="space-y-2">
+              <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                Buat Combo Fallback (Opsional)
+              </label>
+              <div className="grid gap-2 sm:grid-cols-[140px_1fr_auto]">
+                <input
+                  type="text"
+                  value={nrComboName}
+                  onChange={(e) => setNrComboName(e.target.value)}
+                  placeholder="nama-combo"
+                  className="h-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs font-mono"
+                />
+                <input
+                  type="text"
+                  value={nrComboModels}
+                  onChange={(e) => setNrComboModels(e.target.value)}
+                  placeholder="groq/llama-3.3-70b-versatile, openrouter/auto"
+                  className="h-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={nineRouterBusy || !nrComboName.trim() || !nrComboModels.trim()}
+                  className="inline-flex h-10 items-center justify-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Combo</span>
+                </button>
+              </div>
+            </form>
+
+            {(nineRouterLocal.combos || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {nineRouterLocal.combos.map((combo) => (
+                  <span
+                    key={combo.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1 text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+                  >
+                    <span>{combo.name}</span>
+                    <button
+                      type="button"
+                      disabled={nineRouterBusy}
+                      onClick={() => void handleDeleteNineRouterCombo(combo.id)}
+                      className="text-zinc-400 hover:text-red-600"
+                      aria-label={`Hapus combo ${combo.name}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {(nineRouterLocal.connections || []).length === 0 && (nineRouterLocal.combos || []).length === 0 && (
+              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Engine 9Router sudah nyala. Tambahkan minimal satu API key provider di atas supaya modelnya langsung muncul di pemilih model.
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible external 9Router URL form */}
+        {nineRouterShowRemote && (
+          <form
+            onSubmit={(e) => void handleSaveNineRouter(e, false)}
+            className="space-y-2.5 border-t border-zinc-200/70 dark:border-zinc-800 pt-3"
+          >
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                Base URL 9Router Eksternal
+              </label>
+              <input
+                type="url"
+                value={nineRouterBaseUrl}
+                onChange={(e) => setNineRouterBaseUrl(e.target.value)}
+                placeholder="https://router-kamu.domain/v1"
+                className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs font-mono"
+              />
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  API Key {nineRouterHasKey ? `(tersimpan ${nineRouterKeyMasked || ''})` : '(Opsional)'}
+                </label>
+                <input
+                  type="password"
+                  value={nineRouterApiKey}
+                  onChange={(e) => setNineRouterApiKey(e.target.value)}
+                  placeholder={nineRouterHasKey ? 'Biarkan kosong untuk pakai key lama' : 'Tempel key dari dashboard 9Router'}
+                  className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Model / Combo Manual (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={nineRouterManualModels}
+                  onChange={(e) => setNineRouterManualModels(e.target.value)}
+                  placeholder="misal: combo-coding, kr/claude-sonnet-4"
+                  className="h-10 w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={nineRouterBusy || !nineRouterBaseUrl.trim()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-900 dark:bg-white px-4 text-xs font-semibold text-white dark:text-zinc-900 disabled:opacity-40"
+              >
+                {nineRouterBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                <span>Simpan URL Eksternal</span>
+              </button>
+              <button
+                type="button"
+                disabled={nineRouterBusy}
+                onClick={() => void handleStartLocalNineRouter()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                <span>Kembali ke Bawaan</span>
+              </button>
+              {nineRouterConfigured && (
+                <button
+                  type="button"
+                  disabled={nineRouterBusy}
+                  onClick={() => void handleDisconnectProvider('9router')}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-red-50 dark:hover:bg-red-950/20 hover:text-red-600"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Putuskan</span>
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+
+        {nineRouterMessage && (
+          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            {nineRouterMessage}
+          </p>
+        )}
+        {nineRouterError && (
+          <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            {nineRouterError}
+          </p>
+        )}
+
+        {nineRouterModels.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {nineRouterModels.slice(0, 8).map((id) => (
+              <span
+                key={id}
+                className="rounded-lg border border-zinc-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-950 px-2 py-0.5 text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+              >
+                {id}
+              </span>
+            ))}
+            {nineRouterModels.length > 8 && (
+              <span className="px-1.5 py-0.5 text-[11px] text-zinc-500">
+                +{nineRouterModels.length - 8} lainnya
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Optional API Key Section */}
       <form
         onSubmit={handleSaveProviderKey}
@@ -1178,6 +1779,7 @@ export function ProvidersTab({
               { id: 'mistral', label: 'Mistral' },
               { id: 'poe', label: 'Poe' },
               { id: 'pollinations', label: 'Pollinations AI' },
+              { id: '9router', label: '9Router' },
               ...sortedProviders
                 .filter(
                   (p) =>
@@ -1192,6 +1794,7 @@ export function ProvidersTab({
                       'mistral',
                       'poe',
                       'pollinations',
+                      '9router',
                     ].includes(p.id),
                 )
                 .map((p) => ({ id: p.id, label: p.name || p.id })),

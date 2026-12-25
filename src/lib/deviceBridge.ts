@@ -109,6 +109,25 @@ interface HorusNativeDevicePlugin {
       size: number;
     };
   }>;
+  inspectInstalledAppUi(opts: {
+    packageName?: string;
+    serverUrl: string;
+    sessionDir: string;
+  }): Promise<{
+    ok: boolean;
+    packageName: string;
+    activePackage: string;
+    screenWidth: number;
+    screenHeight: number;
+    uiTree: string;
+    warning?: string;
+    uploadedScreenshot?: {
+      name: string;
+      relativePath: string;
+      mime: string;
+      size: number;
+    };
+  }>;
 }
 
 const HorusNative = registerPlugin<HorusNativeDevicePlugin>('HorusNative');
@@ -266,7 +285,11 @@ export async function exportPhoneApkToWorkspace(opts: {
   iconPath?: string;
   extractDirRel?: string;
   blueprintRel?: string;
+  uiGuideRel?: string;
+  tokensRel?: string;
   hybridEntryRel?: string;
+  decompiledLayoutsCount?: number;
+  convertedSvgsCount?: number;
   report?: string;
 }> {
   let apkRel = '';
@@ -321,7 +344,11 @@ export async function exportPhoneApkToWorkspace(opts: {
     const extData = (await extRes.json()) as {
       extractDirRel?: string;
       blueprintRel?: string;
+      uiGuideRel?: string;
+      tokensRel?: string;
       hybridEntryRel?: string;
+      decompiledLayouts?: string[];
+      convertedSvgs?: string[];
       iconRel?: string;
       report?: string;
     };
@@ -330,7 +357,11 @@ export async function exportPhoneApkToWorkspace(opts: {
       iconPath: iconRel || extData.iconRel,
       extractDirRel: extData.extractDirRel,
       blueprintRel: extData.blueprintRel,
+      uiGuideRel: extData.uiGuideRel,
+      tokensRel: extData.tokensRel,
       hybridEntryRel: extData.hybridEntryRel,
+      decompiledLayoutsCount: extData.decompiledLayouts?.length,
+      convertedSvgsCount: extData.convertedSvgs?.length,
       report: extData.report,
     };
   }
@@ -437,6 +468,16 @@ export function startDeviceBridge(): () => void {
       if (action === 'pull_apk') {
         const res = await HorusNative.uploadInstalledApk({
           packageName: String(params.packageName || ''),
+          serverUrl: getServerBaseUrl(),
+          sessionDir: String(params.sessionDir || ''),
+        });
+        await postResult(requestId, true, res);
+        return;
+      }
+
+      if (action === 'inspect_app_ui') {
+        const res = await HorusNative.inspectInstalledAppUi({
+          packageName: typeof params.packageName === 'string' ? params.packageName : '',
           serverUrl: getServerBaseUrl(),
           sessionDir: String(params.sessionDir || ''),
         });

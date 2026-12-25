@@ -719,6 +719,57 @@ public class HorusNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void inspectInstalledAppUi(PluginCall call) {
+        String packageName = call.getString("packageName", "");
+        String serverUrl = call.getString("serverUrl", "");
+        String sessionDir = call.getString("sessionDir", "");
+        if (serverUrl == null || sessionDir == null || sessionDir.trim().isEmpty()) {
+            call.reject("serverUrl dan sessionDir wajib diisi");
+            return;
+        }
+        PhoneAgentService svc = PhoneAgentService.instance;
+        if (svc == null) {
+            call.reject("Aktifkan Layanan Aksesibilitas Horus di Pengaturan Android untuk mengambil screenshot langsung layar app.");
+            return;
+        }
+
+        final String cleanPkg = packageName == null ? "" : packageName.trim();
+        IO_EXECUTOR.execute(() -> {
+            try {
+                PhoneAgentService.UiInspectionResult snap = svc.inspectAppUiSync(cleanPkg);
+                JSObject uploaded = null;
+                if (snap.pngBytes != null && snap.pngBytes.length > 0) {
+                    String safeStem = (cleanPkg.isEmpty() ? snap.activePackage : cleanPkg)
+                            .replaceAll("[^a-zA-Z0-9._-]", "_");
+                    if (safeStem.isEmpty()) safeStem = "app";
+                    try (ByteArrayInputStream bis = new ByteArrayInputStream(snap.pngBytes)) {
+                        uploaded = streamToWorkspaceEndpoint(
+                                bis,
+                                snap.pngBytes.length,
+                                serverUrl,
+                                sessionDir,
+                                "phone-apks",
+                                safeStem + "-screen-" + System.currentTimeMillis() + ".png",
+                                "image/png");
+                    }
+                }
+                JSObject res = new JSObject();
+                res.put("ok", uploaded != null || (snap.uiTree != null && !snap.uiTree.isEmpty()));
+                res.put("packageName", cleanPkg);
+                res.put("activePackage", snap.activePackage != null ? snap.activePackage : "");
+                res.put("screenWidth", snap.width);
+                res.put("screenHeight", snap.height);
+                res.put("uiTree", snap.uiTree != null ? snap.uiTree : "");
+                if (uploaded != null) res.put("uploadedScreenshot", uploaded);
+                if (snap.error != null) res.put("warning", snap.error);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Gagal mengambil tampilan layar app: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
         try {
             Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);

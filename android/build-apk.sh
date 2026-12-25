@@ -14,9 +14,9 @@ if [[ $SRC =~ ^https:// ]]; then
 else
   [ -f "$SRC/index.html" ] || { echo "index.html tidak ada di folder" >&2; exit 1; }
   mkdir "$TMP/assets/www"
-  # Lewati file tersembunyi, APK lama, dan folder berat
+  # Lewati file tersembunyi, APK lama, exports, phone-files, dan folder berat
   cp -R "$SRC/." "$TMP/assets/www/"
-  find "$TMP/assets/www" -mindepth 1 \( -name '.*' -o -name '*.apk' -o -name node_modules \) -prune -exec rm -rf {} +
+  find "$TMP/assets/www" -mindepth 1 \( -name '.*' -o -name '*.apk' -o -name node_modules -o -name exports -o -name 'phone-files' \) -prune -exec rm -rf {} +
 fi
 cat > "$TMP/AndroidManifest.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>

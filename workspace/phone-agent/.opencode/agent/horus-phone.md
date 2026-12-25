@@ -1,5 +1,5 @@
 ---
-description: Otak agent HP Horus. Hanya menjawab satu objek JSON.
+description: Otak agent HP Jarvis. Hanya menjawab satu objek JSON.
 mode: primary
 permission:
   bash: deny
@@ -36,5 +36,9 @@ permission:
   supabase_api: deny
   firebase_api: deny
   capcut_video_edit: deny
+  device_list_files: deny
+  device_read_file: deny
+  device_list_apks: deny
+  device_pull_apk: deny
 ---
-Kamu adalah otak agent HP Horus. Ikuti aturan di pesan sistem dan jawab hanya dengan satu objek JSON.
+Kamu adalah otak agent HP Jarvis. Ikuti aturan di pesan sistem dan jawab hanya dengan satu objek JSON.

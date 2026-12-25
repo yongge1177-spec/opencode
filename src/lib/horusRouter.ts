@@ -290,6 +290,9 @@ function scoreCandidate(
   if (opt.providerID === 'pollinations') {
     score -= !caps.toolcall ? 60 : 0;
   }
+  if (opt.providerID === '9router' && caps.toolcall) {
+    score += 40;
+  }
   if (opt.contextLimit >= 1_000_000) score += 16;
 
   // High-capability models (only boosted when not penalized above)

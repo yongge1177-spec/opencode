@@ -38,6 +38,7 @@ import {
   searchInternetImages,
 } from './horus-web-tools.ts';
 import { analyzeWorkspaceFile, extractApkForCloning } from './horus-file-analyzer.ts';
+import { createLocalNineRouterManager } from './horus-9router.ts';
 import {
   dispatchDeviceCommand,
   getDeviceBridgeSummary,
@@ -73,13 +74,17 @@ import {
   claimPrewarmedVoice,
   cleanGeminiKey,
   consumeFloatQuota,
+  getCachedPhoneStep,
   getFloatQuota,
   normalizePhoneModel,
   phoneModelInfo,
   phoneModelOptions,
   prewarmFloatVoice,
+  setCachedPhoneStep,
+  setPhoneFallbackProvider,
   streamFloatVoice,
   synthesizeFloatVoice,
+  tryInstantJarvisAction,
   warmPhoneAgent,
   type FloatHistoryItem,
 } from './horus-phone.ts';
@@ -98,6 +103,7 @@ import {
   completeAntigravityOAuth,
   disconnectAntigravityOAuth,
   getAntigravityOAuthStatus,
+  getAntigravityRotationStats,
   startAntigravityOAuth,
 } from './horus-antigravity-oauth.ts';
 import { WhatsAppAgentService } from './horus-whatsapp.ts';
@@ -279,6 +285,7 @@ const whatsappService = new WhatsAppAgentService({
 });
 
 const mcAddonShare = new McAddonShareManager((input) => whatsappService.postToChannels(input));
+const localNineRouter = createLocalNineRouterManager();
 
 // Background Keep-Alive Ping to keep OpenCode engine active and prevent idle shutdown
 setInterval(() => {
@@ -1285,18 +1292,27 @@ export default (async () => {
 
       build_apk: tool({
         description:
-          "Show the user an APK form in chat where they type the app name and pick an icon from their gallery, then build the real Android APK from it. Packages a static web project (a folder containing index.html with plain HTML/CSS/JS; build React/Vite projects first and pass the dist folder), or wraps a live https URL. Use it when the user asks to make an APK.",
+          "Show the user an APK form in chat where they type the app name and pick an icon (or pre-fill iconPath from an extracted APK icon), then build the real Android APK from it. Packages a static web project (a folder containing index.html with plain HTML/CSS/JS; build React/Vite projects first and pass the dist folder), or wraps a live https URL. Use it when the user asks to make or clone an APK.",
         args: {
           name: tool.schema.string().describe("Suggested app name (the user can change it)"),
           folder: tool.schema.string().optional().describe("Folder with index.html, relative to the workspace (default: workspace root)"),
           url: tool.schema.string().optional().describe("https URL to wrap instead of a folder"),
+          iconPath: tool.schema.string().optional().describe("Optional workspace PNG icon path (e.g. phone-apks/com.example-icon.png) to pre-fill the original app icon"),
         },
         async execute(args, context) {
           const data = await callHorusApi<{ dir: string }>(
             "/api/workspace/make-apk", { ...args, dir: context.directory, check: true }, 30000);
           return [
-            "HORUS_CAPTURE " + JSON.stringify({ type: "apk-form", dir: data.dir, path: "apk-form-" + Date.now(), title: args.name, url: args.url || "", folder: args.folder || "" }),
-            "The APK form is now shown to the user. The APK is NOT built yet: tell them briefly to fill in the name and icon, then tap 'Buat APK'.",
+            "HORUS_CAPTURE " + JSON.stringify({
+              type: "apk-form",
+              dir: data.dir,
+              path: "apk-form-" + Date.now(),
+              title: args.name,
+              url: args.url || "",
+              folder: args.folder || "",
+              iconPath: args.iconPath || "",
+            }),
+            "The APK form is now shown to the user. The APK is NOT built yet: tell them briefly to check the name/icon, then tap 'Buat APK'.",
           ].join("\\n");
         },
       }),
@@ -2015,10 +2031,10 @@ export default (async () => {
 
       device_pull_apk: tool({
         description:
-          "Pull an installed Android app (.apk) from the user's phone into workspace phone-apks/, decode its binary AndroidManifest.xml, scan DEX classes/frameworks/API endpoints, and extract icons/assets/assets-www into a clone blueprint folder so you can clone the app cleanly and build a working web preview + APK clone.",
+          "Pull an installed Android app (.apk) + split APKs from the user's phone into workspace phone-apks/, parse resources.arsc (exact color palette, UI strings, dimens, theme styles), decompile binary res/layout/*.xml, res/menu/*.xml, convert VectorDrawables to usable SVG icons, and extract images/fonts/assets-www so you can rebuild a 100% visually identical clone of the app.",
         args: {
           packageName: tool.schema.string().describe("Android package name (e.g. 'com.whatsapp', 'id.dana', 'com.example.app')"),
-          unpackForClone: tool.schema.boolean().optional().describe("Extract manifest blueprint, icons, and assets/www for cloning (default true)"),
+          unpackForClone: tool.schema.boolean().optional().describe("Extract manifest blueprint, decompiled XMLs, design tokens, SVGs, and assets for cloning (default true)"),
         },
         async execute(args, context) {
           const data = await callHorusApi<{ report: string }>("/api/agent/device-pull-apk", {
@@ -2026,6 +2042,21 @@ export default (async () => {
             packageName: args.packageName,
             unpackForClone: args.unpackForClone !== false,
           }, 110000);
+          return data.report;
+        },
+      }),
+
+      device_inspect_app_ui: tool({
+        description:
+          "Open an installed app on the user's Android phone (or inspect the currently open screen), capture a crisp live screenshot + exact UI widget bounds/text tree, save the PNG in phone-apks/, and run Vision OCR layout analysis so you can match its real appearance 100% pixel-for-pixel when cloning Flutter, Jetpack Compose, or Native apps.",
+        args: {
+          packageName: tool.schema.string().optional().describe("Target Android package name to launch & capture (omit to capture whichever app is currently open on screen)"),
+        },
+        async execute(args, context) {
+          const data = await callHorusApi<{ report: string }>("/api/agent/device-inspect-app-ui", {
+            directory: context.directory,
+            packageName: args.packageName || "",
+          }, 70000);
           return data.report;
         },
       }),
@@ -3033,11 +3064,21 @@ async function bootstrap(): Promise<void> {
       if (apkBuilds >= 2) throw new Error('Server sedang merakit APK lain, coba sebentar lagi.');
       apkBuilds += 1;
       try {
+        let iconBase64 = typeof req.body?.icon === 'string' ? req.body.icon : undefined;
+        if (!iconBase64 && typeof req.body?.iconPath === 'string' && req.body.iconPath.trim()) {
+          const safeIcon = resolveSafePath(baseDir, req.body.iconPath.trim());
+          if (safeIcon && fs.existsSync(safeIcon)) {
+            const iconBuf = fs.readFileSync(safeIcon);
+            if (iconBuf.length <= 1_000_000 && iconBuf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') {
+              iconBase64 = iconBuf.toString('base64');
+            }
+          }
+        }
         const apk = await buildApk({
           name: String(req.body?.name || 'App'),
           source: url || source,
           outDir: path.join(baseDir, 'exports'),
-          icon: typeof req.body?.icon === 'string' ? req.body.icon : undefined,
+          icon: iconBase64,
         });
         res.json({ dir: baseDir, path: `exports/${apk.file}`, packageName: apk.packageName, size: apk.size });
       } finally {
@@ -3353,22 +3394,66 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Status & jatah akun Google Antigravity untuk floating assistant Horus.
+  // Automatic spillover from Antigravity rate-limits to embedded 9Router (only when active models or combos exist)
+  setPhoneFallbackProvider(async ({ systemInstruction, prompt, maxOutputTokens, temperature }) => {
+    try {
+      const status = await localNineRouter.getStatus();
+      const hasNineRouterModels = status.activeModelIds.length > 0 || status.combos.length > 0;
+      if (!status.running || !hasNineRouterModels) return null;
+      const firstModel = status.activeModelIds[0] || status.combos[0]?.name;
+      const key = localNineRouter.getLocalApiKey();
+      if (!firstModel || !key) return null;
+      const res = await fetch(`${localNineRouter.baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: firstModel,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: prompt },
+          ],
+          temperature: temperature ?? 0.25,
+          max_tokens: maxOutputTokens ?? 180,
+        }),
+        signal: AbortSignal.timeout(18000),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const text = data.choices?.[0]?.message?.content?.trim() || '';
+      return text ? { text, model: firstModel, provider: '9router' } : null;
+    } catch {
+      return null;
+    }
+  });
+
+  // Status & jatah akun Google Antigravity + auto-rotasi untuk Jarvis floating bar.
   app.get('/api/float/status', async (req, res) => {
     const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
-    const agStatus = await getAntigravityOAuthStatus(req.query.check === '1').catch(() => null);
+    const [agStatus, nrStatus] = await Promise.all([
+      getAntigravityOAuthStatus(req.query.check === '1').catch(() => null),
+      localNineRouter.getStatus().catch(() => null),
+    ]);
+    const nrReady = Boolean(
+      nrStatus?.running && (nrStatus.activeModelIds.length > 0 || nrStatus.combos.length > 0),
+    );
+    const rotation = getAntigravityRotationStats();
     res.json({
-      ready: Boolean(agStatus?.connected),
-      provider: 'antigravity',
+      ready: Boolean(agStatus?.connected || nrReady),
+      provider: agStatus?.connected ? 'antigravity' : nrReady ? '9router' : 'antigravity',
       accountEmail: agStatus?.activeEmail ?? null,
       accountCount: agStatus?.accountCount ?? 0,
       quotaSummary: agStatus?.quotaSummary ?? null,
       availableModels: agStatus?.availableModels ?? [],
+      rotation,
+      nineRouterFallbackReady: nrReady,
       quota: getFloatQuota(clientKey),
     });
   });
 
-  // Otak floating assistant langsung lewat jatah Google Antigravity (opencode-antigravity-auth).
+  // Otak Jarvis floating bar: Antigravity OAuth (auto-rotasi instan) -> 9Router -> Gemini fallback.
   app.post('/api/float/chat', express.json({ limit: '100kb' }), async (req, res) => {
     try {
       const clientKey = String(req.header('x-horus-client') || req.ip || 'default');
@@ -3379,11 +3464,21 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const agStatus = await getAntigravityOAuthStatus(false).catch(() => null);
-      if (!agStatus?.connected) {
+      const [agStatus, nrStatus] = await Promise.all([
+        getAntigravityOAuthStatus(false).catch(() => null),
+        localNineRouter.getStatus().catch(() => null),
+      ]);
+      const nrReady = Boolean(
+        nrStatus?.running && (nrStatus.activeModelIds.length > 0 || nrStatus.combos.length > 0),
+      );
+      const hasAnyProvider =
+        Boolean(agStatus?.connected) ||
+        nrReady ||
+        Boolean((process.env.GEMINI_API_KEY || '').trim());
+      if (!hasAnyProvider) {
         res.status(401).json({
           code: 'ANTIGRAVITY_NOT_CONNECTED',
-          error: 'Akun Google Antigravity belum terhubung. Masuk pakai kode otorisasi dulu supaya Horus Float memakai jatah Antigravity-mu.',
+          error: 'Akun Google Antigravity belum terhubung. Masuk pakai kode otorisasi dulu supaya Jarvis aktif.',
         });
         return;
       }
@@ -3392,7 +3487,7 @@ async function bootstrap(): Promise<void> {
       if (!allowed) {
         const waitMin = Math.max(1, Math.ceil((quota.resetAt - Date.now()) / 60000));
         res.status(429).json({
-          error: `Limit pemakaian float tercapai (${quota.limit}/${quota.windowMinutes}m). Otomatis reset dalam ${waitMin} menit.`,
+          error: `Limit pemakaian Jarvis tercapai (${quota.limit}/${quota.windowMinutes}m). Otomatis reset dalam ${waitMin} menit.`,
           quota,
         });
         return;
@@ -3445,7 +3540,7 @@ async function bootstrap(): Promise<void> {
           : prewarmFloatVoice({
               text: result.reply,
               emotion: result.emotion,
-              voice: 'Puck',
+              voice: 'Charon',
             });
 
       res.json({
@@ -3458,6 +3553,9 @@ async function bootstrap(): Promise<void> {
         quota,
         model: result.model,
         accountEmail: result.accountEmail,
+        rotated: result.rotated,
+        provider: result.provider,
+        rotation: getAntigravityRotationStats(),
         ttsToken,
       });
     } catch (err) {
@@ -3527,7 +3625,7 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Voice natural server-side via Gemini 3.8 Flash Lite TTS (bukan suara Google Web Speech yang kaku).
+  // Suara neural MP3 (Edge Neural id-ID-ArdiNeural / GadisNeural -> Gemini -> Google MP3) — anti-gagal di APK.
   app.post('/api/float/tts', express.json({ limit: '50kb' }), async (req, res) => {
     try {
       const { text, emotion, voice } = req.body || {};
@@ -3539,12 +3637,27 @@ async function bootstrap(): Promise<void> {
       res.json({ ok: true, ...audio });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal membuat suara.';
-      const status = /RESOURCE_EXHAUSTED|429/i.test(msg)
-        ? 429
-        : /API_KEY|PERMISSION_DENIED|403|401|belum aktif/i.test(msg)
-          ? 503
-          : 502;
-      res.status(status).json({ ok: false, error: msg });
+      res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  // Binary audio endpoint langsung untuk Android MediaPlayer native (tanpa base64 overhead).
+  app.get('/api/float/tts.mp3', async (req, res) => {
+    try {
+      const text = typeof req.query.text === 'string' ? req.query.text.trim() : '';
+      const voice = typeof req.query.voice === 'string' ? req.query.voice : undefined;
+      if (!text) {
+        res.status(400).send('missing text');
+        return;
+      }
+      const audio = await synthesizeFloatVoice({ text, voice });
+      const buf = Buffer.from(audio.audioBase64, 'base64');
+      res.setHeader('Content-Type', audio.mimeType || 'audio/mpeg');
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.end(buf);
+    } catch (err) {
+      res.status(502).send(err instanceof Error ? err.message : 'tts error');
     }
   });
 
@@ -3594,6 +3707,25 @@ async function bootstrap(): Promise<void> {
         res.status(400).json({ error: 'task dan screen wajib diisi' });
         return;
       }
+
+      // Zero-token fast-path: handle obvious device actions instantaneously with 0 LLM tokens!
+      const instant = tryInstantJarvisAction(task, stepNum, control !== false);
+      if (instant) {
+        const quota = getFloatQuota(clientKey);
+        console.log(`[jarvis] fast-path (0 token): ${String(instant.action)}`);
+        res.json({ ...instant, quota, model: 'local-fastpath', savedToken: true });
+        return;
+      }
+
+      // Semantic 30s step cache: avoid burning tokens when screen & task haven't changed.
+      const cachedStep = getCachedPhoneStep(task, screen, control !== false, isGameMode);
+      if (cachedStep) {
+        const quota = getFloatQuota(clientKey);
+        console.log(`[jarvis] cache-hit (0 token): ${String(cachedStep.action)}`);
+        res.json({ ...cachedStep, quota, model: 'step-cache', savedToken: true });
+        return;
+      }
+
       const shouldConsumeQuota = !isGameMode || stepNum % 3 === 1;
       const quotaCheck = shouldConsumeQuota
         ? consumeFloatQuota(clientKey)
@@ -3675,10 +3807,11 @@ async function bootstrap(): Promise<void> {
       if (action.action === 'web_search' || action.action === 'web_read') {
         action = { action: 'done', summary: 'Pencarian belum menghasilkan jawaban. Coba perintah yang lebih jelas.' };
       }
-      console.log(`[phone] langkah ${Number(step) || 1} (${selectedModel}, think=${thinkingEnabled}): ${String(action.action)} (server ${serverSteps.length})`);
-      res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota, model: selectedModel } : { ...action, quota, model: selectedModel });
+      setCachedPhoneStep(task, screen, control !== false, isGameMode, action);
+      console.log(`[jarvis] step ${stepNum} (${selectedModel}, think=${thinkingEnabled}): ${String(action.action)} (server ${serverSteps.length})`);
+      res.json(serverSteps.length ? { ...action, server_steps: serverSteps, quota, model: selectedModel, rotation: getAntigravityRotationStats() } : { ...action, quota, model: selectedModel, rotation: getAntigravityRotationStats() });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Antigravity tidak menjawab' });
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Jarvis belum bisa menghubungi AI' });
     }
   });
 
@@ -4467,7 +4600,7 @@ async function bootstrap(): Promise<void> {
 
       const finalIcon = iconRel || extracted.iconRel || '';
       const reportLines = [
-        `=== PHONE APK PULLED & INSPECTED FOR CLONING ===`,
+        `=== PHONE APK PULLED & DECOMPILED FOR 100% VISUAL CLONING ===`,
         `Package: ${packageName}`,
         pullMeta.appName ? `App Label (Android): ${pullMeta.appName}` : '',
         pullMeta.versionName ? `Version (Android): ${pullMeta.versionName}` : '',
@@ -4479,11 +4612,15 @@ async function bootstrap(): Promise<void> {
         '',
         extracted.report,
         '',
-        'CLONING WORKFLOW GUIDE FOR HORUS:',
+        '=== 100% PIXEL-ACCURATE CLONE WORKFLOW ===',
         extracted.hybridEntryRel
           ? `1. App ini Hybrid HTML5! Baca dan salin/modifikasi folder sumber web di sekitar '${extracted.hybridEntryRel}' ke root workspace atau folder proyek.`
-          : '1. Inspect CLONE_BLUEPRINT.md, extracted res/ icons, DEX package names, activities, and discovered endpoints to faithfully reconstruct all screens, theme colors, typography, navigation flows, and interactive features in HTML/CSS/JS or React.',
-        '2. Keep all generated UI clean, authentic to the original app structure, and verifiable with run_app_preview + web_screenshot (or build_apk to compile the clone APK).',
+          : `1. WAJIB baca '${extracted.uiGuideRel}' dan '${extracted.tokensRel}' untuk mendapatkan warna hex asli, tema background, daftar string UI/tab/tombol, font, serta ringkasan XML layout.`,
+        extracted.decompiledLayouts.length > 0
+          ? `2. Buka file XML layout yang sudah di-decompile (${extracted.decompiledLayouts.slice(0, 5).join(', ')}) dan tiru struktur layar, app bar, card, bottom navigation, serta spacing-nya 100% sama.`
+          : `2. Karena app memakai Compose/Flutter/Native tanpa layout XML standar, panggil \`device_inspect_app_ui\` dengan packageName="${packageName}" untuk mengambil screenshot asli + koordinat UI langsung dari HP!`,
+        `3. Gunakan aset asli hasil ekstraksi (${extracted.convertedSvgs.length} ikon SVG di '${extracted.extractDirRel}/decompiled/svg/', gambar di '${extracted.extractDirRel}/res/', dan icon '${finalIcon || 'ic_launcher'}') — JANGAN bikin tampilan generik asal-asalan.`,
+        `4. Verifikasi kemiripan visual via \`run_app_preview\` + \`web_screenshot\` (device="mobile"), lalu periksa gambar hasil screenshot. Bila perlu jadikan APK installable, panggil \`build_apk\` dengan iconPath="${finalIcon}".`,
       ].filter(Boolean);
 
       res.json({
@@ -4492,11 +4629,90 @@ async function bootstrap(): Promise<void> {
         iconPath: finalIcon || undefined,
         extractDirRel: extracted.extractDirRel,
         blueprintRel: extracted.blueprintRel,
+        uiGuideRel: extracted.uiGuideRel,
+        tokensRel: extracted.tokensRel,
+        decompiledLayouts: extracted.decompiledLayouts,
+        convertedSvgs: extracted.convertedSvgs,
         hybridEntryRel: extracted.hybridEntryRel,
         report: reportLines.join('\n'),
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menarik & menganalisis APK dari HP' });
+    }
+  });
+
+  app.post('/api/agent/device-inspect-app-ui', agentJson, async (req, res) => {
+    if (!/^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    try {
+      const baseDir = resolveSessionBaseDir(req.body?.directory) || WORKSPACE_ROOT;
+      const packageName = typeof req.body?.packageName === 'string' ? req.body.packageName.trim() : '';
+      if (packageName && !SAFE_APK_PACKAGE_RE.test(packageName)) {
+        res.status(400).json({ error: 'packageName tidak valid' });
+        return;
+      }
+
+      const snap = await dispatchDeviceCommand<{
+        ok?: boolean;
+        packageName?: string;
+        activePackage?: string;
+        screenWidth?: number;
+        screenHeight?: number;
+        uiTree?: string;
+        warning?: string;
+        uploadedScreenshot?: { relativePath: string };
+      }>(
+        'inspect_app_ui',
+        { packageName, sessionDir: baseDir },
+        { timeoutMs: 45000 },
+      );
+
+      const screenshotRel = snap?.uploadedScreenshot?.relativePath || '';
+      let visualAnalysis = '';
+      if (screenshotRel) {
+        try {
+          const ready = await ensureUpstreamReady(5000, 1);
+          const analyzed = await analyzeWorkspaceFile({
+            baseDir,
+            filePath: screenshotRel,
+            question:
+              'Describe this Android app screenshot in extreme UI reconstruction detail: exact background & primary/accent hex colors, top bar layout, cards/banners/grids, icons, typography sizes, bottom navigation tabs, exact visible text, spacing, and visual hierarchy so a developer can recreate an identical 100% UI replica.',
+            maxChars: 16000,
+            opencodeBaseUrl: ready ? `http://${OPENCODE_HOST}:${getOpencodePort(1)}` : undefined,
+            opencodeAuthHeader: getUpstreamAuthHeader(),
+          });
+          visualAnalysis = analyzed.report;
+        } catch {
+          visualAnalysis = '';
+        }
+      }
+
+      const report = [
+        '=== LIVE PHONE APP UI CAPTURE ===',
+        `Requested Package: ${packageName || '(current active screen)'}`,
+        snap.activePackage ? `Captured Package: ${snap.activePackage}` : '',
+        snap.screenWidth && snap.screenHeight ? `Resolution: ${snap.screenWidth}x${snap.screenHeight}` : '',
+        screenshotRel ? `Live Screenshot PNG: ${screenshotRel} (open with analyze_file or read if needed)` : '',
+        snap.warning ? `Note: ${snap.warning}` : '',
+        '',
+        snap.uiTree ? `=== LIVE ACCESSIBILITY UI TREE & BOUNDS ===\n${snap.uiTree}` : '',
+        '',
+        visualAnalysis ? `=== VISION UI BREAKDOWN ===\n${visualAnalysis}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      res.json({
+        ok: true,
+        screenshotPath: screenshotRel || undefined,
+        activePackage: snap.activePackage,
+        uiTree: snap.uiTree,
+        report,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengambil tampilan layar app dari HP' });
     }
   });
 
@@ -7431,6 +7647,623 @@ This archive contains your complete web application formatted for Android instal
     }
   });
 
+  // ── 9Router (OpenAI-compatible AI routing proxy) ──────────────────────────
+  const DEFAULT_NINEROUTER_URL = 'http://127.0.0.1:20128/v1';
+  const NINEROUTER_PLACEHOLDER_KEY = '9router-local';
+  const NINEROUTER_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,159}$/;
+
+  function maskSecretKey(raw?: string): string | undefined {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || trimmed === NINEROUTER_PLACEHOLDER_KEY) return undefined;
+    if (trimmed.length <= 4) return '••••';
+    return `••••${trimmed.slice(-4)}`;
+  }
+
+  function normalizeNineRouterBaseUrl(rawInput: string): { ok: true; url: string } | { ok: false; error: string } {
+    const raw = rawInput.trim();
+    if (!raw) {
+      return { ok: false, error: 'Base URL 9Router tidak boleh kosong.' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return { ok: false, error: 'Format Base URL 9Router tidak valid (contoh: http://127.0.0.1:20128/v1).' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Base URL harus menggunakan http:// atau https://.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'Jangan cantumkan username/password di dalam Base URL.' };
+    }
+    if (parsed.search || parsed.hash) {
+      return { ok: false, error: 'Base URL tidak boleh berisi query string atau hash.' };
+    }
+
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    if (
+      host === '169.254.169.254' ||
+      host.startsWith('169.254.') ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.goog' ||
+      host === '::ffff:169.254.169.254' ||
+      host === 'fd00:ec2::254' ||
+      host === '0.0.0.0'
+    ) {
+      return { ok: false, error: 'Alamat Base URL ini tidak diizinkan.' };
+    }
+
+    const effectivePort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (isLoopback && (effectivePort === PORT || effectivePort === getOpencodePort(1))) {
+      return { ok: false, error: 'Base URL tidak boleh mengarah ke port server Horus/OpenCode sendiri.' };
+    }
+
+    let pathname = parsed.pathname.replace(/\/+$/, '');
+    if (!pathname) {
+      pathname = '/v1';
+    }
+    return { ok: true, url: `${parsed.origin}${pathname}` };
+  }
+
+  function parseNineRouterModelList(raw: unknown): string[] {
+    const items: string[] = [];
+    if (Array.isArray(raw)) {
+      for (const entry of raw) {
+        if (typeof entry === 'string') items.push(entry);
+      }
+    } else if (typeof raw === 'string') {
+      items.push(...raw.split(/[\r\n,]+/));
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of items) {
+      const id = entry.trim();
+      if (!id || !NINEROUTER_MODEL_ID_RE.test(id)) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= 200) break;
+    }
+    return out;
+  }
+
+  function buildNineRouterModelSpec(id: string, existing?: unknown): Record<string, unknown> {
+    if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+      return {
+        name: id,
+        reasoning: true,
+        temperature: true,
+        tool_call: true,
+        cost: { input: 0, output: 0 },
+        limit: { context: 128000, output: 16384 },
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        ...(existing as Record<string, unknown>),
+      };
+    }
+    return {
+      name: id,
+      reasoning: true,
+      temperature: true,
+      tool_call: true,
+      cost: { input: 0, output: 0 },
+      limit: { context: 128000, output: 16384 },
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    };
+  }
+
+  async function fetchNineRouterModels(
+    baseURL: string,
+    apiKey?: string,
+  ): Promise<{ ok: true; models: string[] } | { ok: false; error: string; status?: number }> {
+    const targetUrl = `${baseURL}/models`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (apiKey && apiKey !== NINEROUTER_PLACEHOLDER_KEY) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        return { ok: false, status: upstream.status, error: 'Server 9Router mengirim redirect yang tidak didukung. Pastikan URL sudah langsung mengarah ke endpoint /v1.' };
+      }
+      if (!upstream.ok) {
+        const snippet = (await upstream.text().catch(() => '')).slice(0, 200);
+        if (upstream.status === 401 || upstream.status === 403) {
+          return { ok: false, status: upstream.status, error: 'API key 9Router ditolak (401/403). Periksa API key dari dashboard 9Router.' };
+        }
+        return {
+          ok: false,
+          status: upstream.status,
+          error: `9Router merespons HTTP ${upstream.status}${snippet ? `: ${snippet}` : ''}`,
+        };
+      }
+      const rawText = await upstream.text();
+      if (rawText.length > 2 * 1024 * 1024) {
+        return { ok: false, error: 'Respons daftar model 9Router terlalu besar.' };
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return { ok: false, error: 'Respons /models dari 9Router bukan JSON yang valid.' };
+      }
+      const listRaw = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { data?: unknown }).data)
+          ? (parsed as { data: unknown[] }).data
+          : [];
+      const ids = parseNineRouterModelList(
+        listRaw.map((item) => {
+          if (typeof item === 'string') return item;
+          if (item && typeof item === 'object' && 'id' in item) {
+            return String((item as { id?: unknown }).id || '');
+          }
+          return '';
+        }),
+      );
+      return { ok: true, models: ids };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Koneksi gagal';
+      return {
+        ok: false,
+        error: `Tidak dapat menjangkau ${baseURL} (${msg}). Pastikan 9Router aktif dan bisa diakses dari server Horus (gunakan URL tunnel/VPS bila memakai versi cloud).`,
+      };
+    }
+  }
+
+  function readNineRouterStatusFromConfig(): {
+    configured: boolean;
+    baseURL: string;
+    hasApiKey: boolean;
+    apiKeyMasked?: string;
+    models: string[];
+    modelCount: number;
+    envDefaultUrl: string;
+    envHasKey: boolean;
+  } {
+    const envDefaultUrl = String(process.env.OPENCODE_9ROUTER_URL || '').trim() || DEFAULT_NINEROUTER_URL;
+    const envKey = String(process.env.OPENCODE_9ROUTER_API_KEY || '').trim();
+    try {
+      const { data } = readOpencodeConfig();
+      const providers = (data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider))
+        ? (data.provider as Record<string, unknown>)
+        : {};
+      const entry = providers['9router'] as
+        | { options?: { baseURL?: string; apiKey?: string }; models?: Record<string, unknown> }
+        | undefined;
+      if (!entry) {
+        return {
+          configured: false,
+          baseURL: envDefaultUrl,
+          hasApiKey: false,
+          models: [],
+          modelCount: 0,
+          envDefaultUrl,
+          envHasKey: Boolean(envKey),
+        };
+      }
+      const savedKey = typeof entry.options?.apiKey === 'string' ? entry.options.apiKey.trim() : '';
+      const hasRealKey = Boolean(savedKey && savedKey !== NINEROUTER_PLACEHOLDER_KEY);
+      const models = entry.models && typeof entry.models === 'object' ? Object.keys(entry.models) : [];
+      return {
+        configured: true,
+        baseURL: (typeof entry.options?.baseURL === 'string' && entry.options.baseURL.trim()) || envDefaultUrl,
+        hasApiKey: hasRealKey,
+        apiKeyMasked: hasRealKey ? maskSecretKey(savedKey) : undefined,
+        models,
+        modelCount: models.length,
+        envDefaultUrl,
+        envHasKey: Boolean(envKey),
+      };
+    } catch {
+      return {
+        configured: false,
+        baseURL: envDefaultUrl,
+        hasApiKey: false,
+        models: [],
+        modelCount: 0,
+        envDefaultUrl,
+        envHasKey: Boolean(envKey),
+      };
+    }
+  }
+
+  async function syncLocalNineRouterIntoOpencode(options?: {
+    forceSwitch?: boolean;
+    extraManualModels?: string[];
+    restartEngine?: boolean;
+  }): Promise<{ synced: boolean; modelCount: number; restarted: boolean; skippedRemote: boolean }> {
+    const started = await localNineRouter.start();
+    if (!started) {
+      return { synced: false, modelCount: 0, restarted: false, skippedRemote: false };
+    }
+    const localKey = localNineRouter.getLocalApiKey();
+    if (!localKey) {
+      return { synced: false, modelCount: 0, restarted: false, skippedRemote: false };
+    }
+
+    const { filePath, data } = readOpencodeConfig();
+    const providers =
+      data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider)
+        ? { ...(data.provider as Record<string, unknown>) }
+        : {};
+    const existing = providers['9router'] as
+      | { options?: { baseURL?: string; apiKey?: string }; models?: Record<string, unknown> }
+      | undefined;
+
+    const existingUrl = typeof existing?.options?.baseURL === 'string' ? existing.options.baseURL.trim() : '';
+    const isUsingRemoteUrl =
+      Boolean(existingUrl) &&
+      existingUrl !== localNineRouter.baseURL &&
+      !existingUrl.startsWith(`http://localhost:${localNineRouter.port}`);
+
+    if (isUsingRemoteUrl && !options?.forceSwitch) {
+      return {
+        synced: false,
+        modelCount: existing?.models ? Object.keys(existing.models).length : 0,
+        restarted: false,
+        skippedRemote: true,
+      };
+    }
+
+    const localStatus = await localNineRouter.getStatus();
+    const existingManual =
+      !isUsingRemoteUrl && existing?.models && typeof existing.models === 'object'
+        ? Object.keys(existing.models)
+        : [];
+    const activeIds = localStatus.activeModelIds;
+    const mergedIds = parseNineRouterModelList([
+      ...activeIds,
+      ...(options?.extraManualModels || []),
+      ...existingManual,
+    ]);
+
+    const nextModels: Record<string, unknown> = {};
+    for (const id of mergedIds) {
+      nextModels[id] = buildNineRouterModelSpec(id, existing?.models?.[id]);
+    }
+
+    const nextProvider = {
+      npm: '@ai-sdk/openai-compatible',
+      name: '9Router',
+      options: {
+        baseURL: localNineRouter.baseURL,
+        apiKey: localKey,
+      },
+      models: nextModels,
+    };
+
+    const prevJson = JSON.stringify(existing || null);
+    const nextJson = JSON.stringify(nextProvider);
+    if (prevJson === nextJson) {
+      return { synced: true, modelCount: mergedIds.length, restarted: false, skippedRemote: false };
+    }
+
+    providers['9router'] = nextProvider;
+    data.provider = providers;
+    writeOpencodeConfig(filePath, data);
+    invalidateProviderCache();
+    const shouldRestart = options?.restartEngine !== false;
+    const restarted = shouldRestart ? await restartOpencodeEngine() : false;
+    return { synced: true, modelCount: mergedIds.length, restarted, skippedRemote: false };
+  }
+
+  app.get('/api/providers/9router', async (_req, res) => {
+    const configStatus = readNineRouterStatusFromConfig();
+    const local = await localNineRouter.getStatus();
+    res.json({ ...configStatus, local });
+  });
+
+  app.post('/api/providers/9router/local/start', async (_req, res) => {
+    try {
+      const started = await localNineRouter.start();
+      if (!started) {
+        res.status(500).json({
+          error: (await localNineRouter.getStatus()).error || 'Gagal menjalankan 9Router bawaan.',
+          local: await localNineRouter.getStatus(),
+        });
+        return;
+      }
+      const sync = await syncLocalNineRouterIntoOpencode({ forceSwitch: true, restartEngine: true });
+      const local = await localNineRouter.getStatus();
+      res.json({
+        ok: true,
+        ...readNineRouterStatusFromConfig(),
+        local,
+        restarted: sync.restarted,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal mengaktifkan 9Router bawaan.',
+      });
+    }
+  });
+
+  app.post('/api/providers/9router/local/providers', jsonParser, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        provider?: unknown;
+        apiKey?: unknown;
+        name?: unknown;
+      };
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : '';
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      const name = typeof body.name === 'string' ? body.name.trim() : undefined;
+
+      const added = await localNineRouter.addApiKeyConnection(provider, apiKey, name);
+      if (!added.ok) {
+        res.status(400).json({ error: added.error });
+        return;
+      }
+      const sync = await syncLocalNineRouterIntoOpencode({ forceSwitch: false, restartEngine: true });
+      const local = await localNineRouter.getStatus();
+      res.json({
+        ok: true,
+        connection: added.connection,
+        restarted: sync.restarted,
+        ...readNineRouterStatusFromConfig(),
+        local,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menambahkan provider ke 9Router.',
+      });
+    }
+  });
+
+  app.delete('/api/providers/9router/local/providers/:id', async (req, res) => {
+    try {
+      const removed = await localNineRouter.deleteConnection(req.params.id);
+      if (!removed) {
+        res.status(404).json({ error: 'Koneksi provider tidak ditemukan di 9Router.' });
+        return;
+      }
+      const local = await localNineRouter.getStatus();
+      // Rebuild local 9router model list cleanly so removed provider models disappear
+      const { filePath, data } = readOpencodeConfig();
+      const providers =
+        data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider)
+          ? { ...(data.provider as Record<string, unknown>) }
+          : {};
+      const existing = providers['9router'] as
+        | { options?: { baseURL?: string; apiKey?: string }; models?: Record<string, unknown> }
+        | undefined;
+      if (existing && (!existing.options?.baseURL || existing.options.baseURL === localNineRouter.baseURL)) {
+        const nextModels: Record<string, unknown> = {};
+        for (const id of local.activeModelIds) {
+          nextModels[id] = buildNineRouterModelSpec(id, existing.models?.[id]);
+        }
+        providers['9router'] = { ...existing, models: nextModels };
+        data.provider = providers;
+        writeOpencodeConfig(filePath, data);
+        invalidateProviderCache();
+        await restartOpencodeEngine();
+      }
+      res.json({ ok: true, ...readNineRouterStatusFromConfig(), local });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus provider dari 9Router.',
+      });
+    }
+  });
+
+  app.post('/api/providers/9router/local/combos', jsonParser, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        name?: unknown;
+        models?: unknown;
+      };
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const models = parseNineRouterModelList(body.models);
+      const created = await localNineRouter.createCombo(name, models);
+      if (!created.ok) {
+        res.status(400).json({ error: created.error });
+        return;
+      }
+      const sync = await syncLocalNineRouterIntoOpencode({ forceSwitch: false, restartEngine: true });
+      const local = await localNineRouter.getStatus();
+      res.json({
+        ok: true,
+        combo: created.combo,
+        restarted: sync.restarted,
+        ...readNineRouterStatusFromConfig(),
+        local,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat combo 9Router.',
+      });
+    }
+  });
+
+  app.delete('/api/providers/9router/local/combos/:id', async (req, res) => {
+    try {
+      const removed = await localNineRouter.deleteCombo(req.params.id);
+      if (!removed) {
+        res.status(404).json({ error: 'Combo tidak ditemukan di 9Router.' });
+        return;
+      }
+      const local = await localNineRouter.getStatus();
+      const { filePath, data } = readOpencodeConfig();
+      const providers =
+        data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider)
+          ? { ...(data.provider as Record<string, unknown>) }
+          : {};
+      const existing = providers['9router'] as
+        | { options?: { baseURL?: string; apiKey?: string }; models?: Record<string, unknown> }
+        | undefined;
+      if (existing && (!existing.options?.baseURL || existing.options.baseURL === localNineRouter.baseURL)) {
+        const nextModels: Record<string, unknown> = {};
+        for (const id of local.activeModelIds) {
+          nextModels[id] = buildNineRouterModelSpec(id, existing.models?.[id]);
+        }
+        providers['9router'] = { ...existing, models: nextModels };
+        data.provider = providers;
+        writeOpencodeConfig(filePath, data);
+        invalidateProviderCache();
+        await restartOpencodeEngine();
+      }
+      res.json({ ok: true, ...readNineRouterStatusFromConfig(), local });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus combo 9Router.',
+      });
+    }
+  });
+
+  app.post('/api/providers/9router', jsonParser, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        baseURL?: unknown;
+        apiKey?: unknown;
+        keepExistingKey?: unknown;
+        manualModels?: unknown;
+        syncOnly?: unknown;
+        testOnly?: unknown;
+      };
+
+      const { filePath, data } = readOpencodeConfig();
+      const providers =
+        data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider)
+          ? { ...(data.provider as Record<string, unknown>) }
+          : {};
+      const existing = providers['9router'] as
+        | { options?: { baseURL?: string; apiKey?: string }; models?: Record<string, unknown> }
+        | undefined;
+
+      const rawBaseUrl =
+        typeof body.baseURL === 'string' && body.baseURL.trim()
+          ? body.baseURL
+          : existing?.options?.baseURL || process.env.OPENCODE_9ROUTER_URL || DEFAULT_NINEROUTER_URL;
+      const normalized = normalizeNineRouterBaseUrl(rawBaseUrl);
+      if (!normalized.ok) {
+        res.status(400).json({ error: normalized.error });
+        return;
+      }
+
+      const providedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      const keepExisting = body.keepExistingKey !== false;
+      const existingSavedKey =
+        typeof existing?.options?.apiKey === 'string' && existing.options.apiKey.trim() !== NINEROUTER_PLACEHOLDER_KEY
+          ? existing.options.apiKey.trim()
+          : '';
+      const envKey = String(process.env.OPENCODE_9ROUTER_API_KEY || '').trim();
+      const realApiKey = providedKey || (keepExisting ? existingSavedKey || envKey : '');
+
+      const isEmbeddedLocalUrl =
+        normalized.url === localNineRouter.baseURL ||
+        normalized.url === `http://localhost:${localNineRouter.port}/v1`;
+      const manualModels = parseNineRouterModelList(body.manualModels);
+      let discovery: { ok: true; models: string[] } | { ok: false; error: string; status?: number };
+      if (isEmbeddedLocalUrl) {
+        await localNineRouter.start();
+        const localStatus = await localNineRouter.getStatus();
+        discovery = localStatus.running
+          ? { ok: true, models: localStatus.activeModelIds }
+          : { ok: false, error: localStatus.error || '9Router bawaan belum aktif.' };
+      } else {
+        discovery = await fetchNineRouterModels(normalized.url, realApiKey || undefined);
+      }
+
+      if (body.testOnly === true) {
+        res.json({
+          ok: discovery.ok,
+          baseURL: normalized.url,
+          reachable: discovery.ok,
+          models: discovery.ok ? discovery.models : [],
+          modelCount: discovery.ok ? discovery.models.length : 0,
+          error: discovery.ok ? undefined : discovery.error,
+        });
+        return;
+      }
+
+      const discoveredModels = discovery.ok ? discovery.models : [];
+      const existingModelsList =
+        body.syncOnly === true && existing?.models && typeof existing.models === 'object'
+          ? Object.keys(existing.models)
+          : [];
+      const mergedIds = parseNineRouterModelList([
+        ...discoveredModels,
+        ...manualModels,
+        ...(discoveredModels.length === 0 ? existingModelsList : []),
+      ]);
+
+      if (mergedIds.length === 0) {
+        res.status(discovery.ok ? 400 : 502).json({
+          error: discovery.ok
+            ? 'Terhubung ke 9Router, tetapi belum ada model atau combo yang aktif. Tambahkan model di dashboard 9Router atau isi daftar Model/Combo Manual.'
+            : discovery.error,
+          reachable: discovery.ok,
+        });
+        return;
+      }
+
+      const nextModels: Record<string, unknown> = {};
+      for (const id of mergedIds) {
+        nextModels[id] = buildNineRouterModelSpec(id, existing?.models?.[id]);
+      }
+
+      providers['9router'] = {
+        npm: '@ai-sdk/openai-compatible',
+        name: '9Router',
+        options: {
+          baseURL: normalized.url,
+          apiKey: realApiKey || NINEROUTER_PLACEHOLDER_KEY,
+        },
+        models: nextModels,
+      };
+      data.provider = providers;
+      writeOpencodeConfig(filePath, data);
+      invalidateProviderCache();
+      const restarted = await restartOpencodeEngine();
+
+      const local = await localNineRouter.getStatus();
+      const status = readNineRouterStatusFromConfig();
+      res.json({
+        ok: true,
+        restarted,
+        reachable: discovery.ok,
+        syncedFromServer: discovery.ok && discoveredModels.length > 0,
+        warning: discovery.ok
+          ? undefined
+          : `${discovery.error} Daftar model manual/sebelumnya tetap disimpan.`,
+        ...status,
+        local,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi 9Router.',
+      });
+    }
+  });
+
+  app.delete('/api/providers/9router', async (_req, res) => {
+    try {
+      const { filePath, data } = readOpencodeConfig();
+      const providers =
+        data.provider && typeof data.provider === 'object' && !Array.isArray(data.provider)
+          ? { ...(data.provider as Record<string, unknown>) }
+          : {};
+      if ('9router' in providers) {
+        delete providers['9router'];
+        data.provider = providers;
+        writeOpencodeConfig(filePath, data);
+      }
+      invalidateProviderCache();
+      const restarted = await restartOpencodeEngine();
+      res.json({ ok: true, restarted, ...readNineRouterStatusFromConfig() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memutuskan 9Router.',
+      });
+    }
+  });
+
   app.use('/api/opencode', (req, res) => {
     const slotId = resolveRequestedSlot(req);
     let targetPath = req.url && req.url.length > 0 ? req.url : '/';
@@ -7571,6 +8404,7 @@ This archive contains your complete web application formatted for Android instal
     isShuttingDown = true;
     appRunner.shutdownAll();
     whatsappService.pauseForShutdown();
+    localNineRouter.stop();
     opencodePool.shutdownAll(false);
     server.close(() => {
       process.exit(0);
@@ -7583,6 +8417,7 @@ This archive contains your complete web application formatted for Android instal
   process.on('SIGHUP', shutdown);
   process.on('exit', () => {
     appRunner.shutdownAll();
+    localNineRouter.stop();
     opencodePool.shutdownAll(true);
   });
 
@@ -7590,6 +8425,15 @@ This archive contains your complete web application formatted for Android instal
     console.log(`[opencode-web] Server listening on http://0.0.0.0:${PORT} (10 OpenCode slots provisioned)`);
     console.log(`[phone] otak agent HP: ${phoneModelInfo()}`);
     void ensureAgy();
+    void syncLocalNineRouterIntoOpencode({ forceSwitch: false, restartEngine: true })
+      .then((res) => {
+        if (res.synced) {
+          console.log(`[9router] Embedded 9Router aktif di ${localNineRouter.baseURL} (${res.modelCount} model aktif)`);
+        }
+      })
+      .catch((err) => {
+        console.warn('[9router] Auto-start gagal:', err);
+      });
     void ensureUpstreamReady(60000, 1).then((ready) => {
       if (ready) {
         const localBase = `http://${OPENCODE_HOST}:${getOpencodePort(1)}`;

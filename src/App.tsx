@@ -53,6 +53,7 @@ import { PluginsFullScreenView } from './components/PluginsFullScreenView';
 import { ThoughtsSheet } from './components/ThoughtsSheet';
 import { AcodeConnectModal } from './components/AcodeConnectModal';
 import { OpencodePoolModal } from './components/OpencodePoolModal';
+import { HorusFloatWidget } from './components/HorusFloatWidget';
 import { PhoneFilesModal } from './components/PhoneFilesModal';
 import { WorkspacePanel, type WorkspaceTab } from './components/WorkspacePanel';
 import {
@@ -2236,7 +2237,11 @@ export default function App() {
         iconPath?: string;
         extractDirRel?: string;
         blueprintRel?: string;
+        uiGuideRel?: string;
+        tokensRel?: string;
         hybridEntryRel?: string;
+        decompiledLayoutsCount?: number;
+        convertedSvgsCount?: number;
         report?: string;
       }> = [];
 
@@ -2291,12 +2296,12 @@ export default function App() {
           ? `[Lampiran tersimpan di workspace: ${uploadedFiles.map((f) => `${f.relativePath} (${formatFileSize(f.size)}, ${f.mime})`).join(', ')}. Kamu menerima file jenis APA PUN lewat path tersebut: gunakan \`analyze_file\` / \`analyze_files_batch\` untuk membaca isinya, \`extract_archive\` bila berbentuk .zip/.tar/.tgz/.gz, dan \`run_app_preview\` bila pengguna meminta menjalankan, mengetes, atau membuka aplikasi/kode yang dikirim di Preview.]`
           : '',
         exportedApks.length > 0
-          ? `[APK dari HP pengguna sudah ditarik & diekstrak ke workspace untuk di-clone:\n${exportedApks
+          ? `[MISI CLONE APK 100% IDENTIK — APK dari HP pengguna sudah ditarik & di-decompile ke workspace:\n${exportedApks
               .map(
                 (item) =>
-                  `- ${item.apk.name} (${item.apk.packageName} v${item.apk.versionName || '?'}): APK="${item.apkPath}"${item.iconPath ? `, Icon="${item.iconPath}"` : ''}${item.blueprintRel ? `, Blueprint="${item.blueprintRel}"` : ''}${item.hybridEntryRel ? `, HybridWeb="${item.hybridEntryRel}"` : ''}`,
+                  `- ${item.apk.name} (${item.apk.packageName} v${item.apk.versionName || '?'}): APK="${item.apkPath}"${item.iconPath ? `, Icon="${item.iconPath}"` : ''}${item.blueprintRel ? `, Blueprint="${item.blueprintRel}"` : ''}${item.uiGuideRel ? `, DesignGuide="${item.uiGuideRel}"` : ''}${item.tokensRel ? `, Tokens="${item.tokensRel}"` : ''}${item.hybridEntryRel ? `, HybridWeb="${item.hybridEntryRel}"` : ''} (Layouts: ${item.decompiledLayoutsCount ?? 0}, SVGs: ${item.convertedSvgsCount ?? 0})`,
               )
-              .join('\n')}\nBaca \`CLONE_BLUEPRINT.md\` / \`analyze_file\` atau pakai \`device_pull_apk\` bila butuh inspeksi lanjutan, bangun ulang antarmuka + aset + ikon + fiturnya dengan akurat, test di \`run_app_preview\`, dan siapkan APK clone lewat \`build_apk\` bila cocok.]`
+              .join('\n')}\nWAJIB IKUTI PROSEDUR CLONE 100% PRESISI:\n1. Bangun ulang aplikasi agar TAMPILAN, WARNA HEX, IKON/LOGO, TIPOGRAFI, NAVIGASI TAB/MENU, KARTU, & TATA LETAKNYA 100% SAMA persis dengan APK aslinya (JANGAN buat desain generik yang beda!).\n2. Baca \`CLONE_BLUEPRINT.md\`, \`decompiled/UI_COPY_AND_COLORS.md\`, \`decompiled/design-tokens.json\`, file XML di \`decompiled/res/layout/\` & \`menu/\`, serta ikon SVG hasil konversi di \`decompiled/svg/\` dan gambar di \`res/\` atau \`assets/\`.\n3. Jika APK memakai Compose/Flutter/Native tanpa layout XML atau butuh melihat tampilan layar aslinya secara visual, panggil tool \`device_inspect_app_ui\` untuk mengambil screenshot & struktur UI langsung dari HP!\n4. Salin & gunakan ikon asli, logo, SVG, dan font hasil ekstraksi ke dalam project clone.\n5. Jalankan \`run_app_preview\` + \`web_screenshot\` (device: "mobile") dan periksa screenshot untuk memastikan tampilannya benar-benar identik 100%, lalu panggil \`build_apk\` dengan \`iconPath\` diisi ke ikon asli APK bila user ingin langsung meng-install APK clone-nya.]`
           : '',
       ].filter(Boolean);
 
@@ -4527,6 +4532,7 @@ export default function App() {
           setTimeout(() => textareaRef.current?.focus(), 60);
         }}
       />
+      <HorusFloatWidget />
     </div>
     </MotionConfig>
   );
